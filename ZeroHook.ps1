@@ -573,6 +573,14 @@ $LauncherProcesses = @(
     "AMD Ryzen Master",
     # MSI Afterburner left open: shown only, never blocked, to warn about GPU Power percent sensor polling
     "MSIAfterburner",
+    # mVolt+ left open: shown only, never blocked, to tip about built-in 'Apply startup profile, then exit'
+    "mVolt+",
+    # ASUS GPU Tweak III left open: shown only, never blocked (Power Detector+ pin safety on supported ASUS GPUs), to tip about OSD off / opt-in auto-close
+    "GPU Tweak III",
+    # EVGA Precision X1 left open: shown only, never blocked (overlay hook already blocked), to tip about HWM off / opt-in sign-in auto-close
+    "PrecisionX_x64",
+    # NV-UV Play left open: shown only, never blocked, to tip about keeping for UV Pilot/DCC vs opt-in sign-in auto-close for static curves
+    "NV-UV-Play",
     # Hardware monitoring tools left open: shown only, never blocked, to warn about continuous sensor polling
     "HWiNFO64", "HWiNFO32", "HWMonitor", "GPU-Z", "LibreHardwareMonitor", "OpenHardwareMonitor", "aida64",
     # Windows Widgets board and its news feed, still running when Windows doesn't let ZeroHook turn Widgets off
@@ -824,6 +832,10 @@ $LiveHookMap = @{
     "k_fps.dll"                                = "GenericOverlay"
     "k_fps64.dll"                              = "GenericOverlay"
     "overlay.dll"                              = "GenericOverlay"
+    "gtiii-osd.dll"                            = "GenericOverlay"
+    "gtiii-osd64.dll"                          = "GenericOverlay"
+    "gtiii-osd-vk.dll"                         = "GenericOverlay"
+    "gtiii-osd64-vk.dll"                       = "GenericOverlay"
     "dualsensewirelesscontroller.dll"          = "ControllerHook"
     "ps5controller.dll"                        = "ControllerHook"
     "mdnsnsp.dll"                              = "Bonjour"
@@ -1586,6 +1598,8 @@ $PackagedStartupApps = @(
     @{ Prefix = "MSTeams_"; Name = "Microsoft Teams" }
     @{ Prefix = "Microsoft.StartExperiencesApp_"; Name = "Microsoft Start feed" }
     @{ Prefix = "Microsoft.M365Companions_"; Name = "Microsoft 365 Companions" }
+    @{ Prefix = "Microsoft.MicrosoftOfficeHub_"; Name = "Microsoft 365 Copilot" }
+    @{ Prefix = "Microsoft.PowerAutomateDesktop_"; Name = "Power Automate" }
     @{ Prefix = "9426MICRO-STARINTERNATION.MSICenter_"; Name = "MSI Center" }
 )
 
@@ -1639,6 +1653,15 @@ $DefaultBlockOfficePush = $false
 # Steam client's Chromium web helper (steamwebhelper.exe): GPU accelerated rendering, hardware video decoding and
 # smooth scrolling in web views (HKCU\Software\Valve\Steam). Shown only on PCs with Steam; on by default.
 $DefaultBlockSteamWebHelper = $true
+# Opt-in GPU OC/UV auto-close at sign-in (passive: leaves the app's own startup untouched and closes it once during
+# Auto-Run after it has applied clocks/undervolt; never closes on manual opens or Block Everything).
+$DefaultCloseAfterburnerAtStartup = $false
+$DefaultCloseGpuTweakAtStartup    = $false
+$DefaultClosePrecisionX1AtStartup = $false
+$DefaultCloseNvUvPlayAtStartup    = $false
+$OcAutoCloseMinWait               = 10
+$OcAutoCloseMaxWait               = 120
+$DefaultOcAutoCloseWait           = 15
 
 # --- RGB PROTECTOR (EXPERIMENTAL, OPT-IN) ---
 # RGB apps stay blocked, but Auto-Run starts the chosen ones at logon, waits while they send the user's
@@ -1992,6 +2015,12 @@ $WindowsPolicyItems = @(
         Path = "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"; ValueName = "LongPathsEnabled"; Type = "DWord"; Value = 1 }
     [PSCustomObject]@{ Id = "TweakTaskbarEndTaskOn"; Name = "Taskbar 'End task' button (Windows 11 23H2+)"; Category = "TWEAK_TASKBARENDTASK"; App = "WINDOWS TWEAKS"; MinBuild = 22621; DefaultValue = 0
         Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings"; ValueName = "TaskbarEndTask"; Type = "DWord"; Value = 1 }
+    [PSCustomObject]@{ Id = "TweakStartupDelayOff"; Name = "Explorer startup app delay off (StartupDelayInMSec)"; Category = "TWEAK_STARTUPDELAY"; App = "WINDOWS TWEAKS"
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize"; ValueName = "StartupDelayInMSec"; Type = "DWord"; Value = 0 }
+    [PSCustomObject]@{ Id = "TweakWaitForIdleOff"; Name = "Explorer startup idle wait off (WaitForIdleState)"; Category = "TWEAK_STARTUPDELAY"; App = "WINDOWS TWEAKS"
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize"; ValueName = "WaitForIdleState"; Type = "DWord"; Value = 0 }
+    [PSCustomObject]@{ Id = "TweakSnippingToolBgOff"; Name = "Snipping Tool running in the background (Windows 11)"; Category = "TWEAK_SNIPPINGTOOLBG"; App = "WINDOWS TWEAKS"; MinBuild = 22000
+        Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy"; ValueName = "LetAppsRunInBackground_ForceDenyTheseApps"; Type = "MultiAdd"; Value = "Microsoft.ScreenSketch_8wekyb3d8bbwe" }
     # Steam client's Chromium web helper (steamwebhelper.exe) Interface > Advanced settings (HKCU\Software\Valve\Steam).
     # Turning GPU accelerated rendering off stops steamwebhelper --type=gpu-process doing GPU work on every game frame
     # (about 0.24 ms/frame, 2.55% GPU time at 104 FPS in a test). Takes effect on the next Steam restart.
@@ -2088,7 +2117,9 @@ $OptionalBlockCategories = [ordered]@{
                      # EaseUS background update notification service (ensserver.exe)
                      "EaseUS UPDATE SERVICE",
                      # Intel Driver & Support Assistant background driver updater (still starts on demand when opened)
-                     "DSAService", "DSAUpdateService")
+                     "DSAService", "DSAUpdateService",
+                     # ONLYOFFICE Desktop Editors background update service (updatesvc.exe)
+                     "ONLYOFFICE Update Service")
         Run      = @("GoogleUpdaterTaskUser*", "*\GoogleUpdater\*\updater.exe*",
                      "BrotherSoftwareUpdateNotification", "*\Brother\SoftwareUpdateNotification\*",
                      "CometUpdaterTaskUser*",
@@ -2155,7 +2186,9 @@ $OptionalBlockCategories = [ordered]@{
         # alias in %LOCALAPPDATA%\Microsoft\WindowsApps, which some PCs have next to the startup task.
         # Microsoft.StartExperiencesApp_*: the Microsoft Start app's feed provider (MicrosoftStartFeedProvider), which
         # starts at every sign-in to fetch news for Widgets.
-        Run      = @("MSTeams_*", "*\WindowsApps\MSTeams_*\ms-teams.exe*", "Microsoft.StartExperiencesApp_*", "Microsoft.M365Companions_*")
+        # Microsoft.MicrosoftOfficeHub_*: Microsoft 365 Copilot (Office Hub) Store app's WebViewHostStartupId startup task.
+        # Microsoft.PowerAutomateDesktop_*: Windows Power Automate Desktop's packaged startup task (AutoStartTask).
+        Run      = @("MSTeams_*", "*\WindowsApps\MSTeams_*\ms-teams.exe*", "Microsoft.StartExperiencesApp_*", "Microsoft.M365Companions_*", "Microsoft.MicrosoftOfficeHub_*", "Microsoft.PowerAutomateDesktop_*")
         # Windows telemetry tasks that other parts of Windows use (the Compatibility Appraiser is part of
         # checking a PC for big Windows updates; on Windows 11 24H2+ Microsoft also runs the full CompatTelRunner.exe
         # inventory and appraiser scans from MareBackup alongside Microsoft Compatibility Appraiser Exp), so they stay
@@ -2337,6 +2370,20 @@ $WindowsTweakProfiles = [ordered]@{
         Services    = @()
         Tasks       = @()
     }
+    "STARTUPDELAY" = @{
+        Name        = "Startup app delay off (Explorer Serialize)"
+        ShortNote   = "Best on SSDs; sign-in speed only, no FPS effect"
+        Description = "Removes Windows Explorer's post-sign-in startup throttle (WaitForIdleState = 0 and StartupDelayInMSec = 0 under HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize). By default, Windows waits for CPU and disk idle (or a 10 s fallback) before launching user startup apps; setting both to 0 starts kept apps (like Steam, Discord or GPU tools) right after the desktop appears and helps them finish before ZeroHook's 60 s Auto-Run pass. Sign-in convenience only (no in-game FPS effect). Best on SSDs and modern CPUs: leave off on HDDs or slower PCs where launching everything at once can briefly lag the desktop. Undocumented Explorer setting; takes effect after sign-out or restart, and Restore removes both values."
+        Services    = @()
+        Tasks       = @()
+    }
+    "SNIPPINGTOOLBG" = @{
+        Name        = "Snipping Tool background running off"
+        ShortNote   = "Windows 11; keeps Win+Shift+S working"
+        Description = "Adds Snipping Tool (Microsoft.ScreenSketch_8wekyb3d8bbwe) to Windows' AppPrivacy background-deny policy so it stops keeping leftover copies running in the background after you take screenshots. Win+Shift+S, Print Screen, clipboard copy and screenshot notifications keep working normally; closing Snipping Tool exits it cleanly. Windows 11 only; unticking or Restore removes only this entry and hands control back to Windows Settings."
+        Services    = @()
+        Tasks       = @()
+    }
     "SYSMAIN" = @{
         Name        = "SysMain (SuperFetch) service off"
         ShortNote   = "SSDs only; mostly 8-16 GB RAM"
@@ -2363,7 +2410,8 @@ $StartupUtilityKeywords = @(
     "trident z lighting",
     "samsung magician", "samsungmagician",
     "armoury crate", "armourycrate", "aura", "asus", "rog live",
-    "corsair", "icue",
+    # Corsair iCUE 5 also registers a Logon scheduled task named \cuepkg-<hash> (cuepkg.exe package manager)
+    "corsair", "icue", "cuepkg",
     "gigabyte", "gcc", "rgb fusion", "rgbfusion", "easytune",
     "asrock", "polychrome",
     "nzxt", "cam",
@@ -2398,8 +2446,8 @@ $StartupUtilityKeywords = @(
     # Chrome's background mode at sign-in: GoogleChromeAutoLaunch_<id> starts Chrome hidden so that extensions and web
     # apps which asked to run in the background keep running (like Edge's auto-launch above). Chrome opens normally.
     "googlechromeautolaunch",
-    # Opera GX turns 'Run when my computer starts' on by default (like Edge's auto-launch above)
-    "opera gx stable",
+    # Opera and Opera GX turn 'Run when my computer starts' on by default (like Edge's auto-launch above)
+    "opera stable", "opera gx stable",
     # LG Monitor App Installer: Windows installs it by itself when an LG monitor is plugged in (the monitor's Store app),
     # and it starts from the Startup folder and shows McAfee ads. Block background updaters stops new installs.
     "lg monitor app installer",
@@ -2506,7 +2554,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.6"
+$AppVersion             = "1.3.7"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2533,6 +2581,27 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.7"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "OC / UV & GPU tools window (More: row): replaced the standalone Afterburner auto-close button with a dedicated OC / UV & GPU tools window featuring opt-in passive sign-in auto-close (off by default, configurable min wait 10-120 s, leaving startups, RTSS and manual opens untouched) for MSI Afterburner (with its 1-click GPU Power percent polling toggle and SwAutoFanControl custom fan-curve badge), ASUS GPU Tweak III (with its Power Detector+ per-pin alert & fan-curve note and helper cleanup), EVGA Precision X1, and NV-UV Play (NV-UV-Play.exe / \NVUVPlayCurveLabAutostart, noting its live UV Pilot, Dynamic Clock Capping and Stabilizer features), plus live-sorted guidance cards for mVolt+, AMD Ryzen Master, Intel XTU, FanControl / Argus Monitor, ThrottleStop, and HWiNFO / HWMonitor / GPU-Z / AIDA64, concurrent GPU monitor warnings, and inline [Auto-close at sign-in] links in Running apps (saved in ZeroHook Profiles).",
+                "Two new opt-in Windows tweaks (now 14 optional tweaks / 103 settings, off by default): Startup app delay off (Explorer Serialize) disables Windows Explorer's built-in ~10-30 s sign-in startup delay and idle wait (StartupDelayInMSec = 0 and WaitforIdleState = 0 under HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize) so startup apps launch right away on SSDs (sign-in speed only, no FPS effect; Restore deletes both values back to Windows defaults); and Snipping Tool background running off (Windows 11) adds Microsoft.ScreenSketch_8wekyb3d8bbwe to Windows' AppPrivacy background deny policy so Snipping Tool stops lingering in the background while keeping Win+Shift+S, Print Screen, clipboard copy and screenshot notifications working normally.",
+                "New blocklist and Live DLL Hooks coverage: added Corsair iCUE 5's \cuepkg-* Logon task (blocked by default, automatically kept when Corsair iCUE's startup entry is on your Exclusions List) and regular Opera's Opera Stable startup entry (blocked by default, grouped alongside Opera GX under OPERA); added ONLYOFFICE Update Service under Block updaters, plus Power Automate Desktop (Microsoft.PowerAutomateDesktop_*) and Microsoft 365 Copilot (Microsoft.MicrosoftOfficeHub_*) under Block Windows extras; and added ASUS GPU Tweak III OSD hooks (GTIII-OSD.dll, GTIII-OSD64.dll, GTIII-OSD-vk.dll, GTIII-OSD64-vk.dll) to Live DLL Hooks (now 150 known hook DLLs across 29 categories)."
+            )
+            "Improved" = @(
+                "PC Diagnostics -> PC Health Check (Monitor refresh rate): queries each monitor's EDID preferred mode via Windows' DisplayConfig API (QueryDisplayConfig, pre-compiled into ZeroHook.exe as well) so displays intentionally running at a high-Hz EDID preferred mode (for example 160 Hz for 10-bit RGB over DisplayPort 1.4 on a 170 Hz panel) report Good (At preferred Hz) instead of a false Below max Hz warning, while panels stuck at a 60 Hz default still warn as before.",
+                "Share System Scan integrity checksum: every Share System Scan zip now includes a transparent Integrity (SHA-256) checksum line in README.txt covering all other files in the zip so corrupted or modified scans can be spotted before opening.",
+                "Documentation: added a dedicated Less VRR flicker on OLED and VA monitors section to README.md and ZeroHook-Documentation.pdf."
+            )
+            "Fixed" = @(
+                "Auto-Run script-to-EXE migration: switching from ZeroHook.ps1 to ZeroHook.exe (same or newer version) now migrates ZeroHook_AutoBlock to C:\ProgramData\ZeroHook\ZeroHook.exe alongside ZeroHook_LauncherReapply instead of leaving ZeroHook_AutoBlock pointing at an older C:\ProgramData\ZeroHook\ZeroHook.ps1 (while still refusing to downgrade a newer script copy).",
+                "Dashboard & task status: mapped raw numeric CIM scheduled-task states (0-4) returned by the background launch prewarm back to their standard names (Ready, Disabled, Running, etc.) so the Startup Auto-Block card and activity log always show ENABLED (Ready) instead of ENABLED (3).",
+                "RGB protector window: widened and centered the Close after seconds input box (Width=56, Padding=2,0) so 2- and 3-digit values (20, 30, 180) no longer clip at Windows DPI scaling."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.6"
         Date     = "December 2026"
@@ -3195,7 +3264,10 @@ $ChangeJournalSources   = @{
     DEFENDER    = '^(Added|Removed) Defender '
     GAMEMODE    = '^(Added|Removed) '
     PROFILE     = '^Imported '
-    AFTERBURNER = '^(Disabled|Restored) '
+    AFTERBURNER = '^(Enabled|Disabled|Restored) '
+    GPUTWEAK    = '^(Enabled|Disabled) '
+    PRECISIONX1 = '^(Enabled|Disabled) '
+    NVUVPLAY    = '^(Enabled|Disabled) '
 }
 # Whether ZeroHook was used on this PC before this session. Read here, before anything is written: the option
 # defaults further down save settings.json on a new install too. The first-launch welcome and the undo record go by it.
@@ -3781,6 +3853,21 @@ function Write-DiagnosticSkip {
     Write-DiagnosticLog -Level "DEBUG" -Source $Source -Message "Handled: $detail"
 }
 
+# Maps MSFT_ScheduledTask raw CIM numeric State (returned when objects come from the background prewarm runspace
+# before ScheduledTasks' Types.ps1xml is loaded on the UI thread) to the standard Task Scheduler state name.
+function Get-ScheduledTaskStateName {
+    param($State)
+    $s = "$State".Trim()
+    switch ($s) {
+        "0" { return "Unknown" }
+        "1" { return "Disabled" }
+        "2" { return "Queued" }
+        "3" { return "Ready" }
+        "4" { return "Running" }
+        default { return $s }
+    }
+}
+
 # Auto-Run for bug reports: the task of the account ZeroHook works for, and how many other accounts have one (see
 # AUTO-RUN TASKS)
 function Get-ScheduledTaskDiagInfo {
@@ -3804,7 +3891,7 @@ function Get-ScheduledTaskDiagInfo {
         $info = Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue
         $act = $t.Actions | Select-Object -First 1
         return [PSCustomObject]@{
-            State          = "$($t.State)"
+            State          = Get-ScheduledTaskStateName $t.State
             Name           = Hide-Username "$($t.TaskName)"
             OtherAccounts  = $others
             LastRunTime    = if ($info -and $info.LastRunTime) { "$($info.LastRunTime)" } else { "N/A" }
@@ -6160,14 +6247,14 @@ function Get-AppGroupName {
     $grp = if ($s -match '\\ngx\\models\\sl_deepdvc_|(^|[\\ ])sl\.deepdvc\.dll') { "RTX DYNAMIC VIBRANCE" }
     elseif ($s -match '(^|[\\ ])mdnsnsp\.dll') { "BONJOUR" }
     elseif ($s -match "(?<![a-z])sysmain(?![a-z])|superfetch|\\power efficiency diagnostics\\analyzesystem") { "WINDOWS TWEAKS" }
-    elseif ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|(?<![a-z])marebackup(?![a-z])|programdataupdater|customer experience improvement|\\feedback\\siuf|\\flighting\\featureconfig\\(usagedatareporting|governedfeatureusageprocessing|usagedataflushing|usagedatareceiver)|\\sustainability\\sustainabilitytelemetry|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { "WINDOWS" }
+    elseif ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|microsoft\.powerautomatedesktop_|power automate \(store app|compatibility appraiser|(?<![a-z])marebackup(?![a-z])|programdataupdater|customer experience improvement|\\feedback\\siuf|\\flighting\\featureconfig\\(usagedatareporting|governedfeatureusageprocessing|usagedataflushing|usagedatareceiver)|\\sustainability\\sustainabilitytelemetry|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { "WINDOWS" }
     elseif ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|(?<![a-z])nvtmmon|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep|amdinstalluep|udcservice|universal device client|\\lenovo\\udc\\|ijplm|extended survey program|esrv_svc|systemusagereportsvc|intel\(r\) sur qc|intelsurqc|intel telemetry|\\intel\\telemetry") { "TELEMETRY" }
-    elseif ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|nefariusvirtualpaddriverserviceupdater|vigembus_updater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater|dellclientmanagementservice|dell client management service|\\awcc\\update(?![a-z])|easeus update service|gaijin\.net updater|gjagent\.exe|dsaservice|dsaupdateservice|corelupdatehelpertask|\\corel\\cuh\\") { "BACKGROUND UPDATERS" }
+    elseif ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|nefariusvirtualpaddriverserviceupdater|vigembus_updater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater|dellclientmanagementservice|dell client management service|\\awcc\\update(?![a-z])|easeus update service|gaijin\.net updater|gjagent\.exe|dsaservice|dsaupdateservice|corelupdatehelpertask|\\corel\\cuh\\|onlyoffice update service") { "BACKGROUND UPDATERS" }
     elseif ($s -match "(?<![a-z])gemini(?![a-z])") { "GEMINI" }
     elseif ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { "COPILOT" }
     elseif ($s -match "msteams_|microsoft teams \(store app") { "MICROSOFT TEAMS" }
     elseif ($s -match "office actions server|office startup maintenance|actionsserver") { "OFFICE ACTIONS" }
-    elseif ($s -match "send to onenote|onenotem\.exe|office startup boost|office background push maintenance|opushutil|microsoft\.m365companions_|microsoft 365 companions \(store app") { "MICROSOFT OFFICE" }
+    elseif ($s -match "send to onenote|onenotem\.exe|office startup boost|office background push maintenance|opushutil|microsoft\.m365companions_|microsoft 365 companions \(store app|microsoft\.microsoftofficehub_|microsoft 365 copilot \(store app") { "MICROSOFT OFFICE" }
     elseif ($s -match "riotclient") { "RIOT CLIENT" }
     elseif ($s -match "battle\.net launcher") { "BATTLE.NET" }
     elseif ($s -match "rockstargameslauncher|\\rockstar games\\launcher\\") { "ROCKSTAR" }
@@ -6203,8 +6290,11 @@ function Get-AppGroupName {
         elseif ($s -match "(?<![a-z])medal(?![a-z])|medal-hook|medal-vulkan") { "MEDAL" }
         elseif ($s -match "rtss|rivatuner") { "RTSS / RIVATUNER" }
         elseif ($s -match "msiafterburner|afterburner") { "MSI AFTERBURNER" }
+        elseif ($s -match "(?<![a-z])mvolt\+?(?![a-z0-9])") { "MVOLT+" }
+        elseif ($s -match "gpu tweak iii|gputweakiii|gtiii-osd|asusgpufanservice") { "GPU TWEAK III" }
         elseif ($s -match "(?<![a-z])(hwinfo(64|32)|hwmonitor|gpu-z|librehardwaremonitor|openhardwaremonitor|aida64)(?![a-z])") { "HARDWARE MONITORS" }
-        elseif ($s -match "precision ?x1") { "EVGA PRECISION X1" }
+        elseif ($s -match "precision ?x1|precisionx_x64") { "EVGA PRECISION X1" }
+        elseif ($s -match "(?<![a-z])nv-?uv(?:-?play)?(?![a-z])") { "NV-UV PLAY" }
         elseif ($s -match "nvidia|nvspcap") { "NVIDIA" }
         elseif ($s -match "\\amd\\|amddvr|startdvr|amd_dc_opt|(?<![a-z])startcn|amdihk|ryzen ?master|rsservcmd|radeonsoftware|amdrsserv|amdrssrcext|amd external events|atiesrxx|atieclxx") { "AMD" }
         elseif ($s -match "hewlett-packard|hp support assistant|hpapphelpercap|hpdiagscap|hpnetworkcap|hpsysinfocap|hp comm recover|hpprintscandoctor|hpappprintscandoctor|hp print scan doctor|hpprinterhealthmonitor|hpmedianetwork") { "HP" }
@@ -6218,7 +6308,7 @@ function Get-AppGroupName {
         elseif ($s -match "sony|dualsense|ps5controller") { "SONY / DUALSENSE" }
         elseif ($s -match "(?<![a-z])msi(?![a-z])|msicenter|mystic|dragon center|lightkeeper|voicecontrolservice|gamingintelligence|monitormicrokey|weatherdetector|osdappautostartup|osdpopuphandler|windowdetector") { "MSI" }
         elseif ($s -match "asus|armoury|aura|rog live|asuscert|lightingservice|aac3572|gamesdk|sonixddr|aac_snddr") { "ASUS" }
-        elseif ($s -match "corsair|icue") { "CORSAIR" }
+        elseif ($s -match "corsair|icue|cuepkg") { "CORSAIR" }
         elseif ($s -match "gigabyte|gbt_|rgbfusion|easytune|selled|gbtecservice|oleddisplayservice|(?<![a-z])aorus|^\\?gcc\z") { "GIGABYTE" }
         elseif ($s -match "asrock|polychrome") { "ASROCK" }
         elseif ($s -match "nzxt|camhelper|\bcam\b") { "NZXT" }
@@ -6229,7 +6319,7 @@ function Get-AppGroupName {
         elseif ($s -match "atkhub|atk hub|atk-hub|vgn hub|vgnhub") { "ATK / VGN" }
         elseif ($s -match "bluestacks") { "BLUESTACKS" }
         elseif ($s -match "musehub") { "MUSEHUB" }
-        elseif ($s -match "opera gx|browser_assistant") { "OPERA GX" }
+        elseif ($s -match "opera gx|opera stable|opera browser assistant|browser_assistant") { "OPERA" }
         elseif ($s -match "steelseries") { "STEELSERIES" }
         elseif ($s -match "ngenuity|hyperx") { "HYPERX" }
         elseif ($s -match "openrgb|signalrgb") { "OPENRGB / SIGNALRGB" }
@@ -6920,6 +7010,9 @@ function Get-ExclusionKey {
     }
     if ($key.StartsWith("dll|") -or $key.StartsWith("vulkan|")) {
         $key = $key -replace '\\medalhook_vulkan_\d+\\', '\medalhook_vulkan_*\'
+    }
+    if ($key.StartsWith("task|")) {
+        $key = $key -replace '\\cuepkg-[0-9a-f]{8,}$', '\cuepkg-*'
     }
     # An item read from another account's registry (HKU:\<SID>: see WHOSE ACCOUNT, and runs under SYSTEM) compares
     # like the account's own (HKCU), which is how the list is saved
@@ -8717,15 +8810,17 @@ function Get-AfterburnerPowerStatus {
         return [PSCustomObject]@{
             FoundCfg = $false; HasSources = $false; CfgPath = ""; Dir = $dir; ExePath = $exe
             PowerPercentOn = @(); PowerPercentOff = @(); PowerWattOn = @(); DisabledByZeroHook = $savedSensors
+            SwAutoFanControl = $false
         }
     }
     $ppOn  = [System.Collections.Generic.List[string]]::new()
     $ppOff = [System.Collections.Generic.List[string]]::new()
     $pwOn  = [System.Collections.Generic.List[string]]::new()
     $hasSources = $false
+    $swFanOn = $false
     try {
         foreach ($line in @(Get-Content -LiteralPath $CfgPath -ErrorAction Stop)) {
-            if ($line -match '(?i)^Sources=(.+)$') {
+            if (-not $hasSources -and $line -match '(?i)^Sources=(.+)$') {
                 $hasSources = $true
                 foreach ($rawTok in ($Matches[1] -split ',')) {
                     $tok = $rawTok.Trim()
@@ -8733,7 +8828,8 @@ function Get-AfterburnerPowerStatus {
                     elseif ($tok -match '(?i)^-((?:GPU\d+\s+)?power percent)$') { [void]$ppOff.Add($Matches[1]) }
                     elseif ($tok -match '(?i)^\+((?:GPU\d+\s+)?power)$') { [void]$pwOn.Add($Matches[1]) }
                 }
-                break
+            } elseif ($line -match '(?i)^SwAutoFanControl\s*=\s*1\s*$') {
+                $swFanOn = $true
             }
         }
     } catch { }
@@ -8741,7 +8837,7 @@ function Get-AfterburnerPowerStatus {
     return [PSCustomObject]@{
         FoundCfg = $true; HasSources = $hasSources; CfgPath = $CfgPath; Dir = $dir; ExePath = $exe
         PowerPercentOn = $ppOn.ToArray(); PowerPercentOff = $ppOff.ToArray(); PowerWattOn = $pwOn.ToArray()
-        DisabledByZeroHook = $stillDisabledOurs
+        DisabledByZeroHook = $stillDisabledOurs; SwAutoFanControl = $swFanOn
     }
 }
 
@@ -8873,6 +8969,758 @@ function Invoke-SetAfterburnerPowerPercent {
         }
     }
     return [PSCustomObject]@{ Ok = [bool]$res.Ok; Changed = @($res.Changed); Reopened = $reopened; RunningBlocked = $false; Error = [string]$res.Error }
+}
+
+# Opt-in MSI Afterburner auto-close at sign-in (passive Option A: leaves Afterburner's own startup untouched and
+# closes MSIAfterburner.exe once during Auto-Run after it has been running long enough to apply clocks/undervolt).
+function Get-CloseAfterburnerAtStartup {
+    if ($Script:CloseAfterburnerCache -and ([DateTime]::UtcNow - $Script:CloseAfterburnerCache.Time).TotalSeconds -lt 10) {
+        return $Script:CloseAfterburnerCache.Value
+    }
+    $value = [bool]$DefaultCloseAfterburnerAtStartup
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['CloseAfterburnerAtStartup']) { $value = [bool]$s.CloseAfterburnerAtStartup }
+    $Script:CloseAfterburnerCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-CloseAfterburnerAtStartup {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'CloseAfterburnerAtStartup' -Value $Enabled
+    $Script:CloseAfterburnerCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Close MSI Afterburner after startup set to $Enabled."
+}
+
+# Fast check for whether MSI Afterburner is installed or running on this PC
+function Test-AfterburnerInstalled {
+    try {
+        if (@(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    if (Find-AfterburnerInstall) { return $true }
+    foreach ($cand in @("${env:ProgramFiles(x86)}\MSI Afterburner\MSIAfterburner.exe", "$env:ProgramFiles\MSI Afterburner\MSIAfterburner.exe")) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Afterburner")
+        if ($k) { $k.Dispose(); return $true }
+    } catch { }
+    return $false
+}
+
+# Checks whether MSI Afterburner appears configured to start with Windows (scheduled task, Startup folder or Run key).
+# Read-only; used only to give the user an informational hint when turning auto-close on.
+function Test-AfterburnerStartupEnabled {
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\MSIAfterburner")
+        if ($k) {
+            $k.Dispose()
+            $t = Get-ScheduledTask -TaskPath "\" -TaskName "MSIAfterburner" -ErrorAction SilentlyContinue
+            if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
+        }
+    } catch { }
+    $startupDirs = [System.Collections.Generic.List[string]]::new()
+    try { $ud = [Environment]::GetFolderPath("Startup"); if ($ud) { [void]$startupDirs.Add($ud) } } catch { }
+    try { $cd = [Environment]::GetFolderPath("CommonStartup"); if ($cd) { [void]$startupDirs.Add($cd) } } catch { }
+    if ($Script:UserContext -and $Script:UserContext.ProfilePath) {
+        $alt = Join-Path $Script:UserContext.ProfilePath "AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+        if ($alt -and -not $startupDirs.Contains($alt)) { [void]$startupDirs.Add($alt) }
+    }
+    foreach ($sd in $startupDirs) {
+        if ($sd -and (Test-Path -LiteralPath $sd)) {
+            if (@(Get-ChildItem -LiteralPath $sd -Filter "*Afterburner*.lnk" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+        }
+    }
+    foreach ($rk in @("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")) {
+        try {
+            if (-not (Test-Path -LiteralPath $rk)) { continue }
+            $props = Get-ItemProperty -LiteralPath $rk -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            foreach ($p in $props.PSObject.Properties) {
+                if ($p.Name -in @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider")) { continue }
+                if ("$($p.Name) $($p.Value)" -match '(?i)MSIAfterburner') { return $true }
+            }
+        } catch { }
+    }
+    return $false
+}
+
+# Passive sign-in close for Auto-Run (-AutoBlock): waits only if MSIAfterburner.exe just started (< MinRunSeconds)
+# so clocks/undervolt always finish applying, then closes MSIAfterburner.exe cleanly without touching RTSS or tasks.
+function Invoke-CloseAfterburnerAtStartup {
+    param([int]$MinRunSeconds = 15)
+    $procs = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner is not running; nothing to close." }
+    }
+    $minAgeSec = [double]::MaxValue
+    foreach ($rp in $procs) {
+        try {
+            $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
+        } catch {
+            $minAgeSec = 0.0
+        }
+    }
+    if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
+    if ($minAgeSec -lt $MinRunSeconds) {
+        $waitSec = [Math]::Max(1, [Math]::Min($MinRunSeconds, [int][Math]::Ceiling($MinRunSeconds - $minAgeSec)))
+        Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "MSI Afterburner started $([Math]::Max(0, [int][Math]::Floor($minAgeSec)))s ago; waiting ${waitSec}s before closing so clocks/undervolt finish applying."
+        Start-Sleep -Seconds $waitSec
+    }
+    $procs = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner was already closed before the wait finished." }
+    }
+    $pids = @($procs | ForEach-Object { $_.Id })
+    foreach ($rp in $procs) {
+        try { [void]$rp.CloseMainWindow() } catch { }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline -and @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 150
+    }
+    foreach ($rp in @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)) {
+        try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline2 -and @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 100
+    }
+    $remaining = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close MSI Afterburner (still running: PID $($remaining.Id -join ', '))." }
+    }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $pids.Count; Detail = "Closed MSI Afterburner (PID $($pids -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
+}
+
+# Builds the confirmation prompt text for enabling MSI Afterburner auto-close at sign-in (reused by window & log link)
+function Get-AfterburnerAutoClosePromptInfo {
+    param([bool]$HasAutoRun = $false)
+    $abSt = Get-AfterburnerPowerStatus
+    $hasStartup = Test-AfterburnerStartupEnabled
+    $waitSec = Get-OcAutoCloseWait -Key "AFTERBURNER"
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("During Auto-Run (~60 seconds after you sign in), ZeroHook will close MSI Afterburner once it has been running for at least ${waitSec} seconds, so your overclock, undervolt or power limit stays applied with zero background polling.")
+    [void]$lines.Add("")
+    [void]$lines.Add("ZeroHook never touches MSI Afterburner's own startup task or shortcut, and never closes Afterburner when you open it manually later or click Block Everything.")
+    if ($abSt -and $abSt.SwAutoFanControl) {
+        [void]$lines.Add("")
+        [void]$lines.Add("WARNING: MSI Afterburner currently has 'Enable user defined software automatic fan control' turned ON in Profiles\MSIAfterburner.cfg. Closing Afterburner stops its software fan curve and hands fan control back to your GPU's built-in BIOS curve.")
+    }
+    [void]$lines.Add("")
+    [void]$lines.Add("Keep in mind: Afterburner's OSD and software fan curves stop while it is closed (fans fall back to the GPU's built-in BIOS curve), and waking from Sleep can reset clocks back to stock on some GPUs if Afterburner isn't running.")
+    if (-not $HasAutoRun) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: Auto-Run is currently off - turn Auto-Run on for this to run after sign-in.")
+    }
+    if (-not $hasStartup) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: MSI Afterburner doesn't appear to start with Windows yet - turn on 'Start with Windows' and 'Apply overclocking at system startup' inside MSI Afterburner first.")
+    }
+    return [PSCustomObject]@{
+        Text             = ($lines -join "`n")
+        SwAutoFanControl = [bool]($abSt -and $abSt.SwAutoFanControl)
+        HasStartup       = [bool]$hasStartup
+        HasAutoRun       = [bool]$HasAutoRun
+    }
+}
+
+# Opt-in ASUS GPU Tweak III auto-close at sign-in (passive: leaves GPU Tweak III's own startup untouched)
+function Get-CloseGpuTweakAtStartup {
+    if ($Script:CloseGpuTweakCache -and ([DateTime]::UtcNow - $Script:CloseGpuTweakCache.Time).TotalSeconds -lt 10) {
+        return $Script:CloseGpuTweakCache.Value
+    }
+    $value = [bool]$DefaultCloseGpuTweakAtStartup
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['CloseGpuTweakAtStartup']) { $value = [bool]$s.CloseGpuTweakAtStartup }
+    $Script:CloseGpuTweakCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-CloseGpuTweakAtStartup {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'CloseGpuTweakAtStartup' -Value $Enabled
+    $Script:CloseGpuTweakCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Close ASUS GPU Tweak III after startup set to $Enabled."
+}
+
+function Get-OcAutoCloseWait {
+    param([string]$Key)
+    $val = $DefaultOcAutoCloseWait
+    $s = Read-ZeroHookSettings
+    $prop = "OcAutoCloseWait_$Key"
+    if ($s -and $s.PSObject.Properties[$prop]) {
+        $parsed = 0
+        if ([int]::TryParse("$($s.$prop)", [ref]$parsed)) { $val = $parsed }
+    }
+    return [Math]::Max($OcAutoCloseMinWait, [Math]::Min($OcAutoCloseMaxWait, $val))
+}
+
+function Set-OcAutoCloseWait {
+    param([string]$Key, [int]$Seconds)
+    $clamped = [Math]::Max($OcAutoCloseMinWait, [Math]::Min($OcAutoCloseMaxWait, $Seconds))
+    Save-ZeroHookSetting -Name "OcAutoCloseWait_$Key" -Value $clamped
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "OC auto-close min wait ($Key) set to ${clamped}s."
+    return $clamped
+}
+
+function Test-GpuTweakInstalled {
+    try {
+        if (@(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    foreach ($cand in @("${env:ProgramFiles(x86)}\ASUS\GPUTweakIII\GPU Tweak III.exe", "$env:ProgramFiles\ASUS\GPUTweakIII\GPU Tweak III.exe")) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    foreach ($uRoot in @("SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")) {
+        try {
+            $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($uRoot)
+            if (-not $rk) { continue }
+            try {
+                foreach ($sub in @($rk.GetSubKeyNames())) {
+                    $sk = $null
+                    try {
+                        $sk = $rk.OpenSubKey($sub)
+                        if ($sk -and "$($sk.GetValue('DisplayName'))" -match '(?i)GPU ?Tweak ?III') { return $true }
+                    } catch { } finally { if ($sk) { $sk.Dispose() } }
+                }
+            } finally { $rk.Dispose() }
+        } catch { }
+    }
+    return $false
+}
+
+function Test-GpuTweakStartupEnabled {
+    try {
+        $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
+        if ($tk) {
+            try {
+                foreach ($tn in @($tk.GetSubKeyNames())) {
+                    if ($tn -match '(?i)gpu ?tweak') {
+                        $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
+                    }
+                }
+            } finally { $tk.Dispose() }
+        }
+    } catch { }
+    $startupDirs = [System.Collections.Generic.List[string]]::new()
+    try { $ud = [Environment]::GetFolderPath("Startup"); if ($ud) { [void]$startupDirs.Add($ud) } } catch { }
+    try { $cd = [Environment]::GetFolderPath("CommonStartup"); if ($cd) { [void]$startupDirs.Add($cd) } } catch { }
+    if ($Script:UserContext -and $Script:UserContext.ProfilePath) {
+        $alt = Join-Path $Script:UserContext.ProfilePath "AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+        if ($alt -and -not $startupDirs.Contains($alt)) { [void]$startupDirs.Add($alt) }
+    }
+    foreach ($sd in $startupDirs) {
+        if ($sd -and (Test-Path -LiteralPath $sd)) {
+            if (@(Get-ChildItem -LiteralPath $sd -Filter "*Tweak*.lnk" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+        }
+    }
+    foreach ($rk in @("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")) {
+        try {
+            if (-not (Test-Path -LiteralPath $rk)) { continue }
+            $props = Get-ItemProperty -LiteralPath $rk -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            foreach ($p in $props.PSObject.Properties) {
+                if ($p.Name -in @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider")) { continue }
+                if ("$($p.Name) $($p.Value)" -match '(?i)(GPU ?Tweak ?III|GPUTweakIII)') { return $true }
+            }
+        } catch { }
+    }
+    return $false
+}
+
+function Test-MVoltInstalled {
+    try {
+        if (@(Get-Process -Name "mVolt+" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    foreach ($cand in @("$env:ProgramFiles\mVolt+", "${env:ProgramFiles(x86)}\mVolt+")) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    try {
+        $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
+        if ($tk) {
+            try {
+                foreach ($tn in @($tk.GetSubKeyNames())) {
+                    if ($tn -match '(?i)^mVolt\+') { return $true }
+                }
+            } finally { $tk.Dispose() }
+        }
+    } catch { }
+    return $false
+}
+
+function Test-RyzenMasterInstalled {
+    try {
+        if (@(Get-Process -Name "AMD Ryzen Master" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    if (Test-Path -LiteralPath "$env:ProgramFiles\AMD\RyzenMaster\bin\AMD Ryzen Master.exe") { return $true }
+    foreach ($uRoot in @("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")) {
+        try {
+            $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($uRoot)
+            if (-not $rk) { continue }
+            try {
+                foreach ($sub in @($rk.GetSubKeyNames())) {
+                    $sk = $null
+                    try {
+                        $sk = $rk.OpenSubKey($sub)
+                        if ($sk -and "$($sk.GetValue('DisplayName'))" -match '(?i)^AMD Ryzen Master$') { return $true }
+                    } catch { } finally { if ($sk) { $sk.Dispose() } }
+                }
+            } finally { $rk.Dispose() }
+        } catch { }
+    }
+    return $false
+}
+
+function Test-FanControlInstalled {
+    try {
+        if (@(Get-Process -Name "FanControl" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    foreach ($cand in @("${env:ProgramFiles(x86)}\FanControl\FanControl.exe", "$env:ProgramFiles\FanControl\FanControl.exe")) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\FanControl")
+        if ($k) { $k.Dispose(); return $true }
+    } catch { }
+    return $false
+}
+
+function Test-ArgusMonitorInstalled {
+    try {
+        if (@(Get-Process -Name "ArgusMonitor", "ArgusControlService" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    try {
+        if (Get-Service -Name "ArgusControlService" -ErrorAction SilentlyContinue) { return $true }
+    } catch { }
+    foreach ($cand in @("$env:ProgramFiles\ArgusMonitor\ArgusMonitor.exe", "${env:ProgramFiles(x86)}\ArgusMonitor\ArgusMonitor.exe")) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    return $false
+}
+
+# Passive sign-in close for ASUS GPU Tweak III during Auto-Run (-AutoBlock): waits until GPU Tweak III has been up
+# for at least MinRunSeconds, then closes GPU Tweak III and its helper processes inside the GPUTweakIII folder.
+function Invoke-CloseGpuTweakAtStartup {
+    param([int]$MinRunSeconds = 15)
+    $procs = @(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III is not running; nothing to close." }
+    }
+    $minAgeSec = [double]::MaxValue
+    foreach ($rp in $procs) {
+        try {
+            $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
+        } catch {
+            $minAgeSec = 0.0
+        }
+    }
+    if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
+    if ($minAgeSec -lt $MinRunSeconds) {
+        $waitSec = [Math]::Max(1, [Math]::Min($MinRunSeconds, [int][Math]::Ceiling($MinRunSeconds - $minAgeSec)))
+        Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "ASUS GPU Tweak III started $([Math]::Max(0, [int][Math]::Floor($minAgeSec)))s ago; waiting ${waitSec}s before closing so applied clocks/undervolt finish."
+        Start-Sleep -Seconds $waitSec
+    }
+    $procs = @(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III was already closed before the wait finished." }
+    }
+    foreach ($rp in $procs) {
+        try { [void]$rp.CloseMainWindow() } catch { }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline -and @(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 150
+    }
+    $closedNames = [System.Collections.Generic.List[string]]::new()
+    foreach ($pn in @("GPU Tweak III", "ProfilingEngineEXE", "checkVGAinfo", "ASUSGPUFanService")) {
+        foreach ($hp in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
+            $hpPath = ""; try { $hpPath = "$($hp.Path)" } catch { }
+            if ($pn -ne "GPU Tweak III" -and $hpPath -and $hpPath -notmatch '(?i)\\GPUTweakIII\\') { continue }
+            try {
+                Stop-Process -Id $hp.Id -Force -ErrorAction SilentlyContinue
+                if (-not $closedNames.Contains($pn)) { [void]$closedNames.Add($pn) }
+            } catch { }
+        }
+    }
+    $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline2 -and @(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 100
+    }
+    $remaining = @(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close ASUS GPU Tweak III (still running: PID $($remaining.Id -join ', '))." }
+    }
+    $summary = if ($closedNames.Count -gt 0) { $closedNames -join ", " } else { "GPU Tweak III" }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = [Math]::Max(1, $closedNames.Count); Detail = "Closed ASUS GPU Tweak III ($summary) after sign-in; applied clocks/undervolt stay active with zero background polling." }
+}
+
+function Get-GpuTweakAutoClosePromptInfo {
+    param([bool]$HasAutoRun = $false)
+    $hasStartup = Test-GpuTweakStartupEnabled
+    $waitSec = Get-OcAutoCloseWait -Key "GPUTWEAK"
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("During Auto-Run (~60 seconds after you sign in), ZeroHook will close ASUS GPU Tweak III (and its helper processes in GPUTweakIII) once it has been running for at least ${waitSec} seconds, so your overclock or undervolt stays applied with zero background polling.")
+    [void]$lines.Add("")
+    [void]$lines.Add("ZeroHook never touches GPU Tweak III's own startup task or shortcut, and never closes it when you open it manually later or click Block Everything.")
+    [void]$lines.Add("")
+    [void]$lines.Add("IMPORTANT (Power Detector+ & custom fan curves): Closing GPU Tweak III stops live Power Detector+ per-pin power alerts (on supported ASUS GPUs), OSD, and custom software fan curves (ASUSGPUFanService). Your card's onboard hardware pin LED and built-in BIOS fan curve stay active, but leave this OFF if you rely on GPU Tweak III's live pin warnings or custom fan curves (just turn OSD off inside GPU Tweak III instead).")
+    if (-not $HasAutoRun) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: Auto-Run is currently off - turn Auto-Run on for this to run after sign-in.")
+    }
+    if (-not $hasStartup) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: GPU Tweak III doesn't appear to start with Windows yet - turn on 'Start with Windows' and 'Apply settings at Windows startup' inside GPU Tweak III first.")
+    }
+    return [PSCustomObject]@{
+        Text       = ($lines -join "`n")
+        HasStartup = [bool]$hasStartup
+        HasAutoRun = [bool]$HasAutoRun
+    }
+}
+
+# Opt-in EVGA Precision X1 auto-close at sign-in (passive: leaves Precision X1's own startup untouched)
+function Get-ClosePrecisionX1AtStartup {
+    if ($Script:ClosePrecisionX1Cache -and ([DateTime]::UtcNow - $Script:ClosePrecisionX1Cache.Time).TotalSeconds -lt 10) {
+        return $Script:ClosePrecisionX1Cache.Value
+    }
+    $value = [bool]$DefaultClosePrecisionX1AtStartup
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['ClosePrecisionX1AtStartup']) { $value = [bool]$s.ClosePrecisionX1AtStartup }
+    $Script:ClosePrecisionX1Cache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-ClosePrecisionX1AtStartup {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'ClosePrecisionX1AtStartup' -Value $Enabled
+    $Script:ClosePrecisionX1Cache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Close EVGA Precision X1 after startup set to $Enabled."
+}
+
+function Test-PrecisionX1Installed {
+    try {
+        if (@(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    foreach ($cand in @(
+        "$env:ProgramFiles\EVGA\Precision X1\PrecisionX_x64.exe",
+        "${env:ProgramFiles(x86)}\EVGA\Precision X1\PrecisionX_x64.exe",
+        "${env:ProgramFiles(x86)}\Steam\steamapps\common\EVGA Precision X1\PrecisionX_x64.exe"
+    )) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    foreach ($uRoot in @("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")) {
+        try {
+            $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($uRoot)
+            if (-not $rk) { continue }
+            try {
+                foreach ($sub in @($rk.GetSubKeyNames())) {
+                    $sk = $null
+                    try {
+                        $sk = $rk.OpenSubKey($sub)
+                        if ($sk -and "$($sk.GetValue('DisplayName'))" -match '(?i)EVGA Precision X1') { return $true }
+                    } catch { } finally { if ($sk) { $sk.Dispose() } }
+                }
+            } finally { $rk.Dispose() }
+        } catch { }
+    }
+    return $false
+}
+
+function Test-PrecisionX1StartupEnabled {
+    try {
+        $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
+        if ($tk) {
+            try {
+                foreach ($tn in @($tk.GetSubKeyNames())) {
+                    if ($tn -match '(?i)Precision ?X') {
+                        $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
+                    }
+                }
+            } finally { $tk.Dispose() }
+        }
+    } catch { }
+    $startupDirs = [System.Collections.Generic.List[string]]::new()
+    try { $ud = [Environment]::GetFolderPath("Startup"); if ($ud) { [void]$startupDirs.Add($ud) } } catch { }
+    try { $cd = [Environment]::GetFolderPath("CommonStartup"); if ($cd) { [void]$startupDirs.Add($cd) } } catch { }
+    if ($Script:UserContext -and $Script:UserContext.ProfilePath) {
+        $alt = Join-Path $Script:UserContext.ProfilePath "AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+        if ($alt -and -not $startupDirs.Contains($alt)) { [void]$startupDirs.Add($alt) }
+    }
+    foreach ($sd in $startupDirs) {
+        if ($sd -and (Test-Path -LiteralPath $sd)) {
+            if (@(Get-ChildItem -LiteralPath $sd -Filter "*Precision*.lnk" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+        }
+    }
+    foreach ($rk in @("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")) {
+        try {
+            if (-not (Test-Path -LiteralPath $rk)) { continue }
+            $props = Get-ItemProperty -LiteralPath $rk -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            foreach ($p in $props.PSObject.Properties) {
+                if ($p.Name -in @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider")) { continue }
+                if ("$($p.Name) $($p.Value)" -match '(?i)(PrecisionX_x64|Precision X1)') { return $true }
+            }
+        } catch { }
+    }
+    return $false
+}
+
+function Test-IntelXtuInstalled {
+    try {
+        if (@(Get-Process -Name "XtuUiLauncher", "XtuService" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    try {
+        $svc = Get-Service -Name "XTU3SERVICE" -ErrorAction SilentlyContinue
+        if ($svc) { return $true }
+    } catch { }
+    foreach ($cand in @("$env:ProgramFiles\Intel\Intel(R) Extreme Tuning Utility\Client\XtuUiLauncher.exe", "${env:ProgramFiles(x86)}\Intel\Intel(R) Extreme Tuning Utility\Client\XtuUiLauncher.exe")) {
+        if ($cand -and (Test-Path -LiteralPath $cand)) { return $true }
+    }
+    return $false
+}
+
+function Test-ThrottleStopInstalled {
+    try {
+        if (@(Get-Process -Name "ThrottleStop" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    try {
+        $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
+        if ($tk) {
+            try {
+                foreach ($tn in @($tk.GetSubKeyNames())) {
+                    if ($tn -match '(?i)ThrottleStop') { return $true }
+                }
+            } finally { $tk.Dispose() }
+        }
+    } catch { }
+    return $false
+}
+
+# Passive sign-in close for EVGA Precision X1 during Auto-Run (-AutoBlock)
+function Invoke-ClosePrecisionX1AtStartup {
+    param([int]$MinRunSeconds = 15)
+    $procs = @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 is not running; nothing to close." }
+    }
+    $minAgeSec = [double]::MaxValue
+    foreach ($rp in $procs) {
+        try {
+            $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
+        } catch {
+            $minAgeSec = 0.0
+        }
+    }
+    if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
+    if ($minAgeSec -lt $MinRunSeconds) {
+        $waitSec = [Math]::Max(1, [Math]::Min($MinRunSeconds, [int][Math]::Ceiling($MinRunSeconds - $minAgeSec)))
+        Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "EVGA Precision X1 started $([Math]::Max(0, [int][Math]::Floor($minAgeSec)))s ago; waiting ${waitSec}s before closing so clocks/undervolt finish applying."
+        Start-Sleep -Seconds $waitSec
+    }
+    $procs = @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 was already closed before the wait finished." }
+    }
+    $pids = @($procs | ForEach-Object { $_.Id })
+    foreach ($rp in $procs) {
+        try { [void]$rp.CloseMainWindow() } catch { }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline -and @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 150
+    }
+    foreach ($rp in @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue)) {
+        try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline2 -and @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 100
+    }
+    $remaining = @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close EVGA Precision X1 (still running: PID $($remaining.Id -join ', '))." }
+    }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $pids.Count; Detail = "Closed EVGA Precision X1 (PID $($pids -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
+}
+
+function Get-PrecisionX1AutoClosePromptInfo {
+    param([bool]$HasAutoRun = $false)
+    $hasStartup = Test-PrecisionX1StartupEnabled
+    $waitSec = Get-OcAutoCloseWait -Key "PRECISIONX1"
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("During Auto-Run (~60 seconds after you sign in), ZeroHook will close EVGA Precision X1 (PrecisionX_x64.exe) once it has been running for at least ${waitSec} seconds, so your overclock, undervolt or power limit stays applied with zero background polling.")
+    [void]$lines.Add("")
+    [void]$lines.Add("ZeroHook never touches Precision X1's own startup entry, and never closes it when you open it manually later or click Block Everything. (ZeroHook already blocks Precision X1's overlay hook separately.)")
+    [void]$lines.Add("")
+    [void]$lines.Add("Keep in mind: custom software fan curves stop while Precision X1 is closed (fans fall back to your GPU's built-in BIOS curve), and waking from Sleep can reset clocks back to stock on some GPUs.")
+    if (-not $HasAutoRun) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: Auto-Run is currently off - turn Auto-Run on for this to run after sign-in.")
+    }
+    if (-not $hasStartup) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: EVGA Precision X1 doesn't appear to start with Windows yet - turn on 'Start Up' inside Precision X1 first.")
+    }
+    return [PSCustomObject]@{
+        Text       = ($lines -join "`n")
+        HasStartup = [bool]$hasStartup
+        HasAutoRun = [bool]$HasAutoRun
+    }
+}
+
+# Opt-in NV-UV Play auto-close at sign-in (passive: leaves \NVUVPlayCurveLabAutostart untouched)
+function Get-CloseNvUvPlayAtStartup {
+    if ($Script:CloseNvUvPlayCache -and ([DateTime]::UtcNow - $Script:CloseNvUvPlayCache.Time).TotalSeconds -lt 10) {
+        return $Script:CloseNvUvPlayCache.Value
+    }
+    $value = [bool]$DefaultCloseNvUvPlayAtStartup
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['CloseNvUvPlayAtStartup']) { $value = [bool]$s.CloseNvUvPlayAtStartup }
+    $Script:CloseNvUvPlayCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-CloseNvUvPlayAtStartup {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'CloseNvUvPlayAtStartup' -Value $Enabled
+    $Script:CloseNvUvPlayCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Close NV-UV Play after startup set to $Enabled."
+}
+
+function Test-NvUvPlayInstalled {
+    try {
+        if (@(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+    } catch { }
+    try {
+        $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
+        if ($tk) {
+            try {
+                foreach ($tn in @($tk.GetSubKeyNames())) {
+                    if ($tn -match '(?i)NVUVPlay|NV-UV-Play') { return $true }
+                }
+            } finally { $tk.Dispose() }
+        }
+    } catch { }
+    if (Test-NvUvPlayStartupEnabled) { return $true }
+    return $false
+}
+
+function Test-NvUvPlayStartupEnabled {
+    try {
+        $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
+        if ($tk) {
+            try {
+                foreach ($tn in @($tk.GetSubKeyNames())) {
+                    if ($tn -match '(?i)NVUVPlay|NV-UV-Play') {
+                        $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
+                    }
+                }
+            } finally { $tk.Dispose() }
+        }
+    } catch { }
+    $startupDirs = [System.Collections.Generic.List[string]]::new()
+    try { $ud = [Environment]::GetFolderPath("Startup"); if ($ud) { [void]$startupDirs.Add($ud) } } catch { }
+    try { $cd = [Environment]::GetFolderPath("CommonStartup"); if ($cd) { [void]$startupDirs.Add($cd) } } catch { }
+    if ($Script:UserContext -and $Script:UserContext.ProfilePath) {
+        $alt = Join-Path $Script:UserContext.ProfilePath "AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+        if ($alt -and -not $startupDirs.Contains($alt)) { [void]$startupDirs.Add($alt) }
+    }
+    foreach ($sd in $startupDirs) {
+        if ($sd -and (Test-Path -LiteralPath $sd)) {
+            if (@(Get-ChildItem -LiteralPath $sd -Filter "*NV-UV-Play*.lnk" -ErrorAction SilentlyContinue).Count -gt 0) { return $true }
+        }
+    }
+    foreach ($rk in @("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")) {
+        try {
+            if (-not (Test-Path -LiteralPath $rk)) { continue }
+            $props = Get-ItemProperty -LiteralPath $rk -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            foreach ($p in $props.PSObject.Properties) {
+                if ($p.Name -in @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider")) { continue }
+                if ("$($p.Name) $($p.Value)" -match '(?i)NV-UV-Play') { return $true }
+            }
+        } catch { }
+    }
+    return $false
+}
+
+# Passive sign-in close for NV-UV Play during Auto-Run (-AutoBlock)
+function Invoke-CloseNvUvPlayAtStartup {
+    param([int]$MinRunSeconds = 15)
+    $procs = @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play is not running; nothing to close." }
+    }
+    $minAgeSec = [double]::MaxValue
+    foreach ($rp in $procs) {
+        try {
+            $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
+        } catch {
+            $minAgeSec = 0.0
+        }
+    }
+    if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
+    if ($minAgeSec -lt $MinRunSeconds) {
+        $waitSec = [Math]::Max(1, [Math]::Min($MinRunSeconds, [int][Math]::Ceiling($MinRunSeconds - $minAgeSec)))
+        Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "NV-UV Play started $([Math]::Max(0, [int][Math]::Floor($minAgeSec)))s ago; waiting ${waitSec}s before closing so undervolt curve finishes applying."
+        Start-Sleep -Seconds $waitSec
+    }
+    $procs = @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play was already closed before the wait finished." }
+    }
+    $pids = @($procs | ForEach-Object { $_.Id })
+    foreach ($rp in $procs) {
+        try { [void]$rp.CloseMainWindow() } catch { }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline -and @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 150
+    }
+    foreach ($rp in @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue)) {
+        try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline2 -and @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 100
+    }
+    $remaining = @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close NV-UV Play (still running: PID $($remaining.Id -join ', '))." }
+    }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $pids.Count; Detail = "Closed NV-UV Play (PID $($pids -join ', ')) after sign-in; static undervolt curve stays active with zero background process." }
+}
+
+function Get-NvUvPlayAutoClosePromptInfo {
+    param([bool]$HasAutoRun = $false)
+    $hasStartup = Test-NvUvPlayStartupEnabled
+    $waitSec = Get-OcAutoCloseWait -Key "NVUVPLAY"
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("During Auto-Run (~60 seconds after you sign in), ZeroHook will close NV-UV Play (NV-UV-Play.exe) once it has been running for at least ${waitSec} seconds, so your static NVIDIA undervolt / frequency curve stays applied in the driver with zero background process.")
+    [void]$lines.Add("")
+    [void]$lines.Add("ZeroHook never touches NV-UV Play's own startup task (\NVUVPlayCurveLabAutostart), and never closes it when you open it manually later or click Block Everything.")
+    [void]$lines.Add("")
+    [void]$lines.Add("Important: closing NV-UV Play turns off UV Pilot (automatic per-game profile switching), Dynamic Clock Capping (DCC), Stabilizer, custom software fan curves, and its built-in overlay. Only enable this if you use a single static curve (and note waking from Sleep can reset clocks back to stock on some GPUs).")
+    if (-not $HasAutoRun) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: Auto-Run is currently off - turn Auto-Run on for this to run after sign-in.")
+    }
+    if (-not $hasStartup) {
+        [void]$lines.Add("")
+        [void]$lines.Add("Note: NV-UV Play doesn't appear to have its Windows autostart task enabled yet - enable autostart inside NV-UV Play first.")
+    }
+    return [PSCustomObject]@{
+        Text       = ($lines -join "`n")
+        HasStartup = [bool]$hasStartup
+        HasAutoRun = [bool]$HasAutoRun
+    }
 }
 
 # --- RGB PROTECTOR ---
@@ -10368,7 +11216,7 @@ function Test-WindowsRecurringTask {
 function Test-TaskDisabled {
     param($Task)
     if ($null -eq $Task) { return $false }
-    if ("$($Task.State)" -eq "Disabled") { return $true }
+    if ((Get-ScheduledTaskStateName $Task.State) -eq "Disabled") { return $true }
     try { return ($null -ne $Task.Settings -and $Task.Settings.Enabled -eq $false) } catch { return $false }
 }
 
@@ -10376,7 +11224,7 @@ function Test-TaskDisabled {
 function Get-TaskStateText {
     param($Task)
     if ($null -eq $Task) { return "" }
-    $state = "$($Task.State)"
+    $state = Get-ScheduledTaskStateName $Task.State
     if ($state -ne "Disabled" -and (Test-TaskDisabled $Task)) { return "Disabled (still $($state.ToLowerInvariant()))" }
     return $state
 }
@@ -10384,7 +11232,7 @@ function Get-TaskStateText {
 # For the activity log: switching a task off doesn't end the program it already started
 function Get-TaskStillRunningNote {
     param($Target)
-    if ($Target.Kind -ne "TASK" -or "$($Target.RawObject.State)" -ne "Running") { return "" }
+    if ($Target.Kind -ne "TASK" -or (Get-ScheduledTaskStateName $Target.RawObject.State) -ne "Running") { return "" }
     return " - its program keeps running until it closes or Windows restarts"
 }
 
@@ -12770,6 +13618,13 @@ function Get-StartupKeptApps {
     return @($startup | Where-Object { $_.IsExcluded -and $CompanionSkipGroups -notcontains $_.App } | ForEach-Object { $_.App } | Sort-Object -Unique)
 }
 
+# True for vendor scheduled tasks that belong to an app's own startup lifecycle and should stay kept when the
+# user keeps that app's startup entry on their Exclusions List (currently Corsair iCUE 5's \cuepkg-<hash> task).
+function Test-IsStartupCompanionTask {
+    param([string]$TaskPathOrId)
+    return ($TaskPathOrId -match '(?i)(^|\||\\)cuepkg-')
+}
+
 function Get-BlockTargets {
     param(
         [string[]]$Kinds = $AllTargetKinds,
@@ -12888,11 +13743,12 @@ function Get-BlockTargets {
             $t.DetailText = "$($t.DetailText)  - kept: RivaTuner's hook DLLs are on your Exclusions List"
         }
     }
-    if ($Kinds -contains "SVC") {
+    if (($Kinds -contains "SVC") -or ($Kinds -contains "TASK")) {
         $keptApps = @(Get-StartupKeptApps -Targets $list -Kinds $Kinds -ExcludedIds $ExcludedIds -IncludeOptional:$IncludeOptional -FromScanData $FromScanData)
         if ($keptApps.Count) {
             foreach ($t in $list) {
-                if ($t.Kind -ne "SVC" -or $t.IsExcluded -or $keptApps -notcontains $t.App) { continue }
+                $isCompanion = ($t.Kind -eq "SVC") -or ($t.Kind -eq "TASK" -and $t.App -eq "CORSAIR" -and (Test-IsStartupCompanionTask $t.Id))
+                if (-not $isCompanion -or $t.IsExcluded -or $keptApps -notcontains $t.App) { continue }
                 $t.IsExcluded = $true
                 $t.KeptWith = $t.App
                 $t.DetailText = "$($t.DetailText)  - kept: its app starts with Windows"
@@ -15445,6 +16301,24 @@ function Get-ExeZeroHookVersion {
     } catch { return $null }
 }
 
+# Reads $AppVersion (plus optional $AppPreRelease) from a ZeroHook .ps1 script file so script-to-exe
+# migration never downgrades a newer script task with an older exe.
+function Get-ScriptZeroHookVersion {
+    param([string]$Path)
+    try {
+        $text = [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding($false)))
+        if ($text -match '(?m)^\$AppVersion\s*=\s*"([^"]+)"') {
+            $label = $Matches[1].Trim()
+            if ($text -match '(?m)^\$AppPreRelease\s*=\s*"([^"]*)"' -and -not [string]::IsNullOrWhiteSpace($Matches[1])) {
+                $label = "$label $($Matches[1].Trim())"
+            }
+            $parsed = ConvertTo-ZeroHookVersion $label
+            if ($parsed) { return [PSCustomObject]@{ Version = $parsed; Label = $label } }
+        }
+    } catch { }
+    return $null
+}
+
 # Fast SHA-256 hex digest using .NET directly (avoids ~220 ms Get-FileHash cmdlet overhead at launch)
 function Get-FileSha256Hex {
     param([string]$Path)
@@ -15953,6 +16827,10 @@ function Get-OptionsSnapshotText {
         @("AMD External Events", { Get-BlockAmdEvents }),
         @("Bonjour", { Get-BlockBonjour }),
         @("Office push", { Get-BlockOfficePush }),
+        @("Afterburner auto-close", { Get-CloseAfterburnerAtStartup }),
+        @("GPU Tweak auto-close", { Get-CloseGpuTweakAtStartup }),
+        @("Precision X1 auto-close", { Get-ClosePrecisionX1AtStartup }),
+        @("NV-UV Play auto-close", { Get-CloseNvUvPlayAtStartup }),
         @("NZXT CAM", { Get-BlockNzxtCam }),
         @("Check for updates", { Get-CheckForUpdates }),
         @("Install updates", { Get-AutoInstallUpdates })
@@ -16423,7 +17301,7 @@ function Get-LauncherReapplyDiagInfo {
             elseif ($sub -match '(?i)\\Discord(?:PTB|Canary)?\\Update\.exe') { if (-not $watchLabels.Contains("Discord")) { [void]$watchLabels.Add("Discord") } }
         }
         return [PSCustomObject]@{
-            State          = "$($t.State)"
+            State          = Get-ScheduledTaskStateName $t.State
             LastRunTime    = if ($neverRun) { "Never" } else { "$($info.LastRunTime)" }
             LastTaskResult = if ($info) { "$($info.LastTaskResult)" } else { "N/A" }
             WatchText      = if ($watchLabels.Count -gt 0) { ($watchLabels -join ", ") } else { "None" }
@@ -16801,6 +17679,38 @@ if ($AutoBlock) {
                     Write-DiagnosticLog -Level $lvl -Source "AUTOBLOCK" -Message "[RGB $($r.Status)] $($r.Name) - $($r.Detail)"
                 }
             } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "RGB protector" -Target "RgbProtector" -ErrorRecord $_) }
+        }
+        if ((Get-CloseAfterburnerAtStartup) -and (-not $AfterUpdate)) {
+            $abStage = "close MSI Afterburner after startup"
+            try {
+                $abCloseRes = Invoke-CloseAfterburnerAtStartup -MinRunSeconds (Get-OcAutoCloseWait -Key "AFTERBURNER")
+                $abCloseLvl = if ($abCloseRes.Status -eq "FAILED") { "WARN" } else { "INFO" }
+                Write-DiagnosticLog -Level $abCloseLvl -Source "AUTOBLOCK" -Message "[AFTERBURNER $($abCloseRes.Status)] $($abCloseRes.Detail)"
+            } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Close MSI Afterburner after startup" -Target "MSIAfterburner" -ErrorRecord $_) }
+        }
+        if ((Get-CloseGpuTweakAtStartup) -and (-not $AfterUpdate)) {
+            $abStage = "close ASUS GPU Tweak III after startup"
+            try {
+                $gtCloseRes = Invoke-CloseGpuTweakAtStartup -MinRunSeconds (Get-OcAutoCloseWait -Key "GPUTWEAK")
+                $gtCloseLvl = if ($gtCloseRes.Status -eq "FAILED") { "WARN" } else { "INFO" }
+                Write-DiagnosticLog -Level $gtCloseLvl -Source "AUTOBLOCK" -Message "[GPU TWEAK III $($gtCloseRes.Status)] $($gtCloseRes.Detail)"
+            } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Close ASUS GPU Tweak III after startup" -Target "GPUTweakIII" -ErrorRecord $_) }
+        }
+        if ((Get-ClosePrecisionX1AtStartup) -and (-not $AfterUpdate)) {
+            $abStage = "close EVGA Precision X1 after startup"
+            try {
+                $pxCloseRes = Invoke-ClosePrecisionX1AtStartup -MinRunSeconds (Get-OcAutoCloseWait -Key "PRECISIONX1")
+                $pxCloseLvl = if ($pxCloseRes.Status -eq "FAILED") { "WARN" } else { "INFO" }
+                Write-DiagnosticLog -Level $pxCloseLvl -Source "AUTOBLOCK" -Message "[PRECISION X1 $($pxCloseRes.Status)] $($pxCloseRes.Detail)"
+            } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Close EVGA Precision X1 after startup" -Target "PrecisionX_x64" -ErrorRecord $_) }
+        }
+        if ((Get-CloseNvUvPlayAtStartup) -and (-not $AfterUpdate)) {
+            $abStage = "close NV-UV Play after startup"
+            try {
+                $nvCloseRes = Invoke-CloseNvUvPlayAtStartup -MinRunSeconds (Get-OcAutoCloseWait -Key "NVUVPLAY")
+                $nvCloseLvl = if ($nvCloseRes.Status -eq "FAILED") { "WARN" } else { "INFO" }
+                Write-DiagnosticLog -Level $nvCloseLvl -Source "AUTOBLOCK" -Message "[NV-UV PLAY $($nvCloseRes.Status)] $($nvCloseRes.Detail)"
+            } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Close NV-UV Play after startup" -Target "NV-UV-Play" -ErrorRecord $_) }
         }
         $abStage = "done"
         if ($errCount -gt 0) { $abExitCode = 2 }
@@ -17694,7 +18604,7 @@ $ThemeResources
                                 <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="0,0,14,4"
                                           ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office, Visual Studio CEIP/surveys and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, Intel Telemetry and Computing Improvement Program, AppsFlyer tracking IDs, and Windows' own CEIP, Feedback, FeatureConfig usage telemetry (UsageDataReporting, GovernedFeatureUsageProcessing, UsageDataFlushing, UsageDataReceiver), SustainabilityTelemetry, MRT, PerfTrack, Application Impact Telemetry and compatibility inventory collectors plus tips and promotions. For your account it also turns off suggested apps, Start/Settings/lock-screen suggestions, Windows 'Suggested' promotional toast notifications, Start and Settings account/OneDrive nags, File Explorer OneDrive/M365 banners, suggested apps in Windows Share, and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
                                 <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="0,0,14,4"
-                                          ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack), its DiagTrack ETW boot loggers, and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, turns off the Widgets board, lock-screen widgets and news feed (with local Group Policy fallback on newer Windows 11 Pro/Enterprise builds) and keeps Widgets board and service from running in the background, turns off Phone Link and Cross-Device Resume in the background, stops Microsoft Teams, Microsoft 365 Companions and the Microsoft Start feed app starting with Windows, and turns off Bing web results, cloud search, search highlights and Microsoft Edge WebView2 processes in Windows Search (Windows 11). Widgets, Phone Link and search changes take effect after you sign out, the WebView2 processes and ETW boot loggers after a restart. On by default; updating from an earlier version keeps your setting."/>
+                                          ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack), its DiagTrack ETW boot loggers, and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, turns off the Widgets board, lock-screen widgets and news feed (with local Group Policy fallback on newer Windows 11 Pro/Enterprise builds) and keeps Widgets board and service from running in the background, turns off Phone Link and Cross-Device Resume in the background, stops Microsoft Teams, Microsoft 365 Companions, Microsoft 365 Copilot (Office Hub), Power Automate and the Microsoft Start feed app starting with Windows, and turns off Bing web results, cloud search, search highlights and Microsoft Edge WebView2 processes in Windows Search (Windows 11). Widgets, Phone Link and search changes take effect after you sign out, the WebView2 processes and ETW boot loggers after a restart. On by default; updating from an earlier version keeps your setting."/>
                                 <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="0,0,14,4"
                                           ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java, HidHide, FxSound, Gyazo and Corel updaters, Intel Driver &amp; Support Assistant, GIGABYTE's OnFly X3D installer, Alienware Command Center's weekly update, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's, Cloudflare WARP's and Dell Update's services and Autodesk Access. Also turns off Windows Update Delivery Optimization peer-to-peer sharing (updates still download directly from Microsoft), stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device (drivers still install). Off by default."/>
                                 <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="0,0,14,4"
@@ -17731,8 +18641,10 @@ $ThemeResources
                                         ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
                                 <Button x:Name="BtnGameLaunchers" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
                                         ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
-                                <Button x:Name="BtnControllers" Content="Controllers" Height="28" Padding="10,0" Margin="0,0,0,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                <Button x:Name="BtnControllers" Content="Controllers" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
                                         ToolTip="Check connected game controllers, verify Windows controller services (XboxGipSvc and GameInput, which ZeroHook never touches), toggle Steam overlay / Steam Input support or DualSense software with one click, and troubleshoot USB dock or 2.4 GHz dongle disconnects."/>
+                                <Button x:Name="BtnOcGpuTools" Content="OC / UV &amp; GPU tools" Height="28" Padding="10,0" Margin="0,0,0,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                        ToolTip="Manage GPU/CPU overclocking, undervolting and monitoring tools: MSI Afterburner Power percent fix and opt-in sign-in auto-close, ASUS GPU Tweak III, EVGA Precision X1 and NV-UV Play opt-in sign-in auto-close, mVolt+ built-in exit with GPU fan controller, Ryzen Master, Intel XTU, FanControl, ThrottleStop and HWiNFO."/>
                             </WrapPanel>
                         </DockPanel>
                     </StackPanel>
@@ -18308,6 +19220,7 @@ $BtnWindowsTweaks     = $Window.FindName("BtnWindowsTweaks")
 $BtnRgbProtector      = $Window.FindName("BtnRgbProtector")
 $BtnGameMode          = $Window.FindName("BtnGameMode")
 $BtnControllers       = $Window.FindName("BtnControllers")
+$BtnOcGpuTools        = $Window.FindName("BtnOcGpuTools")
 $ChkBlockWindows      = $Window.FindName("ChkBlockWindows")
 $BtnToggleTask        = $Window.FindName("BtnToggleTask")
 $BtnQuickFilter       = $Window.FindName("BtnQuickFilter")
@@ -18455,6 +19368,10 @@ $AppFilterOptions = @(
     "MEDAL",
     "RTSS / RIVATUNER",
     "MSI AFTERBURNER",
+    "MVOLT+",
+    "GPU TWEAK III",
+    "EVGA PRECISION X1",
+    "NV-UV PLAY",
     "HARDWARE MONITORS",
     "FPS / OVERLAY HOOKS",
     "NVIDIA",
@@ -18488,7 +19405,7 @@ $AppFilterOptions = @(
     "ATK / VGN",
     "BLUESTACKS",
     "MUSEHUB",
-    "OPERA GX",
+    "OPERA",
     "HP",
     "MCAFEE",
     "MICROSOFT EDGE",
@@ -21321,7 +22238,7 @@ $ThemeResources
         "Good to know:", "Windows turns its tips task (SoftLandingCreativeManagementTask) back on at every sign-in. ZeroHook and Auto-Run turn it off again, and the log shows it in grey as WINDOWS TURNS THIS BACK ON. Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
     Add-GuideTerms $opt "Windows extras (on by default)" @(
-        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board, lock-screen widgets and news feed (plus keeping Widgets board and service from running in the background), Phone Link and Cross-Device Resume in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, Bing web results, cloud search and search highlights in Windows Search, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
+        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board, lock-screen widgets and news feed (plus keeping Widgets board and service from running in the background), Phone Link and Cross-Device Resume in the background, Microsoft Teams, Microsoft 365 Companions, Microsoft 365 Copilot (Office Hub), Power Automate and the Microsoft Start feed app starting with Windows, Bing web results, cloud search and search highlights in Windows Search, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
         "Takes effect:", "Widgets, Phone Link and search changes after you sign out, the WebView2 processes after a restart. Searching your apps, files and settings from Start keeps working.",
         "Keep in mind:", "these change how Windows itself works. Without web results, File Explorer's search box also stops listing your recent searches. If Microsoft Store results start showing in Windows Search on some Windows 11 builds, restore Windows Search's WebView2 background processes (Windows 11) via Restore Selected..., add it to the Exclusions List and restart. On Windows 11 24H2/25H2+ Pro/Enterprise, if direct writes to the Widgets policy are locked, ZeroHook uses Windows' local Group Policy as a fallback; if your Windows edition still locks it, turn Widgets off in Settings > Personalisation > Taskbar, and it then shows OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
@@ -21623,7 +22540,7 @@ $ThemeResources
     Add-GuideCard $tips "MSI Afterburner & hardware monitoring" @(
         "In MSI Afterburner, Settings > Monitoring > Active hardware monitoring graphs: untick the checkmark to the left of Power percent (and Power if you don't need GPU wattage). Simply unticking 'Show in On-Screen Display' does not stop polling - Afterburner still queries every checked graph in the background while open or minimized to the tray.",
         "Why it matters: GPU Power percent polling can stall the GPU driver for 10+ ms on every polling cycle (every 1000 ms by default), causing regular microstutters and lower 1% / 0.1% lows. If you still want to watch wattage, absolute Power (W) is typically much lighter (often under 1-2 ms). You can check your own sensors in Afterburner's Hardware Monitor: right-click the graphs and turn on 'Show profiler panel' to see each sensor's polling time in ms.",
-        "Only using Afterburner for an overclock, undervolt or power limit (no OSD or software fan curve)? You can close Afterburner completely after applying: your clocks and undervolt stay active until restart with zero polling overhead. If you leave HWiNFO open while gaming, disable its GPU Power sensors (right-click > Disable Monitoring) or close it before playing."
+        "Only using Afterburner, ASUS GPU Tweak III, EVGA Precision X1 or NV-UV Play for a static overclock, undervolt or power limit (no OSD, Power Detector+ alerts, UV Pilot per-game switching, DCC or software fan curve)? Open 'OC / UV & GPU tools' in the More row to let Auto-Run close them automatically ~60 s after sign-in while leaving their startup entries and manual opens untouched (your clocks and undervolt stay active until restart; waking from Sleep can reset clocks on some GPUs). If you keep GPU Tweak III open for Power Detector+ per-pin alerts on supported ASUS GPUs, turn OSD OFF inside GPU Tweak III so GTIII-OSD64.dll stays out of games. If you use mVolt+, turn on 'Apply startup profile, then exit' in mVolt+ > Settings > General (for a custom fan curve, switch Fan Curve Editor > Controller from 'mVolt' to 'GPU' first, or mVolt+ won't allow apply-and-exit). If you leave HWiNFO open while gaming, disable its GPU Power sensors (right-click > Disable Monitoring) or close it before playing."
     )
     Add-GuideCard $tips "Controllers in Steam games" @(
         "Steam Input, Steam's controller support, works through the Steam overlay. While ZeroHook blocks the overlay, Xbox controllers keep working, but a PlayStation, Switch or other controller can stop working in games that only support Xbox controllers. If that happens, put the Steam overlay on your Exclusions List.",
@@ -23927,6 +24844,35 @@ function Get-ScanPageFileSummaryText {
     } catch { return "unknown" }
 }
 
+# Canonical SHA-256 manifest digest over every scan file except README.txt, sorted by ordinal lowercase filename.
+# Matches compute_scan_manifest_hash() in the scan checker so corruption or post-creation edits are caught cleanly.
+function Get-ScanManifestHash {
+    param([string]$WorkDir)
+    $entries = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $WorkDir -File -ErrorAction SilentlyContinue)) {
+        if ($f.Name -ieq "README.txt") { continue }
+        $key = $f.Name.ToLowerInvariant()
+        $entries[$key] = $f
+    }
+    $names = [string[]]@($entries.Keys)
+    [System.Array]::Sort($names, [System.StringComparer]::Ordinal)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($n in $names) {
+        $fi = $entries[$n]
+        $fileHash = (Get-FileSha256Hex -Path $fi.FullName).ToLowerInvariant()
+        [void]$sb.Append($n).Append(':').Append($fileHash).Append(':').Append($fi.Length).Append("`n")
+    }
+    $sha = $null
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($sb.ToString())
+        $digest = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace("-", "").ToLowerInvariant()
+        return [PSCustomObject]@{ Hash = $digest; Count = $names.Length }
+    } finally {
+        if ($sha) { $sha.Dispose() }
+    }
+}
+
 function Export-SystemScanForGS {
     $scanSw = [System.Diagnostics.Stopwatch]::StartNew()
     $stamp = Get-Date -Format "yyyy-MM-dd_HHmm"
@@ -24014,7 +24960,7 @@ function Export-SystemScanForGS {
         $autoRunOthers = 0
         $tasks = foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
             if ("$($t.TaskPath)" -eq "\" -and (Test-IsAutoRunTaskName "$($t.TaskName)")) {
-                if (Test-AutoRunTaskFor -Task $t -Sid ([string]$Script:UserContext.Sid)) { $autoRun = if ("$($t.State)" -eq "Disabled") { "off (task disabled)" } else { "on" } }
+                if (Test-AutoRunTaskFor -Task $t -Sid ([string]$Script:UserContext.Sid)) { $autoRun = if ((Get-ScheduledTaskStateName $t.State) -eq "Disabled") { "off (task disabled)" } else { "on" } }
                 else { $autoRunOthers++ }
             }
             # ZeroHook's own tasks (Auto-Run, or a user's "run without UAC prompt" task) are left out.
@@ -24296,7 +25242,10 @@ function Export-SystemScanForGS {
             if ($scanDisps.Count -gt 0) {
                 $dispText = @($scanDisps | ForEach-Object {
                     $pTag = if ($_.IsPrimary) { " [Primary]" } else { "" }
-                    $mTag = if ($_.MaxHzAtRes -gt ($_.CurrentHz + 5)) { " (max $($_.MaxHzAtRes) Hz)" } else { "" }
+                    $prefHigh = ($_.PreferredHz -gt 60 -and $_.PreferredWidth -eq $_.Width -and $_.PreferredHeight -eq $_.Height -and $_.CurrentHz -ge ($_.PreferredHz - 2))
+                    $mTag = if ($_.MaxHzAtRes -gt ($_.CurrentHz + 5)) {
+                        if ($prefHigh) { " (preferred; max $($_.MaxHzAtRes) Hz)" } else { " (max $($_.MaxHzAtRes) Hz)" }
+                    } else { "" }
                     $aTag = if ($_.AdapterName) { " ($($_.AdapterName))" } else { "" }
                     "$($_.Width)x$($_.Height) @ $($_.CurrentHz) Hz$mTag$pTag$aTag"
                 }) -join " | "
@@ -24330,34 +25279,9 @@ function Export-SystemScanForGS {
 
         Step-UiProgress -Text "Saving the zip" -Done 12
         $summary | Out-File (Join-Path $work "summary.txt") -Encoding UTF8
-        @(
-            "ZeroHook system scan for GS",
-            "ZeroHook: $AppDisplayVersion",
-            "PC ID: $pcId",
-            "Windows: $winText",
-            "Created: $(Get-Date -Format 'yyyy-MM-dd HH:mm')",
-            "",
-            "What's inside:",
-            "- summary.txt: your PC's main parts (CPU, GPU and driver, RAM, motherboard, antivirus), active displays (resolution, Hz and GPU), page file size, active power plan, Game Mode counts, whether Windows Defender is on and how many exclusions it has (numbers only, no folder names), your ZeroHook options and your Exclusions List.",
-            "- services.csv, processes.csv, tasks.csv, startup.csv: services, running third-party programs (including non-Microsoft vendor helpers in C:\Windows), scheduled tasks (including Windows' telemetry/diagnostic task subfolders) and startup entries, with the company and version of each program. CpuPct in processes.csv is the share of the whole CPU a program used during 5 seconds, as Task Manager shows it.",
-            "- store-startup.csv: the startup tasks of Store apps, and whether each one is on.",
-            "- vulkan.csv: the Vulkan layers that load into every Vulkan game, and whether each one is on.",
-            "- injectors.csv: non-Microsoft Winsock network providers (NSP/LSP) and any AppInit_DLLs entries.",
-            "- apps.csv: installed apps and games, and their versions.",
-            "- drivers.csv: drivers that didn't come with Windows (installed by apps or for your hardware).",
-            "- crashes.csv: crashes, freezes and other problems Windows recorded in the last 30 days.",
-            "- bluescreens.csv: what Windows' crash files from the last 30 days say about each blue screen: when it happened, the stop code, the program Windows was working for and the drivers in the crash. Only these names, codes and times are read; the crash files themselves stay on your PC.",
-            "",
-            "ZeroHookCovers = True means ZeroHook already handles the item. ZeroHookOption names the checkbox that controls it, if any.",
-            "PC ID is a random code ZeroHook made at your first scan, so GS can tell which scans came from the same PC. It is not based on your hardware or your account.",
-            "Your Windows username, account display name, email, other local profile names and PC name are replaced with placeholders (%USERNAME%, %COMPUTERNAME%, %USEREMAIL%, %OTHERUSER%).",
-            "If ZeroHook ran as another account than the one signed in (an admin's password typed when it started), the signed-in account's name is replaced with %SIGNEDINUSER%.",
-            "No command lines, documents, browser data, passwords or files from your folders are included.",
-            "Nothing was uploaded; this zip only goes where you send it."
-        ) | Out-File (Join-Path $work "README.txt") -Encoding UTF8
 
-        # Every file once more through Hide-Username before the zip is made, so a name in text that came from another
-        # program can't get through, whichever column it is in
+        # Every scan file once more through Hide-Username before hashing the manifest and zipping,
+        # so a name in text that came from another program can't get through, whichever column it is in
         foreach ($scanFile in @(Get-ChildItem -LiteralPath $work -File -ErrorAction SilentlyContinue)) {
             try {
                 $scanText = [System.IO.File]::ReadAllText($scanFile.FullName)
@@ -24368,6 +25292,52 @@ function Export-SystemScanForGS {
                 }
             } catch { Write-DiagnosticSkip -Source "SYSTEMSCAN" -Context "Hide user names in a scan file" -Target $scanFile.Name -ErrorRecord $_ }
         }
+
+        $manifestLine = ""
+        try {
+            $scanManifest = Get-ScanManifestHash -WorkDir $work
+            if ($scanManifest -and $scanManifest.Hash) {
+                $manifestLine = "Integrity (SHA-256): $($scanManifest.Hash) ($($scanManifest.Count) files)"
+            }
+        } catch { Write-DiagnosticSkip -Source "SYSTEMSCAN" -Context "Compute scan integrity manifest" -ErrorRecord $_ }
+
+        $readmeLines = [System.Collections.Generic.List[string]]::new()
+        $readmeLines.Add("ZeroHook system scan for GS")
+        $readmeLines.Add("ZeroHook: $AppDisplayVersion")
+        $readmeLines.Add("PC ID: $pcId")
+        $readmeLines.Add("Windows: $winText")
+        $readmeLines.Add("Created: $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+        if ($manifestLine) { $readmeLines.Add($manifestLine) }
+        $readmeLines.Add("")
+        $readmeLines.Add("What's inside:")
+        $readmeLines.Add("- summary.txt: your PC's main parts (CPU, GPU and driver, RAM, motherboard, antivirus), active displays (resolution, Hz and GPU), page file size, active power plan, Game Mode counts, whether Windows Defender is on and how many exclusions it has (numbers only, no folder names), your ZeroHook options and your Exclusions List.")
+        $readmeLines.Add("- services.csv, processes.csv, tasks.csv, startup.csv: services, running third-party programs (including non-Microsoft vendor helpers in C:\Windows), scheduled tasks (including Windows' telemetry/diagnostic task subfolders) and startup entries, with the company and version of each program. CpuPct in processes.csv is the share of the whole CPU a program used during 5 seconds, as Task Manager shows it.")
+        $readmeLines.Add("- store-startup.csv: the startup tasks of Store apps, and whether each one is on.")
+        $readmeLines.Add("- vulkan.csv: the Vulkan layers that load into every Vulkan game, and whether each one is on.")
+        $readmeLines.Add("- injectors.csv: non-Microsoft Winsock network providers (NSP/LSP) and any AppInit_DLLs entries.")
+        $readmeLines.Add("- apps.csv: installed apps and games, and their versions.")
+        $readmeLines.Add("- drivers.csv: drivers that didn't come with Windows (installed by apps or for your hardware).")
+        $readmeLines.Add("- crashes.csv: crashes, freezes and other problems Windows recorded in the last 30 days.")
+        $readmeLines.Add("- bluescreens.csv: what Windows' crash files from the last 30 days say about each blue screen: when it happened, the stop code, the program Windows was working for and the drivers in the crash. Only these names, codes and times are read; the crash files themselves stay on your PC.")
+        $readmeLines.Add("")
+        $readmeLines.Add("ZeroHookCovers = True means ZeroHook already handles the item. ZeroHookOption names the checkbox that controls it, if any.")
+        $readmeLines.Add("PC ID is a random code ZeroHook made at your first scan, so GS can tell which scans came from the same PC. It is not based on your hardware or your account.")
+        $readmeLines.Add("Integrity (SHA-256) is a plain checksum of the other files in this zip so GS's checker can tell if anything was changed or corrupted.")
+        $readmeLines.Add("Your Windows username, account display name, email, other local profile names and PC name are replaced with placeholders (%USERNAME%, %COMPUTERNAME%, %USEREMAIL%, %OTHERUSER%).")
+        $readmeLines.Add("If ZeroHook ran as another account than the one signed in (an admin's password typed when it started), the signed-in account's name is replaced with %SIGNEDINUSER%.")
+        $readmeLines.Add("No command lines, documents, browser data, passwords or files from your folders are included.")
+        $readmeLines.Add("Nothing was uploaded; this zip only goes where you send it.")
+        $readmePath = Join-Path $work "README.txt"
+        $readmeLines | Out-File $readmePath -Encoding UTF8
+
+        try {
+            $readmeText = [System.IO.File]::ReadAllText($readmePath)
+            $readmeMasked = Hide-Username $readmeText
+            if ($readmeMasked -cne $readmeText) {
+                [System.IO.File]::WriteAllText($readmePath, $readmeMasked, (New-Object System.Text.UTF8Encoding($true)))
+                Write-DiagnosticLog -Level "INFO" -Source "SYSTEMSCAN" -Message "User or PC name hidden in README.txt before saving the zip."
+            }
+        } catch { Write-DiagnosticSkip -Source "SYSTEMSCAN" -Context "Hide user names in a scan file" -Target "README.txt" -ErrorRecord $_ }
 
         # On the Desktop of the account that is signed in, which isn't ZeroHook's own when an admin's password was typed
         # at the UAC prompt (Get-UserFilesFolder). Where that can't be used, the user picks the place.
@@ -26234,6 +27204,9 @@ namespace ZeroHook
         public int Height;
         public int CurrentHz;
         public int MaxHzAtRes;
+        public int PreferredWidth;
+        public int PreferredHeight;
+        public int PreferredHz;
     }
 
     public sealed class GpuHagsInfo
@@ -26319,9 +27292,161 @@ namespace ZeroHook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_RATIONAL { public uint Numerator; public uint Denominator; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_PATH_SOURCE_INFO
+        {
+            public D3DKMT_LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_PATH_TARGET_INFO
+        {
+            public D3DKMT_LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint outputTechnology;
+            public uint rotation;
+            public uint scaling;
+            public DISPLAYCONFIG_RATIONAL refreshRate;
+            public uint scanLineOrdering;
+            public int targetAvailable;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_PATH_INFO
+        {
+            public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+            public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+            public uint flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_MODE_INFO
+        {
+            public uint infoType;
+            public uint id;
+            public D3DKMT_LUID adapterId;
+            public ulong u0, u1, u2, u3, u4, u5;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+        {
+            public uint type;
+            public uint size;
+            public D3DKMT_LUID adapterId;
+            public uint id;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string viewGdiDeviceName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO
+        {
+            public ulong pixelRate;
+            public DISPLAYCONFIG_RATIONAL hSyncFreq;
+            public DISPLAYCONFIG_RATIONAL vSyncFreq;
+            public uint activeWidth;
+            public uint activeHeight;
+            public uint totalWidth;
+            public uint totalHeight;
+            public uint videoStandard;
+            public uint scanLineOrdering;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_TARGET_PREFERRED_MODE
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint width;
+            public uint height;
+            public DISPLAYCONFIG_VIDEO_SIGNAL_INFO targetVideoSignalInfo;
+        }
+
+        [DllImport("user32.dll")]
+        static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+        [DllImport("user32.dll")]
+        static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+
+        [DllImport("user32.dll")]
+        static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
+
+        [DllImport("user32.dll")]
+        static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_PREFERRED_MODE requestPacket);
+
+        static Dictionary<string, List<int[]>> GetPreferredModesByDevice()
+        {
+            var map = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                const uint QDC_ONLY_ACTIVE_PATHS = 2;
+                const int ERROR_INSUFFICIENT_BUFFER = 122;
+                DISPLAYCONFIG_PATH_INFO[] paths = null;
+                uint np = 0, nm = 0;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return map;
+                    paths = new DISPLAYCONFIG_PATH_INFO[np];
+                    var modes = new DISPLAYCONFIG_MODE_INFO[nm];
+                    int rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
+                    if (rc == 0) break;
+                    paths = null;
+                    if (rc != ERROR_INSUFFICIENT_BUFFER) return map;
+                }
+                if (paths == null) return map;
+                uint srcSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME));
+                uint prefSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE));
+                for (uint i = 0; i < np; i++)
+                {
+                    var src = new DISPLAYCONFIG_SOURCE_DEVICE_NAME();
+                    src.header.type = 1; // DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+                    src.header.size = srcSize;
+                    src.header.adapterId = paths[i].sourceInfo.adapterId;
+                    src.header.id = paths[i].sourceInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
+
+                    var pref = new DISPLAYCONFIG_TARGET_PREFERRED_MODE();
+                    pref.header.type = 3; // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE
+                    pref.header.size = prefSize;
+                    pref.header.adapterId = paths[i].targetInfo.adapterId;
+                    pref.header.id = paths[i].targetInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref pref) != 0) continue;
+                    if (pref.width == 0 || pref.height == 0 || pref.targetVideoSignalInfo.vSyncFreq.Denominator == 0) continue;
+
+                    double hz = (double)pref.targetVideoSignalInfo.vSyncFreq.Numerator / pref.targetVideoSignalInfo.vSyncFreq.Denominator;
+                    int prefHz = (int)Math.Round(hz);
+                    if (prefHz < 20 || prefHz > 1000) continue;
+
+                    List<int[]> entries;
+                    if (!map.TryGetValue(src.viewGdiDeviceName, out entries))
+                    {
+                        entries = new List<int[]>();
+                        map[src.viewGdiDeviceName] = entries;
+                    }
+                    entries.Add(new int[] { (int)pref.width, (int)pref.height, prefHz });
+                }
+            }
+            catch { }
+            return map;
+        }
+
         public static DisplayModeInfo[] GetDisplays()
         {
             List<DisplayModeInfo> list = new List<DisplayModeInfo>();
+            Dictionary<string, List<int[]>> prefMap = GetPreferredModesByDevice();
             for (uint i = 0; i < 32; i++)
             {
                 DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
@@ -26354,6 +27479,22 @@ namespace ZeroHook
                 info.Height = cur.dmPelsHeight;
                 info.CurrentHz = cur.dmDisplayFrequency;
                 info.MaxHzAtRes = maxHz;
+                List<int[]> prefEntries;
+                if (prefMap.TryGetValue(dd.DeviceName, out prefEntries) && prefEntries.Count > 0)
+                {
+                    int[] best = null;
+                    foreach (int[] e in prefEntries)
+                    {
+                        if (e[0] == cur.dmPelsWidth && e[1] == cur.dmPelsHeight)
+                        {
+                            if (best == null || e[2] > best[2]) best = e;
+                        }
+                    }
+                    if (best == null) best = prefEntries[0];
+                    info.PreferredWidth = best[0];
+                    info.PreferredHeight = best[1];
+                    info.PreferredHz = best[2];
+                }
                 list.Add(info);
             }
             return list.ToArray();
@@ -26927,6 +28068,59 @@ namespace ZeroHook
     Add-Type -TypeDefinition $code -ErrorAction Stop
 }
 
+# Evaluates Monitor refresh rate card status, treating a display's EDID preferred high-Hz mode (> 60 Hz at the
+# current resolution, e.g. 160 Hz 10-bit on a 170 Hz DP 1.4 panel) as intentional while still flagging 60 Hz defaults.
+function Get-MonitorRefreshSummary {
+    param($Displays)
+    $list = @($Displays | Where-Object { $_ })
+    if ($list.Count -eq 0) {
+        return [PSCustomObject]@{
+            Status = "Unknown"; Level = "Unknown"
+            Summary = "No attached displays returned by EnumDisplaySettings."
+            Tip = "Check Settings > System > Display > Advanced display to confirm your monitor Hz."
+        }
+    }
+    $warnCount = 0
+    $preferredOnlyCount = 0
+    $descParts = [System.Collections.Generic.List[string]]::new()
+    foreach ($d in $list) {
+        $curHz = [int]$d.CurrentHz
+        $maxHz = [int]$d.MaxHzAtRes
+        $prefW = if ($d.PSObject.Properties['PreferredWidth']) { [int]$d.PreferredWidth } else { 0 }
+        $prefH = if ($d.PSObject.Properties['PreferredHeight']) { [int]$d.PreferredHeight } else { 0 }
+        $prefHz = if ($d.PSObject.Properties['PreferredHz']) { [int]$d.PreferredHz } else { 0 }
+        $belowMax = ($curHz -gt 0 -and $maxHz -gt ($curHz + 5))
+        $atPreferredHighHz = ($belowMax -and $prefHz -gt 60 -and $prefW -eq [int]$d.Width -and $prefH -eq [int]$d.Height -and $curHz -ge ($prefHz - 2))
+        $pTag = if ($d.IsPrimary) { " [Primary]" } else { "" }
+        if ($belowMax -and -not $atPreferredHighHz) {
+            $warnCount++
+            [void]$descParts.Add("$($d.Width)x$($d.Height) @ $curHz Hz (supports up to $maxHz Hz!)$pTag")
+        } elseif ($atPreferredHighHz) {
+            $preferredOnlyCount++
+            [void]$descParts.Add("$($d.Width)x$($d.Height) @ $curHz Hz (preferred; also lists $maxHz Hz)$pTag")
+        } else {
+            [void]$descParts.Add("$($d.Width)x$($d.Height) @ $curHz Hz$pTag")
+        }
+    }
+    $summary = $descParts -join "  |  "
+    if ($warnCount -gt 0) {
+        return [PSCustomObject]@{
+            Status = "Below max Hz"; Level = "Warn"; Summary = $summary
+            Tip = "Windows is running at least one monitor below its highest supported refresh rate. Open Settings > System > Display > Advanced display > Choose a refresh rate. If you intentionally chose a lower rate (for example 10-bit color over DisplayPort, avoiding DSC, or skipping a monitor overclock mode), you can ignore this."
+        }
+    }
+    if ($preferredOnlyCount -gt 0) {
+        return [PSCustomObject]@{
+            Status = "At preferred Hz"; Level = "Good"; Summary = $summary
+            Tip = "Every active display is running at its maximum or EDID preferred refresh rate for its current resolution. Higher listed rates can require 8-bit color, DSC, or monitor overdrive."
+        }
+    }
+    return [PSCustomObject]@{
+        Status = "At max Hz"; Level = "Good"; Summary = $summary
+        Tip = "Every active display is running at its maximum refresh rate for its current resolution."
+    }
+}
+
 # Collects read-only gaming readiness checks (RAM XMP/EXPO, Monitor Hz, ReBAR, HAGS, Windowed/VRR, Power Plan,
 # Game Mode / Dual-CCD Ryzen, Core isolation / VBS, FTH, and WerSvc). Never changes anything; never throws.
 function Get-PcHealthCheckData {
@@ -26990,21 +28184,8 @@ function Get-PcHealthCheckData {
             Ensure-DisplayRefreshNative
             $displays = @([ZeroHook.DisplayRefreshNative]::GetDisplays())
         }
-        if ($displays.Count -gt 0) {
-            $below = @($displays | Where-Object { $_.CurrentHz -gt 0 -and $_.MaxHzAtRes -gt ($_.CurrentHz + 5) })
-            $descParts = @($displays | ForEach-Object {
-                $pTag = if ($_.IsPrimary) { " [Primary]" } else { "" }
-                $maxNote = if ($_.MaxHzAtRes -gt ($_.CurrentHz + 5)) { " (supports up to $($_.MaxHzAtRes) Hz!)" } else { "" }
-                "$($_.Width)x$($_.Height) @ $($_.CurrentHz) Hz$maxNote$pTag"
-            })
-            if ($below.Count -gt 0) {
-                & $addCard "Monitor refresh rate" "Below max Hz" "Warn" ($descParts -join "  |  ") "Windows is running at least one monitor below its highest supported refresh rate. Open Settings > System > Display > Advanced display > Choose a refresh rate."
-            } else {
-                & $addCard "Monitor refresh rate" "At max Hz" "Good" ($descParts -join "  |  ") "Every active display is running at its maximum refresh rate for its current resolution."
-            }
-        } else {
-            & $addCard "Monitor refresh rate" "Unknown" "Unknown" "No attached displays returned by EnumDisplaySettings." "Check Settings > System > Display > Advanced display to confirm your monitor Hz."
-        }
+        $monRes = Get-MonitorRefreshSummary -Displays $displays
+        & $addCard "Monitor refresh rate" $monRes.Status $monRes.Level $monRes.Summary $monRes.Tip
     } catch {
         & $addCard "Monitor refresh rate" "Unknown" "Unknown" "Could not read display refresh rates." "Check Settings > System > Display > Advanced display."
     }
@@ -28836,9 +30017,13 @@ function Get-ZeroHookProfileObject {
             BlockBonjour             = [bool](Get-BlockBonjour)
             BlockedGameLaunchers     = @(Get-BlockedGameLaunchers)
             EnabledWindowsTweaks     = @(Get-EnabledWindowsTweaks)
-            RgbProtector             = [bool](Get-RgbProtectorEnabled)
-            RgbProtectorApps         = @(Get-RgbProtectorSelectedKeys)
-            CheckForUpdates          = [bool](Get-CheckForUpdates)
+            RgbProtector              = [bool](Get-RgbProtectorEnabled)
+            RgbProtectorApps          = @(Get-RgbProtectorSelectedKeys)
+            CloseAfterburnerAtStartup = [bool](Get-CloseAfterburnerAtStartup)
+            CloseGpuTweakAtStartup    = [bool](Get-CloseGpuTweakAtStartup)
+            ClosePrecisionX1AtStartup = [bool](Get-ClosePrecisionX1AtStartup)
+            CloseNvUvPlayAtStartup    = [bool](Get-CloseNvUvPlayAtStartup)
+            CheckForUpdates           = [bool](Get-CheckForUpdates)
             AutoInstallUpdates       = [bool](Get-AutoInstallUpdates)
             DefenderRemoveOnRestore  = [bool](Get-DefenderRemoveOnRestore)
             DefenderFolderAlsoExes   = [bool](Get-DefenderFolderAlsoExes)
@@ -28951,6 +30136,10 @@ function Invoke-ImportProfile {
         Set-EnabledWindowsTweaks -Keys $validTweaks
         if ($opts.PSObject.Properties['RgbProtector'])           { Set-RgbProtectorEnabled -Enabled ([bool]$opts.RgbProtector) }
         if ($opts.PSObject.Properties['RgbProtectorApps'])       { Save-ZeroHookSetting -Name 'RgbProtectorApps' -Value @($validRgb) }
+        if ($opts.PSObject.Properties['CloseAfterburnerAtStartup']) { Set-CloseAfterburnerAtStartup -Enabled ([bool]$opts.CloseAfterburnerAtStartup) }
+        if ($opts.PSObject.Properties['CloseGpuTweakAtStartup'])    { Set-CloseGpuTweakAtStartup    -Enabled ([bool]$opts.CloseGpuTweakAtStartup) }
+        if ($opts.PSObject.Properties['ClosePrecisionX1AtStartup']) { Set-ClosePrecisionX1AtStartup -Enabled ([bool]$opts.ClosePrecisionX1AtStartup) }
+        if ($opts.PSObject.Properties['CloseNvUvPlayAtStartup'])    { Set-CloseNvUvPlayAtStartup    -Enabled ([bool]$opts.CloseNvUvPlayAtStartup) }
         if ($opts.PSObject.Properties['CheckForUpdates'])        { Save-ZeroHookSetting -Name 'CheckForUpdates' -Value ([bool]$opts.CheckForUpdates) }
         if ($opts.PSObject.Properties['AutoInstallUpdates'])     { Save-ZeroHookSetting -Name 'AutoInstallUpdates' -Value ([bool]$opts.AutoInstallUpdates) }
         if ($opts.PSObject.Properties['DefenderRemoveOnRestore']){ Save-ZeroHookSetting -Name 'DefenderRemoveOnRestore' -Value ([bool]$opts.DefenderRemoveOnRestore) }
@@ -28984,6 +30173,7 @@ function Invoke-ImportProfile {
         Update-GameLaunchersButton
         Update-WindowsTweaksButton
         Update-RgbProtectorButton
+        Update-OcGpuToolsButton
 
         Write-DiagnosticLog -Level "INFO" -Source "PROFILE" -Message "Imported ZeroHook profile from $(Hide-Username $dlg.FileName) ($($importedExcl.Count) exclusions, $matchedHere matched)."
         Add-Log -Badge "[PROFILE] " -Message "Imported ZeroHook profile ($($importedExcl.Count) exclusions, $($validTweaks.Count) Windows tweaks, $($validLaunchers.Count) Game launchers). Click Block Everything when ready to apply." -BadgeColor "Green"
@@ -29593,7 +30783,8 @@ function Show-TaskStatus {
         if ($otherCount -gt 0) { & $line "Other accounts" $otherText }
         return
     }
-    $TxtCardTaskStatus.Text = "ENABLED ($($task.State))"
+    $taskStateName = Get-ScheduledTaskStateName $task.State
+    $TxtCardTaskStatus.Text = "ENABLED ($taskStateName)"
     $TxtCardTaskStatus.Foreground = $BrushGreen
 
     try {
@@ -29616,7 +30807,7 @@ function Show-TaskStatus {
         $resultColor = if ($result -eq 0) { "Green" } elseif ($result -in @(267009, 267011)) { "Gray" } else { "Red" }
 
         & $line "Task" (Hide-Username "$($task.TaskName)")
-        & $line "State" "$($task.State)" $(if ("$($task.State)" -eq "Disabled") { "Red" } else { "Green" })
+        & $line "State" $taskStateName $(if ($taskStateName -eq "Disabled") { "Red" } else { "Green" })
         & $line "Last run" $(if ($neverRun) { "Never" } else { $info.LastRunTime.ToString("yyyy-MM-dd HH:mm:ss") })
         & $line "Last result" $resultText $resultColor
         # The account's name without its PC or domain, hidden like every user name
@@ -29636,7 +30827,8 @@ function Show-TaskStatus {
         } elseif ($taskInfo.EveryAccount) {
             & $line "Works for" "Every Windows account: set up by ZeroHook 1.0, it runs as SYSTEM at each sign-in"
         }
-        & $line "Run level" "$($task.Principal.RunLevel) privileges"
+        $runLevelText = switch ("$($task.Principal.RunLevel)".Trim()) { "0" { "Limited" } "1" { "Highest" } default { "$($task.Principal.RunLevel)" } }
+        & $line "Run level" "$runLevelText privileges"
         & $line "Program" (Hide-Username ([string]$action.Execute))
         & $line "Arguments" (Get-MaskedTaskArguments ([string]$action.Arguments))
 
@@ -29920,6 +31112,7 @@ function Render-PerAppSummary {
                 $taskLevel = "Optional"
             }
             elseif (-not $b -and (& $isKept "TASK|$taskFull")) { $taskState = $keptState; $taskLevel = "Kept" }
+            elseif (-not $b -and (Test-IsStartupCompanionTask $taskFull) -and $keptApps -contains (Get-AppGroupName $taskFull)) { $taskState = "$taskState - KEPT (APP STARTS WITH WINDOWS)"; $taskLevel = "Kept" }
             elseif (-not $b -and (Test-WindowsRecurringTask $Task)) { $taskState = "ENABLED - WINDOWS TURNS THIS BACK ON"; $taskLevel = "Optional" }
             [void]$Entries.Add((& $newEntry (Get-AppGroupName $taskFull) "TASK" ($taskFull.TrimStart('\')) "" `
                 $taskState $taskLevel "$taskFull [$(Get-TaskStateText $Task)]"))
@@ -29962,7 +31155,7 @@ function Render-PerAppSummary {
 
     if ($CategoryFilter -eq "ALL" -and $AppFilter -eq "ALL APPS") {
         # Auto-Run of the account ZeroHook works for; other accounts' are only counted (see AUTO-RUN TASKS)
-        $TaskStatus = if ($D.Task) { "REGISTERED ($($D.Task.State))" } else { "NOT REGISTERED" }
+        $TaskStatus = if ($D.Task) { "REGISTERED ($(Get-ScheduledTaskStateName $D.Task.State))" } else { "NOT REGISTERED" }
         $taskShown = if ($D.Task) { Hide-Username "$($D.Task.TaskName)" } else { $TaskName }
         $otherAutoRun = @(Get-OtherAutoRunTasks -Tasks @($D.AutoRunTasks)).Count
         if ($otherAutoRun -gt 0) { $TaskStatus += " | on for $otherAutoRun other Windows account$(if ($otherAutoRun -ne 1) { 's' })" }
@@ -30021,6 +31214,10 @@ function Render-PerAppSummary {
         if (-not $rp) { continue }
         $rpn = "$($rp.Name)"
         $monLbl = if ($rpn -match '(?i)^MSIAfterburner$') { "MSI Afterburner" }
+                  elseif ($rpn -match '(?i)^mVolt\+$') { "mVolt+" }
+                  elseif ($rpn -match '(?i)^GPU Tweak III$') { "ASUS GPU Tweak III" }
+                  elseif ($rpn -match '(?i)^PrecisionX_x64$') { "EVGA Precision X1" }
+                  elseif ($rpn -match '(?i)^NV-UV-Play$') { "NV-UV Play" }
                   elseif ($rpn -match '(?i)^HWiNFO(64|32)$') { "HWiNFO" }
                   elseif ($rpn -match '(?i)^HWMonitor$') { "HWMonitor" }
                   elseif ($rpn -match '(?i)^GPU-Z$') { "GPU-Z" }
@@ -30147,7 +31344,7 @@ function Render-PerAppSummary {
                 Add-Log -Badge "  [TIP] " -Message "Windows Widgets (and its news feed, which uses Microsoft Edge WebView2) is running. To turn it off, go to Settings > Personalisation > Taskbar and switch Widgets off. Some Windows builds don't let ZeroHook's 'Windows extras' do this." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^AMD Ryzen Master' }).Count) {
-                Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized. Those constant reads can cost 1% lows, so close it before you play. Settings you applied in it stay on after you close it." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+                Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized, which can cost 1% lows. Close it when you're done: Ryzen Master doesn't start with Windows, BIOS changes (PBO, Curve Optimizer, Eco Mode) stay saved permanently after a restart, and manual software profiles stay active until restart." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^MSIAfterburner$' }).Count) {
                 if ($multiMonitorWarn) {
@@ -30245,6 +31442,218 @@ function Render-PerAppSummary {
                 } else {
                     Add-Log -Badge "  [TIP] " -Message "Turn off GPU power percent polling in MSI Afterburner (Settings > Monitoring): untick the checkmark to the left of 'Power percent' (and 'Power' if you don't need wattage) - unticking 'Show in On-Screen Display' alone does not stop polling. Power percent queries can stall the GPU driver for 10+ ms each second and cause microstutters and lower 1% lows (absolute 'Power' in watts is much lighter if you want to watch wattage). Only using Afterburner for an overclock or undervolt with no OSD or custom fan curve? Close it after applying: your settings stay active until restart." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
                 }
+                $abAutoOn = [bool](Get-CloseAfterburnerAtStartup)
+                $abAutoLink = New-Object System.Windows.Documents.Hyperlink
+                $abAutoLink.TextDecorations = $null
+                $abAutoLink.Foreground = $(if ($abAutoOn) { $BrushGreen } else { $BrushCyan })
+                $abAutoLink.FontWeight = [System.Windows.FontWeights]::Bold
+                $abAutoLink.Cursor = [System.Windows.Input.Cursors]::Hand
+                Set-LinkToolTip -Link $abAutoLink -Text $(if ($abAutoOn) { "Click to turn off Auto-Run closing MSI Afterburner after sign-in." } else { "Optional: let Auto-Run close MSI Afterburner automatically ~60 s after sign-in (never closes manual opens). Only if you don't use Afterburner's OSD or software fan curve." })
+                [void]$abAutoLink.Inlines.Add((New-Object System.Windows.Documents.Run($(if ($abAutoOn) { " [Auto-close at sign-in: On]" } else { " [Auto-close at sign-in: Off]" }))))
+                $abAutoLink.Tag = "ready"
+                $abAutoClick = {
+                    param($linkSender, $e)
+                    $e.Handled = $true
+                    $now = [DateTime]::UtcNow
+                    if ("$($linkSender.Tag)" -ne "ready" -or ($Script:LastAbAutoLinkTime -and ($now - $Script:LastAbAutoLinkTime).TotalMilliseconds -lt 800)) { return }
+                    $Script:LastAbAutoLinkTime = $now
+                    Invoke-UiAction "Toggle MSI Afterburner auto-close" {
+                        $curOn = [bool](Get-CloseAfterburnerAtStartup)
+                        if ($curOn) {
+                            Set-CloseAfterburnerAtStartup -Enabled $false
+                            Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Disabled MSI Afterburner auto-close after sign-in"
+                            Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Disabled MSI Afterburner auto-close after sign-in." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
+                        } else {
+                            $hasAutoRunNow = [bool]($Script:ScanData -and $Script:ScanData.Task)
+                            $pInfo = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $hasAutoRunNow
+                            $ok = Show-ZeroHookMessage -Title "MSI Afterburner auto-close" -Kind Question -Heading "Close MSI Afterburner automatically after sign-in?" `
+                                -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                            if (-not $ok) { return }
+                            Set-CloseAfterburnerAtStartup -Enabled $true
+                            Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Enabled MSI Afterburner auto-close after sign-in (Auto-Run)"
+                            Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Enabled MSI Afterburner auto-close after sign-in (SwAutoFanControl=$($pInfo.SwAutoFanControl), StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
+                        }
+                    }
+                }
+                $abAutoLink.Add_Click($abAutoClick)
+                $abAutoLink.Add_MouseLeftButtonDown($abAutoClick)
+                [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($abAutoLink)
+            }
+            if (@($procNames | Where-Object { $_ -match '(?i)^mVolt\+$' }).Count) {
+                if ($multiMonitorWarn) {
+                    Add-Log -Badge "  [WARN] " -Message "Multiple hardware monitors / GPU tools are running together ($multiMonitorText) - they contend on the same GPU/NVAPI/SMBus locks and can cause heavier 1% / 0.1% low hitches. Close the extra tool(s) before playing." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+                }
+                Add-Log -Badge "  [TIP] " -Message "mVolt+ is running in the background and polling GPU telemetry. To keep your undervolt or overclock applied at sign-in with zero background polling, enable 'Apply startup profile, then exit' in mVolt+ (Settings > General). If you want to use a custom fan curve too, switch Fan Curve Editor > Controller from 'mVolt' to 'GPU' (hardware fan curve) - otherwise mVolt+ won't let you enable 'Apply startup profile, then exit'." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            }
+            if (@($procNames | Where-Object { $_ -match '(?i)^GPU Tweak III$' }).Count) {
+                if ($multiMonitorWarn) {
+                    Add-Log -Badge "  [WARN] " -Message "Multiple hardware monitors / GPU tools are running together ($multiMonitorText) - they contend on the same GPU/NVAPI/I2C locks and can cause heavier 1% / 0.1% low hitches. Close the extra tool(s) before playing." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+                }
+                Add-Log -Badge "  [TIP] " -Message "ASUS GPU Tweak III is running. Turn OSD OFF inside GPU Tweak III so GTIII-OSD64.dll / GTIII-OSD64-VK.dll stay out of your games (Power Detector+ per-pin alerts and the card's onboard LED still work with OSD off). Avoid running another monitor (Afterburner/HWiNFO) alongside it. Only using it for OC/UV without Power Detector+ alerts or custom fan curves? You can close it after applying or enable opt-in sign-in auto-close." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+                $gtAutoOn = [bool](Get-CloseGpuTweakAtStartup)
+                $gtAutoLink = New-Object System.Windows.Documents.Hyperlink
+                $gtAutoLink.TextDecorations = $null
+                $gtAutoLink.Foreground = $(if ($gtAutoOn) { $BrushGreen } else { $BrushCyan })
+                $gtAutoLink.FontWeight = [System.Windows.FontWeights]::Bold
+                $gtAutoLink.Cursor = [System.Windows.Input.Cursors]::Hand
+                Set-LinkToolTip -Link $gtAutoLink -Text $(if ($gtAutoOn) { "Click to turn off Auto-Run closing ASUS GPU Tweak III after sign-in." } else { "Optional: let Auto-Run close ASUS GPU Tweak III ~60 s after sign-in (only if you don't rely on Power Detector+ live alerts or custom fan curves)." })
+                [void]$gtAutoLink.Inlines.Add((New-Object System.Windows.Documents.Run($(if ($gtAutoOn) { " [Auto-close at sign-in: On]" } else { " [Auto-close at sign-in: Off]" }))))
+                $gtAutoLink.Tag = "ready"
+                $gtAutoClick = {
+                    param($linkSender, $e)
+                    $e.Handled = $true
+                    $now = [DateTime]::UtcNow
+                    if ("$($linkSender.Tag)" -ne "ready" -or ($Script:LastGtAutoLinkTime -and ($now - $Script:LastGtAutoLinkTime).TotalMilliseconds -lt 800)) { return }
+                    $Script:LastGtAutoLinkTime = $now
+                    Invoke-UiAction "Toggle ASUS GPU Tweak III auto-close" {
+                        $curOn = [bool](Get-CloseGpuTweakAtStartup)
+                        if ($curOn) {
+                            Set-CloseGpuTweakAtStartup -Enabled $false
+                            Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Disabled ASUS GPU Tweak III auto-close after sign-in"
+                            Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Disabled ASUS GPU Tweak III auto-close after sign-in." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
+                        } else {
+                            $hasAutoRunNow = [bool]($Script:ScanData -and $Script:ScanData.Task)
+                            $pInfo = Get-GpuTweakAutoClosePromptInfo -HasAutoRun $hasAutoRunNow
+                            $ok = Show-ZeroHookMessage -Title "ASUS GPU Tweak III auto-close" -Kind Question -Heading "Close ASUS GPU Tweak III automatically after sign-in?" `
+                                -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                            if (-not $ok) { return }
+                            Set-CloseGpuTweakAtStartup -Enabled $true
+                            Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Enabled ASUS GPU Tweak III auto-close after sign-in (Auto-Run)"
+                            Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Enabled ASUS GPU Tweak III auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
+                        }
+                    }
+                }
+                $gtAutoLink.Add_Click($gtAutoClick)
+                $gtAutoLink.Add_MouseLeftButtonDown($gtAutoClick)
+                [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($gtAutoLink)
+            }
+            if (@($procNames | Where-Object { $_ -match '(?i)^PrecisionX_x64$' }).Count) {
+                if ($multiMonitorWarn) {
+                    Add-Log -Badge "  [WARN] " -Message "Multiple hardware monitors / GPU tools are running together ($multiMonitorText) - they contend on the same GPU/NVAPI sensor locks and can cause heavier 1% / 0.1% low hitches. Close the extra tool(s) before playing." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+                }
+                Add-Log -Badge "  [TIP] " -Message "EVGA Precision X1 is running (its overlay hook is already blocked by ZeroHook). Turn off Hardware Monitor (HWM) inside Precision X1 if you keep it open for a custom fan curve, or close it after applying if you only use it for an overclock/undervolt." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+                $pxAutoOn = [bool](Get-ClosePrecisionX1AtStartup)
+                $pxAutoLink = New-Object System.Windows.Documents.Hyperlink
+                $pxAutoLink.TextDecorations = $null
+                $pxAutoLink.Foreground = $(if ($pxAutoOn) { $BrushGreen } else { $BrushCyan })
+                $pxAutoLink.FontWeight = [System.Windows.FontWeights]::Bold
+                $pxAutoLink.Cursor = [System.Windows.Input.Cursors]::Hand
+                Set-LinkToolTip -Link $pxAutoLink -Text $(if ($pxAutoOn) { "Click to turn off Auto-Run closing EVGA Precision X1 after sign-in." } else { "Optional: let Auto-Run close EVGA Precision X1 ~60 s after sign-in (only if you don't use a custom software fan curve)." })
+                [void]$pxAutoLink.Inlines.Add((New-Object System.Windows.Documents.Run($(if ($pxAutoOn) { " [Auto-close at sign-in: On]" } else { " [Auto-close at sign-in: Off]" }))))
+                $pxAutoLink.Tag = "ready"
+                $pxAutoClick = {
+                    param($linkSender, $e)
+                    $e.Handled = $true
+                    $now = [DateTime]::UtcNow
+                    if ("$($linkSender.Tag)" -ne "ready" -or ($Script:LastPxAutoLinkTime -and ($now - $Script:LastPxAutoLinkTime).TotalMilliseconds -lt 800)) { return }
+                    $Script:LastPxAutoLinkTime = $now
+                    Invoke-UiAction "Toggle EVGA Precision X1 auto-close" {
+                        $curOn = [bool](Get-ClosePrecisionX1AtStartup)
+                        if ($curOn) {
+                            Set-ClosePrecisionX1AtStartup -Enabled $false
+                            Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Disabled EVGA Precision X1 auto-close after sign-in"
+                            Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Disabled EVGA Precision X1 auto-close after sign-in." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
+                        } else {
+                            $hasAutoRunNow = [bool]($Script:ScanData -and $Script:ScanData.Task)
+                            $pInfo = Get-PrecisionX1AutoClosePromptInfo -HasAutoRun $hasAutoRunNow
+                            $ok = Show-ZeroHookMessage -Title "EVGA Precision X1 auto-close" -Kind Question -Heading "Close EVGA Precision X1 automatically after sign-in?" `
+                                -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                            if (-not $ok) { return }
+                            Set-ClosePrecisionX1AtStartup -Enabled $true
+                            Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Enabled EVGA Precision X1 auto-close after sign-in (Auto-Run)"
+                            Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Enabled EVGA Precision X1 auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
+                        }
+                    }
+                }
+                $pxAutoLink.Add_Click($pxAutoClick)
+                $pxAutoLink.Add_MouseLeftButtonDown($pxAutoClick)
+                [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($pxAutoLink)
+            }
+            if (@($procNames | Where-Object { $_ -match '(?i)^NV-UV-Play$' }).Count) {
+                if ($multiMonitorWarn) {
+                    Add-Log -Badge "  [WARN] " -Message "Multiple hardware monitors / GPU tools are running together ($multiMonitorText) - they contend on the same GPU/NVAPI sensor locks and can cause heavier 1% / 0.1% low hitches. Close the extra tool(s) before playing." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+                }
+                Add-Log -Badge "  [TIP] " -Message "NV-UV Play is running. Keep it open if you rely on UV Pilot (per-game auto-profiles), Dynamic Clock Capping (DCC), Stabilizer, custom software fan curves, or its overlay. Only using a single static undervolt curve? Your curve stays active in the driver after NV-UV Play closes, or you can enable opt-in sign-in auto-close." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+                $nvAutoOn = [bool](Get-CloseNvUvPlayAtStartup)
+                $nvAutoLink = New-Object System.Windows.Documents.Hyperlink
+                $nvAutoLink.TextDecorations = $null
+                $nvAutoLink.Foreground = $(if ($nvAutoOn) { $BrushGreen } else { $BrushCyan })
+                $nvAutoLink.FontWeight = [System.Windows.FontWeights]::Bold
+                $nvAutoLink.Cursor = [System.Windows.Input.Cursors]::Hand
+                Set-LinkToolTip -Link $nvAutoLink -Text $(if ($nvAutoOn) { "Click to turn off Auto-Run closing NV-UV Play after sign-in." } else { "Optional: let Auto-Run close NV-UV Play ~60 s after sign-in (only if you use a single static curve without UV Pilot, DCC or custom fan curves)." })
+                [void]$nvAutoLink.Inlines.Add((New-Object System.Windows.Documents.Run($(if ($nvAutoOn) { " [Auto-close at sign-in: On]" } else { " [Auto-close at sign-in: Off]" }))))
+                $nvAutoLink.Tag = "ready"
+                $nvAutoClick = {
+                    param($linkSender, $e)
+                    $e.Handled = $true
+                    $now = [DateTime]::UtcNow
+                    if ("$($linkSender.Tag)" -ne "ready" -or ($Script:LastNvAutoLinkTime -and ($now - $Script:LastNvAutoLinkTime).TotalMilliseconds -lt 800)) { return }
+                    $Script:LastNvAutoLinkTime = $now
+                    Invoke-UiAction "Toggle NV-UV Play auto-close" {
+                        $curOn = [bool](Get-CloseNvUvPlayAtStartup)
+                        if ($curOn) {
+                            Set-CloseNvUvPlayAtStartup -Enabled $false
+                            Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Disabled NV-UV Play auto-close after sign-in"
+                            Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Disabled NV-UV Play auto-close after sign-in." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
+                        } else {
+                            $hasAutoRunNow = [bool]($Script:ScanData -and $Script:ScanData.Task)
+                            $pInfo = Get-NvUvPlayAutoClosePromptInfo -HasAutoRun $hasAutoRunNow
+                            $ok = Show-ZeroHookMessage -Title "NV-UV Play auto-close" -Kind Question -Heading "Close NV-UV Play automatically after sign-in?" `
+                                -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                            if (-not $ok) { return }
+                            Set-CloseNvUvPlayAtStartup -Enabled $true
+                            Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Enabled NV-UV Play auto-close after sign-in (Auto-Run)"
+                            Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Enabled NV-UV Play auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                            if ($BtnOcGpuTools) {
+                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
+                            }
+                            Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
+                        }
+                    }
+                }
+                $nvAutoLink.Add_Click($nvAutoClick)
+                $nvAutoLink.Add_MouseLeftButtonDown($nvAutoClick)
+                [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($nvAutoLink)
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^(HWiNFO(64|32)|HWMonitor|GPU-Z|LibreHardwareMonitor|OpenHardwareMonitor|aida64)$' }).Count) {
                 if ($multiMonitorWarn) {
@@ -30289,7 +31698,7 @@ function Invoke-UiYield {
 $Script:UiBusy = $false
 $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnBlockSelected", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
-                            "BtnToggleTask", "BtnGameLaunchers", "BtnWindowsTweaks", "BtnRgbProtector", "BtnGameMode", "BtnControllers", "BtnRefresh",
+                            "BtnToggleTask", "BtnGameLaunchers", "BtnWindowsTweaks", "BtnRgbProtector", "BtnGameMode", "BtnControllers", "BtnOcGpuTools", "BtnRefresh",
                             "ChkBlockFossilize", "ChkBlockSteamWebHelper", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockGameBarBg", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware", "ChkBlockAmdEvents", "ChkBlockBonjour", "ChkBlockOfficePush",
                             "CmbAppFilter", "BtnQuickFilter", "BtnRunningApps", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes", "ChkStartMenu")
 
@@ -30706,7 +32115,7 @@ function Update-Dashboard {
     $AutoRunTasks = @(Get-AutoRunTasks -AllTasks $AllTasks)
     $Task = Get-AccountAutoRunTask -Tasks $AutoRunTasks
     Update-AutoRunToggleButton -ExistingTask $Task -Known
-    if ($Task) { $TxtCardTaskStatus.Text = "ENABLED ($($Task.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
+    if ($Task) { $TxtCardTaskStatus.Text = "ENABLED ($(Get-ScheduledTaskStateName $Task.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
     else { $TxtCardTaskStatus.Text = "NOT SET"; $TxtCardTaskStatus.Foreground = $BrushYellow }
     & $step "AutoRunTask"
 
@@ -30736,7 +32145,7 @@ function Update-Dashboard {
         if (-not $tkDis -and (Test-WindowsRecurringTask $tk)) { continue }
         $CountedTaskCount++
         if ($tkDis) { $DisabledTasks++ }
-        elseif (& $isKept "TASK|$($tk.TaskPath)$($tk.TaskName)") { $KeptStartup++ }
+        elseif ((& $isKept "TASK|$($tk.TaskPath)$($tk.TaskName)") -or ((Test-IsStartupCompanionTask "$($tk.TaskPath)$($tk.TaskName)") -and $keptAppsSet.Count -gt 0 -and $keptAppsSet.Contains((Get-AppGroupName "$($tk.TaskPath)$($tk.TaskName)")))) { $KeptStartup++ }
     }
     $TotalStartup = $CountedRunCount + $CountedSc.Count + $CountedTaskCount - $KeptStartup
     $TotalDisabledStartup = $DisabledRun + $DisabledSc + $DisabledTasks
@@ -30826,6 +32235,10 @@ function Set-RunningCardText {
         $monSet = [System.Collections.Generic.List[string]]::new()
         foreach ($pn in $procNames) {
             $ml = if ($pn -match '(?i)^MSIAfterburner$') { "MSI Afterburner" }
+                  elseif ($pn -match '(?i)^mVolt\+$') { "mVolt+" }
+                  elseif ($pn -match '(?i)^GPU Tweak III$') { "ASUS GPU Tweak III" }
+                  elseif ($pn -match '(?i)^PrecisionX_x64$') { "EVGA Precision X1" }
+                  elseif ($pn -match '(?i)^NV-UV-Play$') { "NV-UV Play" }
                   elseif ($pn -match '(?i)^HWiNFO(64|32)$') { "HWiNFO" }
                   elseif ($pn -match '(?i)^HWMonitor$') { "HWMonitor" }
                   elseif ($pn -match '(?i)^GPU-Z$') { "GPU-Z" }
@@ -32896,6 +34309,10 @@ $ThemeResources
             $stateText = "Windows 11 23H2+ only"
             $stateColor = "#FBBF24"
             $available = $false
+        } elseif ($key -eq "SNIPPINGTOOLBG" -and $build -lt 22000) {
+            $stateText = "Windows 11 only"
+            $stateColor = "#FBBF24"
+            $available = $false
         } elseif ($key -in @("USBSUSPEND", "PCIEASPM") -and (Test-IsDesktopPc) -ne $true) {
             $stateText = "Desktops only (saves battery)"
             $stateColor = "#9CA3AF"
@@ -33134,6 +34551,533 @@ function Update-RgbProtectorButton {
     $on = [bool](Get-RgbProtectorEnabled)
     $BtnRgbProtector.Content = "RGB protector: $(if ($on) { 'On' } else { 'Off' })"
     $BtnRgbProtector.Foreground = Get-CachedBrush $(if ($on) { "#4ADE80" } else { "#C084FC" })
+}
+
+function Update-OcGpuToolsButton {
+    if (-not $BtnOcGpuTools) { return }
+    $anyOn = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+    $BtnOcGpuTools.Content = if ($anyOn) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+    $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOn) { "#4ADE80" } else { "#38BDF8" })
+}
+
+function Show-OcGpuToolsWindow {
+    [xml]$OcXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="OC / UV &amp; GPU tools - ZeroHook"
+        Height="760" Width="690" MinHeight="480" MinWidth="540"
+        WindowStartupLocation="CenterOwner"
+        Background="#131316" Foreground="#E4E4E7"
+        FontFamily="Segoe UI" UseLayoutRounding="True">
+    <Window.Resources>
+$ThemeResources
+    </Window.Resources>
+    <Grid Margin="18,16,18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
+            <Border x:Name="OcHeaderPill" DockPanel.Dock="Right" CornerRadius="10" Padding="10,3" VerticalAlignment="Center" BorderThickness="1" BorderBrush="#3F3F46" Background="#27272A">
+                <TextBlock x:Name="OcHeaderPillText" Text="OPT-IN" FontSize="11.5" FontWeight="Bold" Foreground="#A1A1AA"/>
+            </Border>
+            <StackPanel>
+                <TextBlock Text="OC / UV &amp; GPU tools" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
+                <TextBlock Text="Keep GPU/CPU undervolts and overclocks active with less background polling" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+            </StackPanel>
+        </DockPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="OcPanel" Margin="0,0,10,0"/>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+            <Button x:Name="BtnOcClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            <Button x:Name="BtnOcSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" VerticalAlignment="Center"/>
+            <TextBlock x:Name="TxtOcStatus" Text="Checkboxes save right away. Click Save after changing the minimum wait seconds." FontSize="11.5" Foreground="{StaticResource Muted}"
+                       TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        </DockPanel>
+    </Grid>
+</Window>
+"@
+    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $OcXaml))
+    $win.Owner = $Window
+    Enable-DarkTitleBar $win
+    if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
+    $panel      = $win.FindName("OcPanel")
+    $status     = $win.FindName("TxtOcStatus")
+    $hdrPill    = $win.FindName("OcHeaderPill")
+    $hdrPillTxt = $win.FindName("OcHeaderPillText")
+    $dotChar    = [string][char]0x2022
+
+    # Detect live status once when opening the window
+    $abInstalled = Test-AfterburnerInstalled
+    $abRunning   = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue).Count -gt 0
+    $abSt        = Get-AfterburnerPowerStatus
+    $abStartup   = if ($abInstalled) { Test-AfterburnerStartupEnabled } else { $false }
+    $gtInstalled = Test-GpuTweakInstalled
+    $gtRunning   = @(Get-Process -Name "GPU Tweak III" -ErrorAction SilentlyContinue).Count -gt 0
+    $gtStartup   = if ($gtInstalled) { Test-GpuTweakStartupEnabled } else { $false }
+    $pxInstalled = Test-PrecisionX1Installed
+    $pxRunning   = @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue).Count -gt 0
+    $pxStartup   = if ($pxInstalled) { Test-PrecisionX1StartupEnabled } else { $false }
+    $nvInstalled = Test-NvUvPlayInstalled
+    $nvRunning   = @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue).Count -gt 0
+    $nvStartup   = if ($nvInstalled) { Test-NvUvPlayStartupEnabled } else { $false }
+    $mvInstalled = Test-MVoltInstalled
+    $mvRunning   = @(Get-Process -Name "mVolt+" -ErrorAction SilentlyContinue).Count -gt 0
+    $rmInstalled = Test-RyzenMasterInstalled
+    $rmRunning   = @(Get-Process -Name "AMD Ryzen Master" -ErrorAction SilentlyContinue).Count -gt 0
+    $xtuInstalled = Test-IntelXtuInstalled
+    $xtuRunning   = @(Get-Process -Name "XtuUiLauncher" -ErrorAction SilentlyContinue).Count -gt 0
+    $fcInstalled = Test-FanControlInstalled
+    $fcRunning   = @(Get-Process -Name "FanControl" -ErrorAction SilentlyContinue).Count -gt 0
+    $amInstalled = Test-ArgusMonitorInstalled
+    $amRunning   = @(Get-Process -Name "ArgusMonitor", "ArgusControlService" -ErrorAction SilentlyContinue).Count -gt 0
+    $tsInstalled = Test-ThrottleStopInstalled
+    $tsRunning   = @(Get-Process -Name "ThrottleStop" -ErrorAction SilentlyContinue).Count -gt 0
+    $hwRunning   = [System.Collections.Generic.List[string]]::new()
+    foreach ($hpSpec in @(
+        @{ Proc = "HWiNFO64"; Label = "HWiNFO" }, @{ Proc = "HWiNFO32"; Label = "HWiNFO" },
+        @{ Proc = "HWMonitor"; Label = "HWMonitor" }, @{ Proc = "GPU-Z"; Label = "GPU-Z" },
+        @{ Proc = "LibreHardwareMonitor"; Label = "LibreHardwareMonitor" },
+        @{ Proc = "OpenHardwareMonitor"; Label = "OpenHardwareMonitor" },
+        @{ Proc = "aida64"; Label = "AIDA64" }
+    )) {
+        if (@(Get-Process -Name $hpSpec.Proc -ErrorAction SilentlyContinue).Count -gt 0 -and -not $hwRunning.Contains($hpSpec.Label)) {
+            [void]$hwRunning.Add($hpSpec.Label)
+        }
+    }
+    $activeMonTools = [System.Collections.Generic.List[string]]::new()
+    if ($abRunning) { [void]$activeMonTools.Add("MSI Afterburner") }
+    if ($gtRunning) { [void]$activeMonTools.Add("ASUS GPU Tweak III") }
+    if ($pxRunning) { [void]$activeMonTools.Add("EVGA Precision X1") }
+    if ($nvRunning) { [void]$activeMonTools.Add("NV-UV Play") }
+    if ($mvRunning) { [void]$activeMonTools.Add("mVolt+") }
+    foreach ($hn in $hwRunning) { [void]$activeMonTools.Add($hn) }
+    $hasAutoRun = [bool](Get-AccountAutoRunTask)
+
+    $updateHeaderPill = {
+        $any = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+        if ($any) {
+            $hdrPill.Background = (Get-CachedBrush "#14532D"); $hdrPill.BorderBrush = (Get-CachedBrush "#16A34A")
+            $hdrPillTxt.Text = "AUTO-CLOSE ON"; $hdrPillTxt.Foreground = (Get-CachedBrush "#4ADE80")
+        } else {
+            $hdrPill.Background = (Get-CachedBrush "#27272A"); $hdrPill.BorderBrush = (Get-CachedBrush "#3F3F46")
+            $hdrPillTxt.Text = "OPT-IN"; $hdrPillTxt.Foreground = (Get-CachedBrush "#A1A1AA")
+        }
+        Update-OcGpuToolsButton
+    }
+    & $updateHeaderPill
+
+    $addHeading = {
+        param([string]$Text, [string]$Color)
+        $t = New-Object System.Windows.Controls.TextBlock
+        $t.Text = $Text; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $t.Foreground = (Get-CachedBrush $Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
+        [void]$panel.Children.Add($t)
+    }
+    $addText = {
+        param([string]$Text)
+        $t = New-Object System.Windows.Controls.TextBlock
+        $t.Text = "$dotChar  $Text"
+        $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.FontSize = 12.5; $t.LineHeight = 18
+        $t.Foreground = (Get-CachedBrush "#D4D4D8"); $t.Margin = [System.Windows.Thickness]::new(6, 2, 0, 4)
+        [void]$panel.Children.Add($t)
+    }
+
+    if ($activeMonTools.Count -ge 2) {
+        $warnCard = New-Object System.Windows.Controls.Border
+        $warnCard.Background = (Get-CachedBrush "#291D0A"); $warnCard.BorderBrush = (Get-CachedBrush "#92400E")
+        $warnCard.BorderThickness = [System.Windows.Thickness]::new(1); $warnCard.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $warnCard.Padding = [System.Windows.Thickness]::new(12, 9, 12, 9); $warnCard.Margin = [System.Windows.Thickness]::new(0, 0, 0, 10)
+        $wt = New-Object System.Windows.Controls.TextBlock
+        $wt.Text = "Multiple GPU / hardware monitors are running right now ($($activeMonTools -join ', ')). Running two tools together contends on NVAPI/I2C/SMBus sensor locks and causes heavier 1% / 0.1% low hitches - keep only one open while gaming."
+        $wt.TextWrapping = [System.Windows.TextWrapping]::Wrap; $wt.FontSize = 12; $wt.LineHeight = 17
+        $wt.Foreground = (Get-CachedBrush "#FCD34D")
+        $warnCard.Child = $wt
+        [void]$panel.Children.Add($warnCard)
+    }
+
+    $autoRunNote = New-Object System.Windows.Controls.TextBlock
+    $autoRunNote.Text = "Auto-Run is currently off. Sign-in auto-close runs as part of Auto-Run (~60 s after sign-in), so turn Auto-Run on as well."
+    $autoRunNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $autoRunNote.FontSize = 12; $autoRunNote.LineHeight = 17
+    $autoRunNote.Foreground = (Get-CachedBrush "#FBBF24"); $autoRunNote.Margin = [System.Windows.Thickness]::new(2, 0, 0, 8)
+    $syncAutoRunNote = {
+        $anyOn = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
+        $autoRunNote.Visibility = if ($anyOn -and -not $hasAutoRun) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+    & $syncAutoRunNote
+    [void]$panel.Children.Add($autoRunNote)
+
+    & $addHeading "HOW SIGN-IN AUTO-CLOSE WORKS" "#38BDF8"
+    & $addText "Passive and reversible: ZeroHook never disables your tuning tool's own Windows startup task or shortcut, and never closes it when you open it manually later or click Block Everything."
+    & $addText "During Auto-Run (~60 s after sign-in), any ticked tool below is closed once it has been running for at least the chosen wait seconds so applied clocks, undervolt curves and power limits stay active with zero polling overhead."
+    & $addText "Keep in mind: OSD and software fan curves stop once closed (fans revert to your GPU's built-in BIOS curve), and waking from Sleep can reset clocks back to stock on some GPUs."
+
+    & $addHeading "AUTO-CLOSE AFTER SIGN-IN (OPT-IN)" "#4ADE80"
+
+    # Helper to build one auto-close card
+    $buildAutoCloseCard = {
+        param(
+            [string]$Key, [string]$Title, [bool]$Installed, [bool]$Running, [bool]$StartupFound,
+            [bool]$Checked, [int]$WaitSec, [string]$Desc, [string]$ExtraWarn,
+            [object[]]$ExtraPills
+        )
+        $card = New-Object System.Windows.Controls.Border
+        $card.Background = (Get-CachedBrush "#1C1C21"); $card.BorderBrush = (Get-CachedBrush $(if ($Installed -or $Checked) { "#3F3F46" } else { "#27272A" }))
+        $card.BorderThickness = [System.Windows.Thickness]::new(1); $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $card.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10); $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 10)
+        $stack = New-Object System.Windows.Controls.StackPanel
+
+        $topGrid = New-Object System.Windows.Controls.Grid
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
+        [void]$topGrid.ColumnDefinitions.Add($c1); [void]$topGrid.ColumnDefinitions.Add($c2)
+
+        $chk = New-Object System.Windows.Controls.CheckBox
+        $nameRow = New-Object System.Windows.Controls.WrapPanel
+        $nameRow.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $nm = New-Object System.Windows.Controls.TextBlock
+        $nm.Text = $Title; $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $nm.Foreground = (Get-CachedBrush $(if ($Installed -or $Checked) { "#FFFFFF" } else { "#9CA3AF" }))
+        $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$nameRow.Children.Add($nm)
+
+        $instPill = if ($Running) {
+            New-UiPill -Text "RUNNING" -Background "#0C4A6E" -Foreground "#38BDF8" -Width 72
+        } elseif ($Installed) {
+            New-UiPill -Text "INSTALLED" -Background "#14532D" -Foreground "#4ADE80" -Width 78
+        } else {
+            New-UiPill -Text "NOT FOUND" -Background "#27272A" -Foreground "#71717A" -Width 82
+        }
+        $instPill.Margin = [System.Windows.Thickness]::new(8, 1, 0, 0)
+        [void]$nameRow.Children.Add($instPill)
+        foreach ($ep in @($ExtraPills)) {
+            if ($ep) {
+                $ep.Margin = [System.Windows.Thickness]::new(6, 1, 0, 0)
+                [void]$nameRow.Children.Add($ep)
+            }
+        }
+        $chk.Content = $nameRow
+        $chk.IsChecked = $Checked
+        $chk.IsEnabled = ($Installed -or $Checked)
+        [System.Windows.Controls.Grid]::SetColumn($chk, 0)
+
+        $right = New-Object System.Windows.Controls.StackPanel
+        $right.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $right.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $lbl = New-Object System.Windows.Controls.TextBlock
+        $lbl.Text = "Min wait"; $lbl.FontSize = 11.5; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $lbl.Foreground = (Get-CachedBrush "#9CA3AF"); $lbl.Margin = [System.Windows.Thickness]::new(8, 0, 6, 0)
+        $box = New-Object System.Windows.Controls.TextBox
+        $box.Text = "$WaitSec"; $box.Width = 56; $box.Height = 24; $box.MaxLength = 3
+        $box.Padding = [System.Windows.Thickness]::new(2, 0, 2, 0)
+        $box.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Center
+        $box.TextAlignment = [System.Windows.TextAlignment]::Center
+        $box.IsEnabled = ($Installed -or $Checked)
+        $box.ToolTip = "Minimum seconds the app must have been running before Auto-Run closes it ($OcAutoCloseMinWait to $OcAutoCloseMaxWait)."
+        $sec = New-Object System.Windows.Controls.TextBlock
+        $sec.Text = "s"; $sec.FontSize = 11.5; $sec.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $sec.Foreground = (Get-CachedBrush "#9CA3AF"); $sec.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
+        [void]$right.Children.Add($lbl); [void]$right.Children.Add($box); [void]$right.Children.Add($sec)
+        [System.Windows.Controls.Grid]::SetColumn($right, 1)
+
+        [void]$topGrid.Children.Add($chk); [void]$topGrid.Children.Add($right)
+        [void]$stack.Children.Add($topGrid)
+
+        $descTb = New-Object System.Windows.Controls.TextBlock
+        $descTb.Text = $Desc; $descTb.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $descTb.FontSize = 12; $descTb.LineHeight = 17
+        $descTb.Foreground = (Get-CachedBrush "#A1A1AA"); $descTb.Margin = [System.Windows.Thickness]::new(24, 6, 0, 0)
+        [void]$stack.Children.Add($descTb)
+
+        if ($ExtraWarn) {
+            $ewTb = New-Object System.Windows.Controls.TextBlock
+            $ewTb.Text = $ExtraWarn; $ewTb.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $ewTb.FontSize = 11.5; $ewTb.LineHeight = 16
+            $ewTb.Foreground = (Get-CachedBrush "#FBBF24"); $ewTb.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
+            [void]$stack.Children.Add($ewTb)
+        }
+        if ($Installed -and -not $StartupFound) {
+            $stTb = New-Object System.Windows.Controls.TextBlock
+            $stTb.Text = "Startup check: no Windows startup task or shortcut detected for $Title yet - enable 'Start with Windows' inside the app if you want it to apply at boot."
+            $stTb.TextWrapping = [System.Windows.TextWrapping]::Wrap; $stTb.FontSize = 11.5; $stTb.LineHeight = 16
+            $stTb.Foreground = (Get-CachedBrush "#9CA3AF"); $stTb.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
+            [void]$stack.Children.Add($stTb)
+        }
+
+        $card.Child = $stack
+        [void]$panel.Children.Add($card)
+        return [PSCustomObject]@{ Key = $Key; Check = $chk; Box = $box; Stack = $stack; Card = $card }
+    }
+
+    # Card 1: MSI Afterburner
+    $abPills = @()
+    if ($abSt -and $abSt.HasSources) {
+        if ($abSt.PowerPercentOn.Count -gt 0) {
+            $abPills += (New-UiPill -Text "POWER % ON" -Background "#422006" -Foreground "#FBBF24" -Width 86)
+        } else {
+            $abPills += (New-UiPill -Text "POWER % OFF" -Background "#14532D" -Foreground "#4ADE80" -Width 92)
+        }
+    }
+    if ($abSt -and $abSt.SwAutoFanControl) {
+        $abPills += (New-UiPill -Text "SW FAN CURVE" -Background "#450A0A" -Foreground "#F87171" -Width 98)
+    }
+    $abWarnText = if ($abSt -and $abSt.SwAutoFanControl) {
+        "Heads up: SwAutoFanControl=1 is enabled in Profiles\MSIAfterburner.cfg. Closing Afterburner stops its software fan curve and hands fan control back to your GPU's BIOS curve."
+    } else { "" }
+    $abRow = & $buildAutoCloseCard -Key "AFTERBURNER" -Title "MSI Afterburner" -Installed $abInstalled -Running $abRunning -StartupFound $abStartup `
+        -Checked ([bool](Get-CloseAfterburnerAtStartup)) -WaitSec (Get-OcAutoCloseWait -Key "AFTERBURNER") `
+        -Desc "Closes MSIAfterburner.exe once during Auto-Run after sign-in so your overclock, undervolt or power limit stays active with zero background polling. Leaves \MSIAfterburner startup, RTSS and manual opens untouched." `
+        -ExtraWarn $abWarnText -ExtraPills $abPills
+
+    # Inline 1-click Power percent button inside MSI Afterburner card when config found
+    if ($abSt -and $abSt.HasSources -and ($abSt.PowerPercentOn.Count -gt 0 -or $abSt.DisabledByZeroHook.Count -gt 0)) {
+        $ppPanel = New-Object System.Windows.Controls.StackPanel
+        $ppPanel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $ppPanel.Margin = [System.Windows.Thickness]::new(24, 8, 0, 0)
+        $btnPp = New-Object System.Windows.Controls.Button
+        $btnPp.Height = 26; $btnPp.Padding = [System.Windows.Thickness]::new(10, 0, 10, 0); $btnPp.FontSize = 11.5; $btnPp.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $ppMsg = New-Object System.Windows.Controls.TextBlock
+        $ppMsg.FontSize = 11.5; $ppMsg.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $ppMsg.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0); $ppMsg.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $syncPpBtn = {
+            $cur = Get-AfterburnerPowerStatus
+            if ($cur.PowerPercentOn.Count -gt 0) {
+                $btnPp.Content = "Disable GPU Power percent polling"
+                $btnPp.Foreground = (Get-CachedBrush "#FBBF24")
+                $btnPp.Tag = "disable"
+                $ppMsg.Text = "Active: $($cur.PowerPercentOn -join ', ') (can add 10+ ms GPU driver stalls)."
+                $ppMsg.Foreground = (Get-CachedBrush "#FBBF24")
+            } elseif ($cur.DisabledByZeroHook.Count -gt 0) {
+                $btnPp.Content = "Restore GPU Power percent polling"
+                $btnPp.Foreground = (Get-CachedBrush "#38BDF8")
+                $btnPp.Tag = "restore"
+                $ppMsg.Text = "Disabled by ZeroHook ($($cur.DisabledByZeroHook -join ', '))."
+                $ppMsg.Foreground = (Get-CachedBrush "#4ADE80")
+            } else {
+                $btnPp.Visibility = [System.Windows.Visibility]::Collapsed
+                $ppMsg.Text = "GPU Power percent polling is off."
+                $ppMsg.Foreground = (Get-CachedBrush "#4ADE80")
+            }
+        }
+        & $syncPpBtn
+        $btnPp.Add_Click({
+            Invoke-UiAction "OC tools: toggle Afterburner Power percent" {
+                $mode = "$($btnPp.Tag)"
+                $cur = Get-AfterburnerPowerStatus
+                if ($mode -eq "disable" -and $cur.PowerPercentOn.Count -gt 0) {
+                    $ok = Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Question -Heading "Turn off Power percent polling?" `
+                        -Text ("ZeroHook will briefly close MSI Afterburner (if running), untick ONLY Power percent ($($cur.PowerPercentOn -join ', ')) in Profiles\MSIAfterburner.cfg, and reopen it if it was running.`n`nOverclocks, fan curves and Power (W) stay untouched. Continue?") `
+                        -OkText "Disable" -CancelText "Cancel"
+                    if (-not $ok) { return }
+                    $r = Invoke-SetAfterburnerPowerPercent -Disable -AllowCloseRunning
+                    if (-not $r.Ok) { Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Warning -Heading "Could not update MSI Afterburner" -Text "$($r.Error)"; return }
+                    $status.Text = "Disabled Power percent polling in Profiles\MSIAfterburner.cfg."
+                    $status.Foreground = (Get-CachedBrush "#4ADE80")
+                } elseif ($mode -eq "restore" -and $cur.DisabledByZeroHook.Count -gt 0) {
+                    $ok = Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Question -Heading "Restore Power percent polling?" `
+                        -Text ("ZeroHook will re-enable $($cur.DisabledByZeroHook -join ', ') in Profiles\MSIAfterburner.cfg (briefly closing and reopening Afterburner if it is running). Continue?") `
+                        -OkText "Restore" -CancelText "Cancel"
+                    if (-not $ok) { return }
+                    $r = Invoke-SetAfterburnerPowerPercent -AllowCloseRunning
+                    if (-not $r.Ok) { Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Warning -Heading "Could not restore MSI Afterburner" -Text "$($r.Error)"; return }
+                    $status.Text = "Restored Power percent polling in Profiles\MSIAfterburner.cfg."
+                    $status.Foreground = (Get-CachedBrush "#38BDF8")
+                }
+                & $syncPpBtn
+                if ($Script:ScanData -and $Script:ScanData.ContainsKey("RunningProcs")) { [void](Set-RunningCardText -RunningProcs @($Script:ScanData.RunningProcs)) }
+            }
+        })
+        [void]$ppPanel.Children.Add($btnPp); [void]$ppPanel.Children.Add($ppMsg)
+        [void]$abRow.Stack.Children.Add($ppPanel)
+    }
+
+    # Card 2: ASUS GPU Tweak III
+    $gtPills = @( (New-UiPill -Text "PIN SAFETY NOTE" -Background "#422006" -Foreground "#FBBF24" -Width 112) )
+    $gtRow = & $buildAutoCloseCard -Key "GPUTWEAK" -Title "ASUS GPU Tweak III" -Installed $gtInstalled -Running $gtRunning -StartupFound $gtStartup `
+        -Checked ([bool](Get-CloseGpuTweakAtStartup)) -WaitSec (Get-OcAutoCloseWait -Key "GPUTWEAK") `
+        -Desc "Closes GPU Tweak III.exe and its GPUTweakIII helpers (ProfilingEngineEXE, checkVGAinfo, ASUSGPUFanService) once during Auto-Run after sign-in so applied clocks/undervolt stay active with zero polling. Only enable if you use GPU Tweak III purely for OC/UV." `
+        -ExtraWarn "Power Detector+ & OSD note: Closing GPU Tweak III stops live Power Detector+ per-pin power alerts (on supported ASUS GPUs) and custom software fan curves (the card's onboard red pin LED still works). If you keep it open for pin safety, turn OSD OFF inside GPU Tweak III so GTIII-OSD64.dll stays out of games (also detected in Live DLL Hooks)." `
+        -ExtraPills $gtPills
+
+    # Card 3: EVGA Precision X1
+    $pxRow = & $buildAutoCloseCard -Key "PRECISIONX1" -Title "EVGA Precision X1" -Installed $pxInstalled -Running $pxRunning -StartupFound $pxStartup `
+        -Checked ([bool](Get-ClosePrecisionX1AtStartup)) -WaitSec (Get-OcAutoCloseWait -Key "PRECISIONX1") `
+        -Desc "Closes PrecisionX_x64.exe once during Auto-Run after sign-in so your overclock, undervolt or power limit stays active with zero background polling. Leaves Precision X1's own startup entry untouched (ZeroHook already blocks Precision X1's overlay hook separately). Turn off Hardware Monitor (HWM) inside Precision X1 if you keep it open for a custom fan curve." `
+        -ExtraWarn "" -ExtraPills @()
+
+    # Card 4: NV-UV Play
+    $nvPills = @( (New-UiPill -Text "PROFILES / DCC NOTE" -Background "#422006" -Foreground "#FBBF24" -Width 130) )
+    $nvRow = & $buildAutoCloseCard -Key "NVUVPLAY" -Title "NV-UV Play" -Installed $nvInstalled -Running $nvRunning -StartupFound $nvStartup `
+        -Checked ([bool](Get-CloseNvUvPlayAtStartup)) -WaitSec (Get-OcAutoCloseWait -Key "NVUVPLAY") `
+        -Desc "Closes NV-UV-Play.exe once during Auto-Run after sign-in so your static NVIDIA undervolt / frequency curve stays applied in the driver with zero background process. Leaves \NVUVPlayCurveLabAutostart untouched." `
+        -ExtraWarn "Live features note: Closing NV-UV Play turns off UV Pilot (per-game auto-profiles), Dynamic Clock Capping (DCC), Stabilizer, custom software fan curves and its built-in overlay. Only enable this if you use a single static curve." `
+        -ExtraPills $nvPills
+
+    $abRow.Check.Add_Click({
+        Invoke-UiAction "OC tools: toggle Afterburner auto-close" {
+            $wantOn = [bool]$abRow.Check.IsChecked
+            if ($wantOn) {
+                $pInfo = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $hasAutoRun
+                $ok = Show-ZeroHookMessage -Title "MSI Afterburner auto-close" -Kind Question -Heading "Close MSI Afterburner automatically after sign-in?" `
+                    -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                if (-not $ok) { $abRow.Check.IsChecked = $false; return }
+                Set-CloseAfterburnerAtStartup -Enabled $true
+                Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Enabled MSI Afterburner auto-close after sign-in (Auto-Run)"
+                Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Enabled MSI Afterburner auto-close after sign-in (SwAutoFanControl=$($pInfo.SwAutoFanControl), StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                $status.Text = "Saved: MSI Afterburner will be closed automatically after sign-in (Auto-Run)."
+                $status.Foreground = (Get-CachedBrush "#4ADE80")
+            } else {
+                Set-CloseAfterburnerAtStartup -Enabled $false
+                Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Disabled MSI Afterburner auto-close after sign-in"
+                Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Disabled MSI Afterburner auto-close after sign-in." -ForceTrim
+                $status.Text = "Saved: MSI Afterburner auto-close at sign-in turned off."
+                $status.Foreground = (Get-CachedBrush "#9CA3AF")
+            }
+            & $updateHeaderPill
+            & $syncAutoRunNote
+        }
+    })
+
+    $gtRow.Check.Add_Click({
+        Invoke-UiAction "OC tools: toggle GPU Tweak III auto-close" {
+            $wantOn = [bool]$gtRow.Check.IsChecked
+            if ($wantOn) {
+                $pInfo = Get-GpuTweakAutoClosePromptInfo -HasAutoRun $hasAutoRun
+                $ok = Show-ZeroHookMessage -Title "ASUS GPU Tweak III auto-close" -Kind Question -Heading "Close ASUS GPU Tweak III automatically after sign-in?" `
+                    -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                if (-not $ok) { $gtRow.Check.IsChecked = $false; return }
+                Set-CloseGpuTweakAtStartup -Enabled $true
+                Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Enabled ASUS GPU Tweak III auto-close after sign-in (Auto-Run)"
+                Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Enabled ASUS GPU Tweak III auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                $status.Text = "Saved: ASUS GPU Tweak III will be closed automatically after sign-in (Auto-Run)."
+                $status.Foreground = (Get-CachedBrush "#4ADE80")
+            } else {
+                Set-CloseGpuTweakAtStartup -Enabled $false
+                Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Disabled ASUS GPU Tweak III auto-close after sign-in"
+                Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Disabled ASUS GPU Tweak III auto-close after sign-in." -ForceTrim
+                $status.Text = "Saved: ASUS GPU Tweak III auto-close at sign-in turned off."
+                $status.Foreground = (Get-CachedBrush "#9CA3AF")
+            }
+            & $updateHeaderPill
+            & $syncAutoRunNote
+        }
+    })
+
+    $pxRow.Check.Add_Click({
+        Invoke-UiAction "OC tools: toggle EVGA Precision X1 auto-close" {
+            $wantOn = [bool]$pxRow.Check.IsChecked
+            if ($wantOn) {
+                $pInfo = Get-PrecisionX1AutoClosePromptInfo -HasAutoRun $hasAutoRun
+                $ok = Show-ZeroHookMessage -Title "EVGA Precision X1 auto-close" -Kind Question -Heading "Close EVGA Precision X1 automatically after sign-in?" `
+                    -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                if (-not $ok) { $pxRow.Check.IsChecked = $false; return }
+                Set-ClosePrecisionX1AtStartup -Enabled $true
+                Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Enabled EVGA Precision X1 auto-close after sign-in (Auto-Run)"
+                Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Enabled EVGA Precision X1 auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                $status.Text = "Saved: EVGA Precision X1 will be closed automatically after sign-in (Auto-Run)."
+                $status.Foreground = (Get-CachedBrush "#4ADE80")
+            } else {
+                Set-ClosePrecisionX1AtStartup -Enabled $false
+                Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Disabled EVGA Precision X1 auto-close after sign-in"
+                Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Disabled EVGA Precision X1 auto-close after sign-in." -ForceTrim
+                $status.Text = "Saved: EVGA Precision X1 auto-close at sign-in turned off."
+                $status.Foreground = (Get-CachedBrush "#9CA3AF")
+            }
+            & $updateHeaderPill
+            & $syncAutoRunNote
+        }
+    })
+
+    $nvRow.Check.Add_Click({
+        Invoke-UiAction "OC tools: toggle NV-UV Play auto-close" {
+            $wantOn = [bool]$nvRow.Check.IsChecked
+            if ($wantOn) {
+                $pInfo = Get-NvUvPlayAutoClosePromptInfo -HasAutoRun $hasAutoRun
+                $ok = Show-ZeroHookMessage -Title "NV-UV Play auto-close" -Kind Question -Heading "Close NV-UV Play automatically after sign-in?" `
+                    -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
+                if (-not $ok) { $nvRow.Check.IsChecked = $false; return }
+                Set-CloseNvUvPlayAtStartup -Enabled $true
+                Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Enabled NV-UV Play auto-close after sign-in (Auto-Run)"
+                Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Enabled NV-UV Play auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
+                $status.Text = "Saved: NV-UV Play will be closed automatically after sign-in (Auto-Run)."
+                $status.Foreground = (Get-CachedBrush "#4ADE80")
+            } else {
+                Set-CloseNvUvPlayAtStartup -Enabled $false
+                Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Disabled NV-UV Play auto-close after sign-in"
+                Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Disabled NV-UV Play auto-close after sign-in." -ForceTrim
+                $status.Text = "Saved: NV-UV Play auto-close at sign-in turned off."
+                $status.Foreground = (Get-CachedBrush "#9CA3AF")
+            }
+            & $updateHeaderPill
+            & $syncAutoRunNote
+        }
+    })
+
+    # Section 3: Built-in exit or keep running (matching RGB protector's OTHER RGB APPS section)
+    & $addHeading "BUILT-IN EXIT OR KEEP RUNNING" "#9CA3AF"
+    $infoSpecs = @(
+        @{ Name = "mVolt+"; Pill = "BUILT-IN"; Bg = "#0C4A6E"; Fg = "#38BDF8"; PillW = 72; Found = $mvInstalled; Running = $mvRunning
+           Desc = "Has its own native apply-and-exit: enable Settings > General > 'Apply startup profile, then exit'. If you want a custom fan curve too, switch Fan Curve Editor > Controller from 'mVolt' to 'GPU' (hardware fan curve) first - otherwise mVolt+ won't let you enable apply-and-exit." }
+        @{ Name = "AMD Ryzen Master"; Pill = "NOT NEEDED"; Bg = "#0C4A6E"; Fg = "#38BDF8"; PillW = 90; Found = $rmInstalled; Running = $rmRunning
+           Desc = "Ryzen Master doesn't start with Windows, so you don't need to close it after every boot. BIOS changes (PBO, Curve Optimizer, Eco Mode) stay saved permanently after a restart and never need the app open again; manual software profiles stay active until restart. Just close it when you're done using it so it isn't polling CPU sensors while you play." }
+        @{ Name = "Intel XTU"; Pill = "KEEP SERVICE"; Bg = "#0C4A6E"; Fg = "#38BDF8"; PillW = 98; Found = $xtuInstalled; Running = $xtuRunning
+           Desc = "Intel XTU's background service (XTU3SERVICE) applies your CPU profile at boot without keeping the UI window open; ZeroHook leaves it untouched. Applying CPU clocks and voltage directly in BIOS removes the need for XTU altogether." }
+        @{ Name = "FanControl / Argus Monitor"; Pill = "KEEP RUNNING"; Bg = "#422006"; Fg = "#FBBF24"; PillW = 98; Found = ($fcInstalled -or $amInstalled); Running = ($fcRunning -or $amRunning)
+           Desc = "Actively control case, AIO and GPU fans in software; ZeroHook never blocks or closes them. Disable unused GPU Power or drive S.M.A.R.T. sensors and avoid running another hardware monitor alongside them to minimize sensor polling." }
+        @{ Name = "ThrottleStop"; Pill = "KEEP RUNNING"; Bg = "#422006"; Fg = "#FBBF24"; PillW = 98; Found = $tsInstalled; Running = $tsRunning
+           Desc = "Lightweight CPU undervolt and power-limit tool meant to stay minimized in the tray so voltage offsets, PL1/PL2 limits and Speed Shift re-apply after Sleep/Hibernate or power-plan changes. ZeroHook leaves it untouched." }
+        @{ Name = "HWiNFO / HWMonitor / GPU-Z / AIDA64"; Pill = "CLOSE FOR GAMING"; Bg = "#27272A"; Fg = "#D4D4D8"; PillW = 124; Found = ($hwRunning.Count -gt 0); Running = ($hwRunning.Count -gt 0)
+           Desc = "Best closed while playing, or disable GPU Power sensors and raise the polling interval (2000-5000 ms). If you keep HWiNFO64 open for safety alerts (such as GPU temperatures or 12V-2x6 per-pin current on supported cards), disable the sensors you don't need and set an alert threshold." }
+    )
+    foreach ($is in @(@($infoSpecs | Where-Object { $_.Found }) + @($infoSpecs | Where-Object { -not $_.Found }))) {
+        $ib = New-Object System.Windows.Controls.StackPanel
+        $ib.Margin = [System.Windows.Thickness]::new(6, 4, 0, 8)
+        $ih = New-Object System.Windows.Controls.StackPanel
+        $ih.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $inm = New-Object System.Windows.Controls.TextBlock
+        $inm.Text = $is.Name; $inm.FontSize = 13; $inm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $inm.Foreground = (Get-CachedBrush $(if ($is.Found) { "#E4E4E7" } else { "#9CA3AF" }))
+        $inm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$ih.Children.Add($inm)
+        $ip = New-UiPill -Text $is.Pill -Background $is.Bg -Foreground $is.Fg -Width $is.PillW
+        $ip.Margin = [System.Windows.Thickness]::new(8, 1, 0, 0)
+        [void]$ih.Children.Add($ip)
+        if ($is.Running) {
+            $rpPill = New-UiPill -Text "RUNNING" -Background "#0C4A6E" -Foreground "#38BDF8" -Width 72
+            $rpPill.Margin = [System.Windows.Thickness]::new(6, 1, 0, 0)
+            [void]$ih.Children.Add($rpPill)
+        } elseif ($is.Found) {
+            $fdPill = New-UiPill -Text "INSTALLED" -Background "#14532D" -Foreground "#4ADE80" -Width 78
+            $fdPill.Margin = [System.Windows.Thickness]::new(6, 1, 0, 0)
+            [void]$ih.Children.Add($fdPill)
+        }
+        [void]$ib.Children.Add($ih)
+        $id = New-Object System.Windows.Controls.TextBlock
+        $id.Text = $is.Desc; $id.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $id.FontSize = 12; $id.LineHeight = 17; $id.Foreground = (Get-CachedBrush "#9CA3AF")
+        $id.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+        [void]$ib.Children.Add($id)
+        [void]$panel.Children.Add($ib)
+    }
+
+    $win.FindName("BtnOcSave").Add_Click({
+        Invoke-UiAction "Save OC / UV auto-close wait times" {
+            $savedMsgs = @()
+            foreach ($r in @($abRow, $gtRow, $pxRow, $nvRow)) {
+                $n = 0
+                if (-not [int]::TryParse($r.Box.Text.Trim(), [ref]$n)) { $n = $DefaultOcAutoCloseWait }
+                $clamped = Set-OcAutoCloseWait -Key $r.Key -Seconds $n
+                $r.Box.Text = "$clamped"
+                $savedMsgs += "$($r.Key) ${clamped}s"
+            }
+            $status.Text = "Saved minimum wait times ($($savedMsgs -join ', '))."
+            $status.Foreground = (Get-CachedBrush "#4ADE80")
+        }
+    })
+    $win.FindName("BtnOcClose").Add_Click({ $win.Close() })
+    [void]$win.ShowDialog()
+    Update-OcGpuToolsButton
 }
 
 function Invoke-ToggleRgbProtector {
@@ -33508,7 +35452,10 @@ $ThemeResources
         $lbl.Text = "Close after"; $lbl.FontSize = 12; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $lbl.Foreground = (Get-CachedBrush "#9CA3AF"); $lbl.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
         $box = New-Object System.Windows.Controls.TextBox
-        $box.Text = "$($a.Wait)"; $box.Width = 48; $box.IsEnabled = $a.Installed; $box.TextAlignment = [System.Windows.TextAlignment]::Center
+        $box.Text = "$($a.Wait)"; $box.Width = 56; $box.Height = 24; $box.MaxLength = 3
+        $box.Padding = [System.Windows.Thickness]::new(2, 0, 2, 0)
+        $box.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Center
+        $box.TextAlignment = [System.Windows.TextAlignment]::Center; $box.IsEnabled = $a.Installed
         $box.ToolTip = "Seconds the app gets to set your lighting ($RgbProtectorMinWait to $RgbProtectorMaxWait). Raise it if your lights are not set in time."
         $sec = New-Object System.Windows.Controls.TextBlock
         $sec.Text = "s"; $sec.FontSize = 12; $sec.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -37215,7 +39162,13 @@ function Repair-LauncherReapplyTask {
             $allSubs = (@($trigs | ForEach-Object { "$($_.Subscription)" }) -join "`n")
             if (-not $target -or -not (Test-Path -LiteralPath $target -PathType Leaf)) { $needRegister = $true; $repairReason = "missing target" }
             elseif ($wantDataDir -and $taskDataDir.TrimEnd('\') -ine $wantDataDir) { $needRegister = $true; $repairReason = "DataDir mismatch" }
-            elseif ($hostInfo.IsPortableExe -and $isScript) { $needRegister = $true; $repairReason = "script-to-exe switch" }
+            elseif ($hostInfo.IsPortableExe -and $isScript) {
+                $myVer = ConvertTo-ZeroHookVersion $AppDisplayVersion
+                $scriptVer = Get-ScriptZeroHookVersion $target
+                if (-not $scriptVer -or -not $myVer -or (Compare-ZeroHookVersion $scriptVer.Version $myVer) -le 0) {
+                    $needRegister = $true; $repairReason = "script-to-exe switch"
+                }
+            }
             elseif (-not $hostInfo.IsPortableExe -and -not $isScript) { $needRegister = $true; $repairReason = "exe-to-script switch" }
             elseif ($trigs.Count -ne $exePaths.Count) { $needRegister = $true; $repairReason = "launcher count changed" }
             elseif (-not $SkipAuditCheck -and (Get-ProcessCreationAuditState) -ne "On") { $needRegister = $true; $repairReason = "ProcessCreationAudit off" }
@@ -37377,6 +39330,15 @@ function Repair-AutoBlockTaskTarget {
     $refreshOnly = $false
     if (-not (Test-Path -LiteralPath $taskTarget -PathType Leaf)) {
         $reason = "its file no longer exists"
+    } elseif ($hostInfo.IsPortableExe -and $isScriptTask) {
+        # User switched from ZeroHook.ps1 to ZeroHook.exe: migrate Auto-Run to the protected exe copy
+        # unless the existing script is newer than this exe.
+        $myVersion = ConvertTo-ZeroHookVersion $AppDisplayVersion
+        $scriptVerInfo = Get-ScriptZeroHookVersion $taskTarget
+        $cmp = if ($scriptVerInfo -and $myVersion) { Compare-ZeroHookVersion $scriptVerInfo.Version $myVersion } else { -1 }
+        if ($cmp -le 0) {
+            $reason = "it started ZeroHook.ps1 instead of ZeroHook.exe$(if ($scriptVerInfo -and $scriptVerInfo.Label) { " (v$($scriptVerInfo.Label))" })"
+        }
     } elseif ($hostInfo.IsPortableExe -and -not $isScriptTask -and $hostInfo.ExePath -ne $LocalExePath) {
         $myVersion = ConvertTo-ZeroHookVersion $AppDisplayVersion
         $taskVerInfo = Get-ExeZeroHookVersion $taskTarget
@@ -37465,6 +39427,8 @@ function Repair-AutoBlockTaskTarget {
         "Auto-Run's copy of ZeroHook in $copyDir now matches this version."
     } elseif ($reason -eq "its file no longer exists") {
         "Auto-Run's ZeroHook file was missing, so Auto-Run was set up again. It now starts its own copy in $copyDir."
+    } elseif ($reason -like "it started ZeroHook.ps1*") {
+        "Auto-Run now starts ZeroHook.exe in $copyDir instead of the ZeroHook.ps1 script."
     } else {
         "Auto-Run now starts its own copy of ZeroHook in $copyDir, a folder only admins can change. Before, it started this ZeroHook.exe directly, so another program could have replaced the file to get admin rights. Nothing else changes: keep using ZeroHook.exe as before."
     }
@@ -37542,7 +39506,7 @@ function Invoke-ToggleTask {
         $nowTasks = @(Get-AutoRunTasks)
         $nowTask = Get-AccountAutoRunTask -Tasks $nowTasks
         Update-AutoRunToggleButton -ExistingTask $nowTask -Known
-        if ($nowTask) { $TxtCardTaskStatus.Text = "ENABLED ($($nowTask.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
+        if ($nowTask) { $TxtCardTaskStatus.Text = "ENABLED ($(Get-ScheduledTaskStateName $nowTask.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
         else { $TxtCardTaskStatus.Text = "NOT SET"; $TxtCardTaskStatus.Foreground = $BrushYellow }
         if ($Script:ScanData) {
             $Script:ScanData.Task = $nowTask
@@ -37901,6 +39865,8 @@ $BtnRgbProtector.Add_Click({ Invoke-UiAction "Show RGB protector" { Show-RgbProt
 Update-GameModeButton
 $BtnGameMode.Add_Click({ Invoke-UiAction "Show Game Mode list" { Show-GameModeListWindow } })
 $BtnControllers.Add_Click({ Invoke-UiAction "Show controllers" { Show-ControllersWindow } })
+Update-OcGpuToolsButton
+$BtnOcGpuTools.Add_Click({ Invoke-UiAction "Show OC / UV & GPU tools" { Show-OcGpuToolsWindow } })
 $BtnToggleTask.Add_Click({ Invoke-UiAction "Toggle Auto-Run" { Invoke-ToggleTask } })
 $BtnQuickFilter.Add_Click({ Invoke-UiAction "Reset view" { Invoke-ResetLogAndFilters } })
 

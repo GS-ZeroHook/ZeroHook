@@ -556,6 +556,9 @@ namespace ZeroHook
         public int Height;
         public int CurrentHz;
         public int MaxHzAtRes;
+        public int PreferredWidth;
+        public int PreferredHeight;
+        public int PreferredHz;
     }
 
     public sealed class GpuHagsInfo
@@ -641,9 +644,161 @@ namespace ZeroHook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_RATIONAL { public uint Numerator; public uint Denominator; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_PATH_SOURCE_INFO
+        {
+            public D3DKMT_LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_PATH_TARGET_INFO
+        {
+            public D3DKMT_LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint outputTechnology;
+            public uint rotation;
+            public uint scaling;
+            public DISPLAYCONFIG_RATIONAL refreshRate;
+            public uint scanLineOrdering;
+            public int targetAvailable;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_PATH_INFO
+        {
+            public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+            public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+            public uint flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_MODE_INFO
+        {
+            public uint infoType;
+            public uint id;
+            public D3DKMT_LUID adapterId;
+            public ulong u0, u1, u2, u3, u4, u5;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+        {
+            public uint type;
+            public uint size;
+            public D3DKMT_LUID adapterId;
+            public uint id;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string viewGdiDeviceName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO
+        {
+            public ulong pixelRate;
+            public DISPLAYCONFIG_RATIONAL hSyncFreq;
+            public DISPLAYCONFIG_RATIONAL vSyncFreq;
+            public uint activeWidth;
+            public uint activeHeight;
+            public uint totalWidth;
+            public uint totalHeight;
+            public uint videoStandard;
+            public uint scanLineOrdering;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct DISPLAYCONFIG_TARGET_PREFERRED_MODE
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint width;
+            public uint height;
+            public DISPLAYCONFIG_VIDEO_SIGNAL_INFO targetVideoSignalInfo;
+        }
+
+        [DllImport("user32.dll")]
+        static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+        [DllImport("user32.dll")]
+        static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+
+        [DllImport("user32.dll")]
+        static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
+
+        [DllImport("user32.dll")]
+        static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_PREFERRED_MODE requestPacket);
+
+        static Dictionary<string, List<int[]>> GetPreferredModesByDevice()
+        {
+            var map = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                const uint QDC_ONLY_ACTIVE_PATHS = 2;
+                const int ERROR_INSUFFICIENT_BUFFER = 122;
+                DISPLAYCONFIG_PATH_INFO[] paths = null;
+                uint np = 0, nm = 0;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return map;
+                    paths = new DISPLAYCONFIG_PATH_INFO[np];
+                    var modes = new DISPLAYCONFIG_MODE_INFO[nm];
+                    int rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
+                    if (rc == 0) break;
+                    paths = null;
+                    if (rc != ERROR_INSUFFICIENT_BUFFER) return map;
+                }
+                if (paths == null) return map;
+                uint srcSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME));
+                uint prefSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE));
+                for (uint i = 0; i < np; i++)
+                {
+                    var src = new DISPLAYCONFIG_SOURCE_DEVICE_NAME();
+                    src.header.type = 1; // DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+                    src.header.size = srcSize;
+                    src.header.adapterId = paths[i].sourceInfo.adapterId;
+                    src.header.id = paths[i].sourceInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
+
+                    var pref = new DISPLAYCONFIG_TARGET_PREFERRED_MODE();
+                    pref.header.type = 3; // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE
+                    pref.header.size = prefSize;
+                    pref.header.adapterId = paths[i].targetInfo.adapterId;
+                    pref.header.id = paths[i].targetInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref pref) != 0) continue;
+                    if (pref.width == 0 || pref.height == 0 || pref.targetVideoSignalInfo.vSyncFreq.Denominator == 0) continue;
+
+                    double hz = (double)pref.targetVideoSignalInfo.vSyncFreq.Numerator / pref.targetVideoSignalInfo.vSyncFreq.Denominator;
+                    int prefHz = (int)Math.Round(hz);
+                    if (prefHz < 20 || prefHz > 1000) continue;
+
+                    List<int[]> entries;
+                    if (!map.TryGetValue(src.viewGdiDeviceName, out entries))
+                    {
+                        entries = new List<int[]>();
+                        map[src.viewGdiDeviceName] = entries;
+                    }
+                    entries.Add(new int[] { (int)pref.width, (int)pref.height, prefHz });
+                }
+            }
+            catch { }
+            return map;
+        }
+
         public static DisplayModeInfo[] GetDisplays()
         {
             List<DisplayModeInfo> list = new List<DisplayModeInfo>();
+            Dictionary<string, List<int[]>> prefMap = GetPreferredModesByDevice();
             for (uint i = 0; i < 32; i++)
             {
                 DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
@@ -676,6 +831,22 @@ namespace ZeroHook
                 info.Height = cur.dmPelsHeight;
                 info.CurrentHz = cur.dmDisplayFrequency;
                 info.MaxHzAtRes = maxHz;
+                List<int[]> prefEntries;
+                if (prefMap.TryGetValue(dd.DeviceName, out prefEntries) && prefEntries.Count > 0)
+                {
+                    int[] best = null;
+                    foreach (int[] e in prefEntries)
+                    {
+                        if (e[0] == cur.dmPelsWidth && e[1] == cur.dmPelsHeight)
+                        {
+                            if (best == null || e[2] > best[2]) best = e;
+                        }
+                    }
+                    if (best == null) best = prefEntries[0];
+                    info.PreferredWidth = best[0];
+                    info.PreferredHeight = best[1];
+                    info.PreferredHz = best[2];
+                }
                 list.Add(info);
             }
             return list.ToArray();
