@@ -57,11 +57,13 @@ $p = "$env:TEMP\ZeroHook.exe"; curl.exe -fsSLo $p "https://github.com/GS-ZeroHoo
 To open it again later, tick **Start menu shortcut** at the bottom of the window (keeps working after the file in Temp is gone, with one UAC prompt — and you can right-click it in Start to pin it to the taskbar), or download **`ZeroHook.exe`** from the [Releases](../../releases) page and place it in a folder you keep.
 
 <details>
-<summary>Prefer to run the plain <code>ZeroHook.ps1</code> script directly?</summary>
+<summary>Prefer to run the plain <code>ZeroHook.ps1</code> script directly? <i>(slower than ZeroHook.exe)</i></summary>
 
 ```powershell
 $p = "$env:TEMP\ZeroHook.ps1"; curl.exe -fsSLo $p "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.ps1"; if ($LASTEXITCODE -eq 0) { if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { powershell -NoProfile -ExecutionPolicy Bypass -File $p } else { Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$p`"" } }
 ```
+
+**Note:** `ZeroHook.ps1` is noticeably slower to launch and open diagnostic tabs than `ZeroHook.exe` (especially with third-party real-time antivirus) — there is no instant splash card, and its Win32 helpers compile on demand instead of being pre-compiled inside the exe.
 
 Running the script also gives ZeroHook its own taskbar button and icon, so you can pin it straight to the taskbar or tick **Start menu shortcut** — both keep working after the file in Temp is gone.
 
