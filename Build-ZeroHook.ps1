@@ -15,6 +15,7 @@ $ErrorActionPreference = "Stop"
 
 $scriptFile   = Join-Path $PSScriptRoot "ZeroHook.ps1"
 $launcherCs   = Join-Path $PSScriptRoot "launcher\ZeroHookLauncher.cs"
+$nativeCs     = Join-Path $PSScriptRoot "launcher\ZeroHookNative.cs"
 $manifestFile = Join-Path $PSScriptRoot "launcher\ZeroHook.manifest"
 $iconFile     = Join-Path $PSScriptRoot "assets\ZeroHook.ico"
 
@@ -32,7 +33,7 @@ $refs = @(
     ([System.Management.Automation.PowerShell].Assembly.Location)
 )
 
-foreach ($f in (@($scriptFile, $launcherCs, $manifestFile, $iconFile) + $refs)) {
+foreach ($f in (@($scriptFile, $launcherCs, $nativeCs, $manifestFile, $iconFile) + $refs)) {
     if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) {
         throw "Missing required file: $f"
     }
@@ -159,11 +160,12 @@ using System.Runtime.Versioning;
 "@
     [System.IO.File]::WriteAllText($asmInfoPath, $asmInfo, $utf8NoBom)
 
-    # Embed ZeroHook.ps1 inside a standard .NET .resources table (read via ResourceManager)
+    # Embed ZeroHook.ps1 and ZeroHook.ico inside a standard .NET .resources table (read via ResourceManager)
     $resPath = Join-Path $tempDir "ZeroHook.Properties.Resources.resources"
     $rw = New-Object System.Resources.ResourceWriter($resPath)
     try {
         $rw.AddResource("MainScript", $content)
+        $rw.AddResource("AppIcon", [System.IO.File]::ReadAllBytes($iconFile))
         $rw.Generate()
     } finally {
         $rw.Close()
@@ -191,7 +193,7 @@ using System.Runtime.Versioning;
         $cscArgs += @("/langversion:7.3", "/deterministic+", "/highentropyva+", "/subsystemversion:6.00")
     }
     foreach ($r in $refs) { $cscArgs += "/reference:$r" }
-    $cscArgs += @($launcherCs, $asmInfoPath)
+    $cscArgs += @($launcherCs, $nativeCs, $asmInfoPath)
 
     Write-Host "Building ZeroHook $displayVersion with $compilerTag ..."
     $psi = New-Object System.Diagnostics.ProcessStartInfo

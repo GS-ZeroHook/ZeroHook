@@ -8,8 +8,8 @@
 # PARTICULAR PURPOSE. See the GNU General Public License for more details: the LICENSE file at
 # https://github.com/GS-ZeroHook/ZeroHook, or https://www.gnu.org/licenses/gpl-3.0.html
 #
-# ZeroHook.exe is built from this script and ZeroHook's own C# launcher (launcher/ZeroHookLauncher.cs),
-# both licensed under the GNU General Public License, version 3.
+# ZeroHook.exe is built from this script and ZeroHook's own C# launcher and pre-compiled Win32 helpers
+# (launcher/ZeroHookLauncher.cs, launcher/ZeroHookNative.cs), all licensed under the GNU General Public License, version 3.
 
 param(
     [switch]$AutoBlock,
@@ -38,6 +38,15 @@ param(
 $Script:SelfPath        = $PSCommandPath
 $Script:SelfScriptBlock = $MyInvocation.MyCommand.ScriptBlock
 
+# Restrict PowerShell 5.1 module auto-loading to trusted system directories (never user-writable Documents\Modules).
+try {
+    $zhSysModDirs = @(
+        (Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\Modules"),
+        (Join-Path $env:ProgramFiles "WindowsPowerShell\Modules")
+    ) | Where-Object { $_ -and [System.IO.Directory]::Exists($_) }
+    if ($zhSysModDirs.Count -gt 0) { $env:PSModulePath = ($zhSysModDirs -join ';') }
+} catch { }
+
 # --- WHOSE ACCOUNT ---
 # ZeroHook's own files (options, Exclusions List, logs) belong to the account it runs as. Part of what it blocks
 # belongs to one Windows account: startup apps, Store apps' startup tasks, Vulkan layers registered for one account,
@@ -57,6 +66,52 @@ $Script:SignedInAccount = $null
 $Script:UserContext = $null
 # Other accounts whose names Hide-Username hides, besides the account ZeroHook runs as: Profile, Names, Placeholder
 $Script:OtherAccountMasks = @()
+
+# True when the path itself is an NTFS symlink, junction, or other reparse point.
+function Test-IsReparsePoint {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try {
+        if (-not ([System.IO.File]::Exists($Path) -or [System.IO.Directory]::Exists($Path))) { return $false }
+        return (([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+    } catch { return $true }
+}
+
+# True when the path itself or any existing parent folder (down to StopAtRoot when supplied) is a reparse point.
+function Test-PathHasReparsePoint {
+    param([string]$Path, [string]$StopAtRoot = "")
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try {
+        $stop = if ($StopAtRoot) { [System.IO.Path]::GetFullPath($StopAtRoot).TrimEnd('\') } else { "" }
+        $cur = $Path.TrimEnd('\')
+        while ($cur -and $cur.Length -gt 3) {
+            if (Test-IsReparsePoint -Path $cur) { return $true }
+            if ($stop -and $cur.Equals($stop, [System.StringComparison]::OrdinalIgnoreCase)) { break }
+            $parent = [System.IO.Path]::GetDirectoryName($cur)
+            if (-not $parent -or $parent -eq $cur) { break }
+            $cur = $parent
+        }
+    } catch { return $true }
+    return $false
+}
+
+# Validates a DLL path before elevated/SYSTEM Set-Acl: rejects reparse-point files everywhere and reparse-point
+# parent folders inside user-writable profile trees (AppData/LocalAppData), while still allowing admin-created
+# game-library junctions (for example Program Files\Steam -> D:\Steam).
+function Test-DllPathSafeForAcl {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    if (Test-IsReparsePoint -Path $Path) { return $false }
+    $userTrees = @($env:LOCALAPPDATA, $env:APPDATA, $UserLocalAppData, $UserAppData) | Where-Object { $_ } | Select-Object -Unique
+    foreach ($tree in $userTrees) {
+        $prefix = $tree.TrimEnd('\') + '\'
+        if ($Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            if (Test-PathHasReparsePoint -Path $Path -StopAtRoot $tree) { return $false }
+            if (Test-IsReparsePoint -Path $tree) { return $false }
+        }
+    }
+    return $true
+}
 
 # One of the folders of another account whose registry is loaded (a signed-in account's is), by its name in the
 # account's shell folders ("Desktop", "AppData", "Local AppData"): OneDrive or the user may have moved it. Else
@@ -117,7 +172,7 @@ function Initialize-SignedInAccount {
         if (-not $mySid -or $mySid -eq "S-1-5-18") { return }
         # No other account's registry loaded: no other account is signed in (local and Microsoft accounts are
         # S-1-5-21-..., work or school accounts S-1-12-1-...)
-        $loaded = @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS" -ErrorAction Stop | ForEach-Object { [string]$_.PSChildName } | Where-Object { $_ -match '^S-1-(5-21|12-1)(-\d+)+$' })
+        $loaded = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)(-\d+)+$' })
         if (@($loaded | Where-Object { $_ -ne $mySid }).Count -eq 0) {
             $info.Known = $true; $info.Sid = $mySid; $info.Source = "registry"
             return
@@ -224,12 +279,16 @@ if (($AutoBlock -or $ReapplyLaunchers) -and $DataDir) {
     try {
         $wantDir = "$DataDir".Trim().Trim('"').TrimEnd('\')
         if ([System.IO.Path]::IsPathRooted($wantDir) -and ((Split-Path -Leaf $wantDir) -ieq "ZeroHook") -and (Test-Path -LiteralPath $wantDir -PathType Container)) {
-            $Script:OwnDataDir = $wantDir
-            if ($wantDir -match '(?i)^(.+)\\AppData\\Local\\ZeroHook$') {
-                $ownerProfile = [string]$Matches[1]
-                $alreadyMasked = (-not $Script:UserContext.Other) -and $Script:UserContext.UseUserHive -and ($ownerProfile.TrimEnd('\') -ieq "$($Script:UserContext.ProfilePath)".TrimEnd('\'))
-                if (-not $alreadyMasked) {
-                    $Script:OtherAccountMasks = @($Script:OtherAccountMasks) + @([PSCustomObject]@{ Profile = $ownerProfile; Names = @(Split-Path -Leaf $ownerProfile); Placeholder = "%USERNAME%" })
+            if (Test-PathHasReparsePoint -Path $wantDir) {
+                $Script:DataDirProblem = "the folder given with -DataDir is a symlink or junction"
+            } else {
+                $Script:OwnDataDir = $wantDir
+                if ($wantDir -match '(?i)^(.+)\\AppData\\Local\\ZeroHook$') {
+                    $ownerProfile = [string]$Matches[1]
+                    $alreadyMasked = (-not $Script:UserContext.Other) -and $Script:UserContext.UseUserHive -and ($ownerProfile.TrimEnd('\') -ieq "$($Script:UserContext.ProfilePath)".TrimEnd('\'))
+                    if (-not $alreadyMasked) {
+                        $Script:OtherAccountMasks = @($Script:OtherAccountMasks) + @([PSCustomObject]@{ Profile = $ownerProfile; Names = @(Split-Path -Leaf $ownerProfile); Placeholder = "%USERNAME%" })
+                    }
                 }
             }
         } else { $Script:DataDirProblem = "the folder given with -DataDir wasn't found" }
@@ -596,6 +655,9 @@ $TargetDLLs = @(
     "DualSenseWirelessController.dll", "PS5Controller.dll"
 )
 
+$Script:LiveHookMap = $null
+function Initialize-LiveHookMap {
+    if ($null -ne $Script:LiveHookMap) { return }
 $LiveHookMap = @{
     "gameoverlayrenderer.dll"                  = "Steam"
     "gameoverlayrenderer64.dll"                = "Steam"
@@ -768,6 +830,8 @@ $LiveHookMap = @{
     "runtimeipcserviceclient_64.dll"           = "OculusVR"
     "runtimeipcserviceclient_32.dll"           = "OculusVR"
 }
+    $Script:LiveHookMap = $LiveHookMap
+}
 
 $OverlayHookCategories = @(
     "Steam",
@@ -811,7 +875,11 @@ $CollapsibleHookCategories = @(
     "Unrecognised"
 )
 
-$LiveHookDllDescriptions = @{
+$Script:LiveHookDllDescriptions = $null
+$Script:LiveHookDllShortDescriptions = $null
+function Initialize-LiveHookDescriptions {
+    if ($null -ne $Script:LiveHookDllDescriptions) { return }
+    $Script:LiveHookDllDescriptions = @{
     "relimiter.addon32"                        = "a ReShade addon for frame pacing and FPS limiting on NVIDIA G-Sync / VRR displays"
     "relimiter.addon64"                        = "a ReShade addon for frame pacing and FPS limiting on NVIDIA G-Sync / VRR displays"
     "reshade64.dll"                            = "ReShade (64-bit) - installed under a proxy/custom name or loaded by another component"
@@ -906,7 +974,7 @@ $LiveHookDllDescriptions = @{
 
 # Short descriptions for the Live DLL Hooks log. The full text above (with mod and build notes)
 # still goes to the diagnostic log and the bug report.
-$LiveHookDllShortDescriptions = @{
+    $Script:LiveHookDllShortDescriptions = @{
     "relimiter.addon32"                        = "Frame pacing / FPS limiter for G-Sync and VRR"
     "relimiter.addon64"                        = "Frame pacing / FPS limiter for G-Sync and VRR"
     "nvngx_dlss.dll"                           = "DLSS Super Resolution"
@@ -968,6 +1036,7 @@ $LiveHookDllShortDescriptions = @{
     "runtimeipcserviceclient_64.dll"           = "Meta / Oculus VR runtime check (not an overlay; -nohmd skips it)"
     "runtimeipcserviceclient_32.dll"           = "Meta / Oculus VR runtime check (not an overlay; -nohmd skips it)"
 }
+}
 
 # Groups whose DLLs games ship themselves (upscalers, frame generation, the DirectX 12 runtime).
 # Found inside the game folder and not in a mod folder, they are listed as game components; so are the copies a
@@ -992,6 +1061,7 @@ $NamedModHookCategories = @("ReShade", "ReLimiter", "OptiScaler", "DXVK", "MFGUn
 
 function Get-LiveHookDllShortDescription {
     param([string]$ModuleName, [string]$FullDescription = "")
+    Ensure-LiveHookTables
     $name = if ($ModuleName) { $ModuleName.ToLowerInvariant() } else { "" }
     if ($name -and $LiveHookDllShortDescriptions.ContainsKey($name)) { return $LiveHookDllShortDescriptions[$name] }
     if ([string]::IsNullOrWhiteSpace($FullDescription)) { return "" }
@@ -1085,6 +1155,7 @@ function Get-LiveHookDllDescription {
         [string]$ModulePath = ""
     )
     if ([string]::IsNullOrWhiteSpace($ModuleName)) { return "" }
+    Ensure-LiveHookTables
     $name = $ModuleName.ToLowerInvariant()
 
     if ($name -eq "d3dcompiler_47.dll") {
@@ -1106,7 +1177,10 @@ function Get-LiveHookDllDescription {
     return ""
 }
 
-$LiveHookFeatures = [ordered]@{
+$Script:LiveHookFeatures = $null
+function Initialize-LiveHookFeatures {
+    if ($null -ne $Script:LiveHookFeatures) { return }
+    $Script:LiveHookFeatures = [ordered]@{
     Steam = @{
         Label   = "Steam Overlay / Vulkan Layer"
         Off     = "Steam Library > right-click game > Properties > General > turn off Enable the Steam Overlay while in-game (or block via Bloat & Overlay Blocker tab)."
@@ -1329,6 +1403,13 @@ $LiveHookFeatures = [ordered]@{
         Cost    = "Disables background recording of past gameplay moments."
         Restart = "Rescan to confirm HistoricalCaptureEnabled registry state."
     }
+}
+}
+
+function Ensure-LiveHookTables {
+    if ($null -eq $Script:LiveHookMap) { Initialize-LiveHookMap }
+    if ($null -eq $Script:LiveHookDllDescriptions) { Initialize-LiveHookDescriptions }
+    if ($null -eq $Script:LiveHookFeatures) { Initialize-LiveHookFeatures }
 }
 
 $IgnoredForegroundProcesses = @(
@@ -1652,7 +1733,7 @@ $RgbProtectorMaxWait = 180
 # A scheduled task's result when its program only starts with admin rights and was started without them:
 # 0x800702E4, Windows' "The requested operation requires elevation" (error 740)
 $RgbNeedsAdminTaskResult = 2147943140
-$RgbTestResultFile = Join-Path $env:TEMP "ZeroHook-RgbTest.json"
+$RgbTestResultFile = Join-Path (Join-Path "$env:ProgramData\ZeroHook" "Temp") "ZeroHook-RgbTest.json"
 
 # Windows policy settings used by 'Block Windows extras'. DWord items set a policy value and remove it
 # again on restore; MultiAdd items add one entry to a multi-string policy list and take only that entry out.
@@ -2425,7 +2506,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.5"
+$AppVersion             = "1.3.6"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2447,8 +2528,27 @@ $DefaultAutoInstallUpdates = $false
 $DefaultCheckForUpdates = $true
 
 # --- PATCH NOTES ---
-# Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
-$PatchNotes = @(
+# Shown by the "Patch notes" button in the bottom-right corner. Newest version first. Built lazily on first open.
+$Script:PatchNotes = $null
+function Get-PatchNotes {
+    if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
+    $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.6"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "Faster launch and instant splash card: launching ZeroHook.exe now opens a compact dark ZeroHook splash card in ~240 ms while WPF and PowerShell warm up in parallel (skipped for headless Auto-Run, RGB test and launcher-reapply runs), pre-compiles all 6 Win32/COM helper blocks into ZeroHook.exe (launcher/ZeroHookNative.cs) so opening tabs no longer spawns csc.exe at runtime, parallelizes startup scheduled-task and hardware/controller queries on a shared background runspace pool, switches service, registry and file scans to direct .NET calls, and lazily builds patch notes and hook tables, cutting launch time by roughly 30-40% (Dashboard scan ~1.5-1.8 s down to ~0.85 s on desktop).",
+                "Non-blocking tabs and Live DLL Hooks: PC Diagnostics (PC Health Check and MSI Mode & Interrupts, with a ~13x faster .NET PCI registry walk), cold Windows Errors event-log scans, and Live DLL Hooks signature checks (running 3-way parallel when 4+ uncached DLLs need verification) now run off the UI thread so the window stays responsive while loading, with cached frozen WPF brushes across the entire UI.",
+                "Faster, smarter, OneDrive-safe auto-updates: startup update checks now overlap with the initial scan (~40-55 ms after Window ready), query /releases/latest (~3 KB) with GitHub ETag caching (304 Not Modified uses 0 bytes and 0 API rate-limit quota when up to date), share cooldowns between the GUI and Auto-Run (with a 2-minute post-restart grace window), and run downloads, SHA256SUMS.txt verification, pre-swap version checks and Authenticode signer checks off the UI thread with 1 automatic retry on transient failures. Swapping a running ZeroHook.exe now moves the old binary into C:\ProgramData\ZeroHook\Temp on the same drive instead of leaving ZeroHook.exe.old in synced folders like OneDrive Desktop, refreshing Auto-Run's copy in C:\ProgramData\ZeroHook updates only the file (~220 ms) without redundantly re-registering scheduled tasks, the game-library cache stays warm across routine version updates, and the first launch after an update logs an [UPDATED] summary of any active unblocked items under your enabled options.",
+                "Security and release hardening: added strict NTFS symlink and directory-junction (reparse-point) guards across ZeroHook's data folder, logs, shortcuts, settings, launcher targets and DLL scans (while preserving admin-created game-library junctions); locked process PSModulePath to trusted Windows system directories; pinned native DLL search paths to System32 (DefaultDllImportSearchPaths and SetDllDirectory) and qualified Windows system tool paths (powercfg.exe, logman.exe, wpr.exe, mmc.exe, explorer.exe); moved elevated scratch files out of %TEMP% into admin-protected C:\ProgramData\ZeroHook\Temp; enforced TLS 1.2/1.3 and a strict GitHub URL allowlist for update downloads; and hardened the GitHub Actions release workflow with least-privilege permissions, commit-SHA pinned actions and SHA256SUMS.txt."
+            )
+            "Fixed" = @(
+                "PC Diagnostics -> DPC & Latency Check: fixed the completion log reporting trace=none instead of trace=wpr or trace=logman after stopping the kernel trace.",
+                "Auto-update: removed the duplicate 'Update available' prompt line when 'Install updates automatically' starts installing immediately, and cancelled idle startup timers during update downloads so background refreshes cannot collide mid-update."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.5"
         Date     = "December 2026"
@@ -3060,6 +3160,8 @@ $PatchNotes = @(
         }
     }
 )
+    return $Script:PatchNotes
+}
 
 # --- DIAGNOSTIC LOGGING ---
 $LogDir                 = Join-Path $Script:OwnDataDir "Logs"
@@ -3208,38 +3310,64 @@ function Get-ExtraUserIdentityTokens {
 
     # Windows LogonUI display names (covers Microsoft Accounts and local accounts with Full Name set)
     try {
-        foreach ($k in @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\SessionData' -ErrorAction SilentlyContinue)) {
-            $props = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
-            if ($props -and $props.LoggedOnDisplayName) { & $addToken "$($props.LoggedOnDisplayName)" }
+        $sdKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\SessionData')
+        if ($sdKey) {
+            try {
+                foreach ($sub in $sdKey.GetSubKeyNames()) {
+                    $sk = $null
+                    try {
+                        $sk = $sdKey.OpenSubKey($sub)
+                        if ($sk) {
+                            $dn = $sk.GetValue('LoggedOnDisplayName')
+                            if ($dn) { & $addToken "$dn" }
+                        }
+                    } catch { } finally { if ($sk) { $sk.Dispose() } }
+                }
+            } finally { $sdKey.Dispose() }
         }
     } catch { }
     try {
-        $lu = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI' -Name 'LastLoggedOnDisplayName' -ErrorAction SilentlyContinue
-        if ($lu -and $lu.LastLoggedOnDisplayName) { & $addToken "$($lu.LastLoggedOnDisplayName)" }
+        $luKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI')
+        if ($luKey) {
+            try {
+                $ldn = $luKey.GetValue('LastLoggedOnDisplayName')
+                if ($ldn) { & $addToken "$ldn" }
+            } finally { $luKey.Dispose() }
+        }
     } catch { }
 
     # Microsoft Account IdentityStore cache (DisplayName, FirstName, LastName, UserName/email)
     try {
         $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $idRoot = "HKLM:\SOFTWARE\Microsoft\IdentityStore\Cache\$sid\IdentityCache"
-        if ($sid -and (Test-Path -LiteralPath $idRoot)) {
-            foreach ($u in @(Get-ChildItem -LiteralPath $idRoot -ErrorAction SilentlyContinue)) {
-                $props = Get-ItemProperty -LiteralPath $u.PSPath -ErrorAction SilentlyContinue
-                if (-not $props) { continue }
-                foreach ($f in @('DisplayName', 'FirstName', 'LastName', 'UserName')) {
-                    if ($props.PSObject.Properties[$f] -and $props.$f) { & $addToken "$($props.$f)" }
-                }
+        if ($sid) {
+            $idKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\IdentityStore\Cache\$sid\IdentityCache")
+            if ($idKey) {
+                try {
+                    foreach ($sub in $idKey.GetSubKeyNames()) {
+                        $uk = $null
+                        try {
+                            $uk = $idKey.OpenSubKey($sub)
+                            if (-not $uk) { continue }
+                            foreach ($f in @('DisplayName', 'FirstName', 'LastName', 'UserName')) {
+                                $val = $uk.GetValue($f)
+                                if ($val) { & $addToken "$val" }
+                            }
+                        } catch { } finally { if ($uk) { $uk.Dispose() } }
+                    }
+                } finally { $idKey.Dispose() }
             }
         }
     } catch { }
 
     # IdentityCRL stored Microsoft Account email (subkey name)
     try {
-        $crlRoot = 'HKCU:\Software\Microsoft\IdentityCRL\UserExtendedProperties'
-        if (Test-Path -LiteralPath $crlRoot) {
-            foreach ($k in @(Get-ChildItem -LiteralPath $crlRoot -ErrorAction SilentlyContinue)) {
-                if ($k.PSChildName) { & $addToken "$($k.PSChildName)" -WholeOnly }
-            }
+        $crlKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\IdentityCRL\UserExtendedProperties')
+        if ($crlKey) {
+            try {
+                foreach ($sub in $crlKey.GetSubKeyNames()) {
+                    if ($sub) { & $addToken "$sub" -WholeOnly }
+                }
+            } finally { $crlKey.Dispose() }
         }
     } catch { }
 
@@ -3422,7 +3550,7 @@ function Trim-DiagnosticLogFile {
     )
     $locked = Enter-LogLock
     try {
-        if (Test-Path -LiteralPath $Path) {
+        if ((Test-Path -LiteralPath $Path) -and -not (Test-PathHasReparsePoint -Path $Path)) {
             $max = Get-MaxLogLines
             $threshold = if ($Exact) { $max } else { $max + 400 }
             $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8 -ErrorAction Stop)
@@ -3458,9 +3586,11 @@ function Write-DiagnosticLog {
     try {
         $logFolder = if ($LogDir) { $LogDir } else { Join-Path $env:LOCALAPPDATA "ZeroHook\Logs" }
         $logPath = if ($DiagLogFile) { $DiagLogFile } else { Join-Path $logFolder "zerohook-current.log" }
+        if (Test-PathHasReparsePoint -Path $logFolder) { return }
         if (-not (Test-Path -LiteralPath $logFolder)) {
             New-Item -Path $logFolder -ItemType Directory -Force | Out-Null
         }
+        if (Test-PathHasReparsePoint -Path $logPath) { return }
         # The UTC offset makes reports from different time zones comparable
         $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss.fffzzz")
         $safeMsg = Format-DiagnosticLine -Text $Message
@@ -3501,7 +3631,9 @@ function Add-ChangeJournalLine {
         $mode = if ($AutoBlock) { "AUTO" } elseif ($ReapplyLaunchers) { "LAUNCHER" } elseif ($RgbTest) { "RGBTEST" } else { "GUI" }
         $line = "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:sszzz'))] [v$AppDisplayVersion] [$mode $Script:SessionId] $(Format-DiagnosticLine -Text $Text)"
         $locked = Enter-LogLock
+        if (Test-PathHasReparsePoint -Path $LogDir) { return }
         [void][System.IO.Directory]::CreateDirectory($LogDir)
+        if (Test-PathHasReparsePoint -Path $ChangeJournalFile) { return }
         if (-not $Script:ChangeJournalTrimmed) {
             $Script:ChangeJournalTrimmed = $true
             Limit-ChangeJournal
@@ -3552,6 +3684,9 @@ function Get-DebugFlagState {
 function Set-DebugFlag {
     param([switch]$Enable)
     if ($Enable) {
+        if ((Test-PathHasReparsePoint -Path $UserConfigDir) -or (Test-IsReparsePoint -Path $DebugFlagFile)) {
+            throw "Refused to write debug flag through a symlink or junction: $DebugFlagFile"
+        }
         $exp = [DateTime]::UtcNow.AddHours($DebugModeHours)
         if (-not (Test-Path -LiteralPath $UserConfigDir)) { [void][System.IO.Directory]::CreateDirectory($UserConfigDir) }
         $json = [PSCustomObject]@{
@@ -3564,7 +3699,7 @@ function Set-DebugFlag {
         $Script:DebugExpiresUtc = $exp
         $Script:DebugSource = "flag"
     } else {
-        if (Test-Path -LiteralPath $DebugFlagFile) { Remove-Item -LiteralPath $DebugFlagFile -Force -ErrorAction Stop }
+        if ((Test-Path -LiteralPath $DebugFlagFile) -and -not (Test-PathHasReparsePoint -Path $DebugFlagFile)) { Remove-Item -LiteralPath $DebugFlagFile -Force -ErrorAction Stop }
         $Script:DebugExpiresUtc = $null
         # The -DebugLog switch keeps this session in debug mode even after the saved flag is removed
         $Script:DebugEnabled = [bool]$DebugLog
@@ -3577,7 +3712,7 @@ $Script:DebugEnabled     = [bool]$DebugLog -or $Script:DebugFlagAtStart.Enabled
 $Script:DebugExpiresUtc  = if ($Script:DebugFlagAtStart.Enabled) { $Script:DebugFlagAtStart.ExpiresUtc } else { $null }
 $Script:DebugSource      = if ($DebugLog) { "switch" } elseif ($Script:DebugFlagAtStart.Enabled) { "flag" } else { "off" }
 if ($Script:DebugFlagAtStart.Expired) {
-    try { Remove-Item -LiteralPath $DebugFlagFile -Force -ErrorAction Stop } catch {}
+    try { if (-not (Test-PathHasReparsePoint -Path $DebugFlagFile)) { Remove-Item -LiteralPath $DebugFlagFile -Force -ErrorAction Stop } } catch {}
 }
 
 function Get-DebugStateText {
@@ -3696,6 +3831,7 @@ function Get-ScheduledTaskDiagInfo {
 # Read-only Virtualization-Based Security (VBS) and Core isolation / Memory integrity (HVCI) status.
 # ZeroHook never changes these settings; this is only reported in Save Report, Share System Scan and Guide.
 function Get-VbsStatusInfo {
+    param($PreloadedDg = $null)
     $res = [PSCustomObject]@{
         Available      = $false
         VbsRunning     = $false
@@ -3706,7 +3842,11 @@ function Get-VbsStatusInfo {
         SummaryText    = "unknown"
     }
     try {
-        $dg = Get-CimInstance -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop | Select-Object -First 1
+        $dg = if ($null -ne $PreloadedDg) {
+            if ($PreloadedDg.Ok) { $PreloadedDg.Value } else { $null }
+        } else {
+            Get-CimInstance -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop | Select-Object -First 1
+        }
         if ($dg) {
             $res.Available = $true
             $st = [int]$dg.VirtualizationBasedSecurityStatus
@@ -3792,11 +3932,13 @@ function Invoke-HiddenProcess {
         [string]$FilePath,
         [string]$Arguments = "",
         [switch]$CaptureOutput,
-        [int]$TimeoutMs = 30000
+        [int]$TimeoutMs = 30000,
+        [string]$WorkingDirectory = ""
     )
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FilePath
     $psi.Arguments = $Arguments
+    $psi.WorkingDirectory = if ($WorkingDirectory) { $WorkingDirectory } else { [Environment]::SystemDirectory }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true
@@ -3846,11 +3988,15 @@ function Clear-FthTrackedApps {
         } catch { }
     }
     $rundll = Join-Path ([Environment]::SystemDirectory) "rundll32.exe"
+    $fthDll = Join-Path ([Environment]::SystemDirectory) "fthsvc.dll"
     if (-not (Test-Path -LiteralPath $rundll -PathType Leaf)) {
         return [PSCustomObject]@{ Success = $false; Cleared = 0; Message = "rundll32.exe was not found." }
     }
+    if (-not (Test-Path -LiteralPath $fthDll -PathType Leaf)) {
+        return [PSCustomObject]@{ Success = $false; Cleared = 0; Message = "fthsvc.dll was not found." }
+    }
     try {
-        $p = Invoke-HiddenProcess -FilePath $rundll -Arguments "fthsvc.dll,FthSysprepSpecialize"
+        $p = Invoke-HiddenProcess -FilePath $rundll -Arguments "`"$fthDll`",FthSysprepSpecialize"
         if ($p.ExitCode -ne 0) {
             return [PSCustomObject]@{ Success = $false; Cleared = 0; Message = "rundll32 fthsvc.dll exited with code $($p.ExitCode)." }
         }
@@ -3936,14 +4082,25 @@ function Get-SystemDetailLines {
 }
 
 function Get-EnvironmentSummary {
-    $cv = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
-    $osInfo = if ($cv -and $cv.ProductName) {
-        $verStr = if ($cv.DisplayVersion) { "$($cv.DisplayVersion)" } else { "" }
-        $bldStr = if ($cv.CurrentBuild) { "build $($cv.CurrentBuild).$($cv.UBR)" } else { "" }
+    $cvProduct = $null; $cvDispVer = $null; $cvBuild = $null; $cvUbr = $null
+    try {
+        $cvKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        if ($cvKey) {
+            try {
+                $cvProduct = $cvKey.GetValue("ProductName")
+                $cvDispVer = $cvKey.GetValue("DisplayVersion")
+                $cvBuild   = $cvKey.GetValue("CurrentBuild")
+                $cvUbr     = $cvKey.GetValue("UBR")
+            } finally { $cvKey.Dispose() }
+        }
+    } catch { }
+    $osInfo = if ($cvProduct) {
+        $verStr = if ($cvDispVer) { "$cvDispVer" } else { "" }
+        $bldStr = if ($cvBuild) { "build $cvBuild.$cvUbr" } else { "" }
         $meta = (@($verStr, $bldStr) | Where-Object { $_ -ne "" }) -join ", "
         # Windows 11 still says "Windows 10" in ProductName; build 22000 and later is Windows 11
-        $product = [string]$cv.ProductName
-        if ([int]"0$($cv.CurrentBuild)" -ge 22000) { $product = $product -replace 'Windows 10', 'Windows 11' }
+        $product = [string]$cvProduct
+        if ([int]"0$cvBuild" -ge 22000) { $product = $product -replace 'Windows 10', 'Windows 11' }
         if ($meta) { "$product ($meta)" } else { $product }
     } else {
         [System.Environment]::OSVersion.VersionString
@@ -4027,7 +4184,8 @@ function Open-InExplorer {
     }
     try {
         $arg = if ($Select) { "/select,`"$Path`"" } else { "`"$Path`"" }
-        Start-Process -FilePath "explorer.exe" -ArgumentList $arg | Out-Null
+        $explorerExe = Join-Path $env:SystemRoot "explorer.exe"
+        Start-Process -FilePath $explorerExe -ArgumentList $arg | Out-Null
         return $true
     } catch {
         Write-DiagnosticSkip -Source "UI" -Context "Open File Explorer" -Target $Path -ErrorRecord $_
@@ -4055,18 +4213,18 @@ function Get-SignedInAccountReportLine {
     return "Accounts: ZeroHook runs as %USERNAME% (an admin's password typed at the UAC prompt); signed in: %SIGNEDINUSER% (found from $($acc.Source)). ZeroHook can't work on that account ($(if ($ctx) { Hide-Username "$($ctx.Problem)" })), so per-account changes go to %USERNAME%, and Auto-Run starts at its sign-in."
 }
 
-Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Session started | Version=$AppDisplayVersion | SessionId=$Script:SessionId | PID=$PID | Mode=$(if ($AutoBlock) { '-AutoBlock' } elseif ($ReapplyLaunchers) { '-ReapplyLaunchers' } elseif ($RgbTest) { '-RgbTest' } else { 'GUI' }) | Debug=$(Get-DebugStateText)" -ForceTrim
+Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Session started | Version=$AppDisplayVersion | SessionId=$Script:SessionId | PID=$PID | Mode=$(if ($AutoBlock) { '-AutoBlock' } elseif ($ReapplyLaunchers) { '-ReapplyLaunchers' } elseif ($RgbTest) { '-RgbTest' } else { 'GUI' }) | Debug=$(Get-DebugStateText)"
 if ($Script:DebugFlagAtStart.Expired) {
     Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Saved debug mode expired at $($Script:DebugFlagAtStart.ExpiresUtc.ToString('yyyy-MM-dd HH:mm'))Z and was switched off."
 } elseif ($Script:DebugFlagAtStart.Error) {
     Write-DiagnosticLog -Level "WARN" -Source "SESSION" -Message "Could not read debug flag file $DebugFlagFile : $($Script:DebugFlagAtStart.Error)"
 }
 $initEnv = Get-EnvironmentSummary
-Write-DiagnosticLog -Level "INFO" -Source "ENV" -Message "OS=$($initEnv.OsInfo) ($($initEnv.Arch)) | PS=$($initEnv.PsVer) | Culture=$($initEnv.Culture) | Admin=$($initEnv.IsAdmin) | Exe=$($initEnv.ExePath) | Script=$($initEnv.ScriptPath)" -ForceTrim
+Write-DiagnosticLog -Level "INFO" -Source "ENV" -Message "OS=$($initEnv.OsInfo) ($($initEnv.Arch)) | PS=$($initEnv.PsVer) | Culture=$($initEnv.Culture) | Admin=$($initEnv.IsAdmin) | Exe=$($initEnv.ExePath) | Script=$($initEnv.ScriptPath)"
 $accountLine = Get-SignedInAccountReportLine
-if ($accountLine) { Write-DiagnosticLog -Level $(if ($Script:UserContext.Problem) { "WARN" } else { "INFO" }) -Source "ENV" -Message $accountLine -ForceTrim }
+if ($accountLine) { Write-DiagnosticLog -Level $(if ($Script:UserContext.Problem) { "WARN" } else { "INFO" }) -Source "ENV" -Message $accountLine }
 if ($Script:DataDirProblem) {
-    Write-DiagnosticLog -Level "WARN" -Source "ENV" -Message "Auto-Run's files: $($Script:DataDirProblem). This run keeps its log in $LogDir and takes the options from $LocalInstallDir." -ForceTrim
+    Write-DiagnosticLog -Level "WARN" -Source "ENV" -Message "Auto-Run's files: $($Script:DataDirProblem). This run keeps its log in $LogDir and takes the options from $LocalInstallDir."
 }
 
 # Started with its console hidden, as the taskbar button and the Start menu shortcut start it (see TASKBAR
@@ -4081,6 +4239,7 @@ function Get-HiddenConsoleArgs {
 # --- ELEVATION CHECK ---
 # Every block/restore action needs Administrator rights; without them most of them fail.
 if (-not $initEnv.IsAdmin) {
+    try { if ("ZeroHook.LauncherSplash" -as [type]) { [ZeroHook.LauncherSplash]::Close() } } catch {}
     Write-DiagnosticLog -Level "WARN" -Source "APP" -Message "Not running as Administrator." -ForceTrim
     if ($RgbTest -or $ReapplyLaunchers) { exit 1 }
     if ($AutoBlock) {
@@ -4117,9 +4276,13 @@ if (-not $initEnv.IsAdmin) {
 # Windows shut down while ZeroHook was open: the next start logs it and bug reports show it.
 function Register-SessionMarker {
     try {
+        if (Test-PathHasReparsePoint -Path $LogDir) { return }
         [void][System.IO.Directory]::CreateDirectory($LogDir)
         $notes = @()
-        foreach ($f in @(Get-ChildItem -LiteralPath $LogDir -Filter $SessionMarkerPattern -File -ErrorAction SilentlyContinue)) {
+        $markerFiles = @()
+        try { $markerFiles = @(([System.IO.DirectoryInfo]::new($LogDir)).EnumerateFiles($SessionMarkerPattern)) } catch { }
+        foreach ($f in $markerFiles) {
+            if ($f.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
             try {
                 # pid | process start (UTC ticks) | version | session id | started (local time)
                 $parts = ([System.IO.File]::ReadAllText($f.FullName)).Trim() -split '\|'
@@ -4144,7 +4307,9 @@ function Register-SessionMarker {
             Write-DiagnosticLog -Level "WARN" -Source "SESSION" -Message "Previous $($Script:PreviousSessionNote): ZeroHook crashed, was ended in Task Manager, or Windows shut down while it was open." -ForceTrim
         }
         $me = [System.Diagnostics.Process]::GetCurrentProcess()
-        $Script:SessionMarkerFile = Join-Path $LogDir "zerohook-session-$Script:SessionId.running"
+        $markerPath = Join-Path $LogDir "zerohook-session-$Script:SessionId.running"
+        if (Test-IsReparsePoint -Path $markerPath) { return }
+        $Script:SessionMarkerFile = $markerPath
         [System.IO.File]::WriteAllText($Script:SessionMarkerFile, "$PID|$($me.StartTime.ToUniversalTime().Ticks)|$AppDisplayVersion|$Script:SessionId|$((Get-Date).ToString('yyyy-MM-dd HH:mm'))")
     } catch {
         Write-DiagnosticSkip -Source "SESSION" -Context "Write session marker" -Target $LogDir -ErrorRecord $_
@@ -4153,6 +4318,7 @@ function Register-SessionMarker {
 
 function Unregister-SessionMarker {
     if (-not $Script:SessionMarkerFile) { return }
+    if (Test-PathHasReparsePoint -Path $Script:SessionMarkerFile) { return }
     try { Remove-Item -LiteralPath $Script:SessionMarkerFile -Force -ErrorAction Stop }
     catch { Write-DiagnosticSkip -Source "SESSION" -Context "Remove session marker" -Target $Script:SessionMarkerFile -ErrorRecord $_ }
 }
@@ -4197,6 +4363,19 @@ function Protect-AdminDirectory {
         [void](Write-DiagnosticError -Source "SECURITY" -Context "Protect directory" -Target $Path -ErrorRecord $_)
         throw
     }
+}
+
+# Returns an admin-only scratch directory under C:\ProgramData\ZeroHook\Temp so elevated tools never stage files
+# in user-writable %TEMP%. Protected once per session.
+$Script:ProtectedTempDirReady = $false
+function Get-ProtectedTempDir {
+    $dir = Join-Path $LocalInstallDir "Temp"
+    if (-not $Script:ProtectedTempDirReady -or -not [System.IO.Directory]::Exists($dir) -or (Test-IsReparsePoint -Path $dir)) {
+        Protect-AdminDirectory -Path $LocalInstallDir
+        Protect-AdminDirectory -Path $dir
+        $Script:ProtectedTempDirReady = $true
+    }
+    return $dir
 }
 
 # --- STORE DETECTION HELPERS ---
@@ -4245,6 +4424,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace ZeroHook {
     public static class StoreNative {
@@ -4392,6 +4573,35 @@ function Test-RegistryKeyExistsFast {
         }
     }
     return (Test-Path -LiteralPath $Path)
+}
+
+# Fast .NET registry subkey name enumeration without PowerShell provider overhead
+function Get-RegistrySubKeyNamesFast {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return @() }
+    $netPath = ConvertTo-DotNetRegistryPath $Path
+    $slash = $netPath.IndexOf('\')
+    if ($slash -gt 0) {
+        $hiveName = $netPath.Substring(0, $slash).ToUpperInvariant()
+        $subPath = $netPath.Substring($slash + 1)
+        $hive = switch ($hiveName) {
+            "HKEY_LOCAL_MACHINE" { [Microsoft.Win32.Registry]::LocalMachine }
+            "HKEY_CURRENT_USER"  { [Microsoft.Win32.Registry]::CurrentUser }
+            "HKEY_USERS"         { [Microsoft.Win32.Registry]::Users }
+            "HKEY_CLASSES_ROOT"  { [Microsoft.Win32.Registry]::ClassesRoot }
+            default              { $null }
+        }
+        if ($hive) {
+            $sub = $null
+            try {
+                $sub = $hive.OpenSubKey($subPath, $false)
+                if ($sub) { return @($sub.GetSubKeyNames()) }
+                return @()
+            } catch { return @() }
+            finally { if ($sub) { $sub.Close() } }
+        }
+    }
+    return @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
 }
 
 function Get-RegistryStringValue {
@@ -5344,6 +5554,7 @@ $Script:StoreCacheSchema = 6
 
 function Save-StoreGamesCache {
     try {
+        if ((Test-PathHasReparsePoint -Path $UserConfigDir) -or (Test-IsReparsePoint -Path $StoreCacheFile)) { return }
         if (-not (Test-Path -LiteralPath $UserConfigDir)) { [void][System.IO.Directory]::CreateDirectory($UserConfigDir) }
         $rows = @($Script:DetectedStoreGames | ForEach-Object { [PSCustomObject]@{ Store = $_.Store; Name = $_.Name; InstallPath = $_.InstallPath; LaunchUri = $_.LaunchUri; Id = $_.Id } })
         $cache = [ordered]@{ SavedUtc = [DateTime]::UtcNow.ToString("o"); Version = $AppDisplayVersion; Schema = $Script:StoreCacheSchema; Games = $rows }
@@ -5360,9 +5571,10 @@ function Import-StoreGamesCache {
     if (-not (Test-Path -LiteralPath $StoreCacheFile)) { return -1 }
     try {
         $c = [System.IO.File]::ReadAllText($StoreCacheFile) | ConvertFrom-Json -ErrorAction Stop
-        # A different ZeroHook version or store-scanner schema may detect games differently, so it scans again
+        # Store-scanner compatibility is tracked by $Script:StoreCacheSchema (bumped whenever game detection changes),
+        # so routine ZeroHook updates keep the warm cache instead of forcing a blocking store scan on restart.
         $schemaOk = ($c.PSObject.Properties['Schema'] -and ([int]$c.Schema -eq $Script:StoreCacheSchema))
-        if ("$($c.Version)" -ne $AppDisplayVersion -or -not $schemaOk -or -not $c.SavedUtc) { return -1 }
+        if (-not $schemaOk -or -not $c.SavedUtc) { return -1 }
         # A list saved while working for another Windows account isn't this account's, and the other way round
         $cacheFor = if ($c.PSObject.Properties['For']) { "$($c.For)" } else { "" }
         $wantFor = if ($Script:UserContext.Other) { [string]$Script:UserContext.Sid } else { "" }
@@ -5850,6 +6062,7 @@ function Find-TargetFiles {
         $depth = $depthStack.Pop()
         try {
             foreach ($file in $dir.EnumerateFiles()) {
+                if (($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                 if ($Names.Contains($file.Name) -and -not $exRx.IsMatch($file.FullName)) { $file }
             }
             if ($depth -ge $MaxDepth) {
@@ -6074,7 +6287,7 @@ function Log-ExclusionsOnce {
     if ($Script:ExclusionsLoggedOnce) { return }
     $Script:ExclusionsLoggedOnce = $true
     $exInfo = Get-ExclusionsDiagnosticSummary -ExcludedIds $ExcludedIds
-    Write-DiagnosticLog -Level "INFO" -Source "EXCLUSIONS" -Message "One-time exclusions snapshot: $($exInfo.Summary)" -ForceTrim
+    Write-DiagnosticLog -Level "INFO" -Source "EXCLUSIONS" -Message "One-time exclusions snapshot: $($exInfo.Summary)"
 }
 
 # Returns the last scheduled run as { Summary; Lines } from the Auto-Run log file
@@ -6454,19 +6667,18 @@ $ThemeResources
         if ($owner) { $win.Owner = $owner } else { $win.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterScreen }
         Enable-DarkTitleBar $win
         if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-        $bc = New-Object System.Windows.Media.BrushConverter
         $headColor = switch ($Kind) { "Warning" { "#FBBF24" } "Error" { "#F87171" } "Danger" { "#F87171" } default { "#FFFFFF" } }
         $headBox = $win.FindName("MsgHeading")
         $headBox.Text = $Heading
-        $headBox.Foreground = $bc.ConvertFromString($headColor)
+        $headBox.Foreground = (Get-CachedBrush $headColor)
         $win.FindName("MsgText").Text = $Text
         if ([string]::IsNullOrWhiteSpace($Text)) { $win.FindName("MsgScroll").Visibility = [System.Windows.Visibility]::Collapsed }
 
         $ok = $win.FindName("BtnMsgOk"); $cancel = $win.FindName("BtnMsgCancel")
         $ok.Content = $OkText
         switch ($Kind) {
-            "Danger"   { $ok.Background = $bc.ConvertFromString("#2A1215"); $ok.BorderBrush = $bc.ConvertFromString("#DC2626"); $ok.Foreground = $bc.ConvertFromString("#F87171") }
-            "Question" { $ok.Background = $bc.ConvertFromString("#1D4ED8"); $ok.BorderBrush = $bc.ConvertFromString("#2563EB"); $ok.Foreground = $bc.ConvertFromString("#FFFFFF") }
+            "Danger"   { $ok.Background = (Get-CachedBrush "#2A1215"); $ok.BorderBrush = (Get-CachedBrush "#DC2626"); $ok.Foreground = (Get-CachedBrush "#F87171") }
+            "Question" { $ok.Background = (Get-CachedBrush "#1D4ED8"); $ok.BorderBrush = (Get-CachedBrush "#2563EB"); $ok.Foreground = (Get-CachedBrush "#FFFFFF") }
         }
         if ($CancelText) {
             $cancel.Content = $CancelText
@@ -6646,9 +6858,11 @@ function Save-Exclusions {
     $sharedFile = if ($SharedExclusionsFile) { $SharedExclusionsFile } else { Join-Path "$env:ProgramData\ZeroHook" "exclusions.json" }
 
     try {
+        if (Test-PathHasReparsePoint -Path $targetDir) { throw "Refused to write exclusions to a symlink or junction folder: $targetDir" }
         if (-not (Test-Path -LiteralPath $targetDir)) {
             [System.IO.Directory]::CreateDirectory($targetDir) | Out-Null
         }
+        if (Test-IsReparsePoint -Path $targetFile) { throw "Refused to write exclusions through a symlink: $targetFile" }
 
         $cleanIds = @(
             $Ids |
@@ -6674,6 +6888,7 @@ function Save-Exclusions {
         try {
             $sharedDir = Split-Path -Parent $sharedFile
             Protect-AdminDirectory -Path $sharedDir -Recurse
+            if (Test-IsReparsePoint -Path $sharedFile) { [System.IO.File]::Delete($sharedFile) }
             [System.IO.File]::WriteAllText($sharedFile, $json, $utf8NoBom)
             $sharedSynced = $true
         } catch {
@@ -6787,6 +7002,7 @@ function Test-AclHasDenyRule {
 # NVIDIA's services still can. Sets that block, replacing an Everyone block from 1.1.6.
 function Set-InteractiveOnlyBlock {
     param([string]$Path)
+    if (-not (Test-DllPathSafeForAcl -Path $Path)) { throw "Refused to change ACL on symlink or junction path: $Path" }
     $acl = Get-Acl -LiteralPath $Path
     foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
         if (Test-IsEveryoneDenyRule $rule -EveryoneOnly) { [void]$acl.RemoveAccessRule($rule) }
@@ -6800,9 +7016,10 @@ function Set-InteractiveOnlyBlock {
 function Repair-NvTelemetryBlocks {
     $fixed = 0
     $dir = "$env:ProgramFiles\NVIDIA Corporation\NvTelemetry"
+    if (-not [System.IO.Directory]::Exists($dir)) { return 0 }
     foreach ($n in @("NvTelemetryAPI64.dll", "NvTelemetryAPI32.dll", "NvTelemetryBridge64.dll", "NvTelemetryBridge32.dll")) {
         $p = Join-Path $dir $n
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        if (-not [System.IO.File]::Exists($p)) { continue }
         try {
             $acl = Get-Acl -LiteralPath $p -ErrorAction Stop
             if (Test-AclHasDenyRule -Acl $acl -EveryoneOnly) {
@@ -6901,11 +7118,24 @@ function Get-OverlayDLLs {
         & $addFilePath "$sysWow64Path\amdihk32.dll"
         $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
         if ([System.IO.Directory]::Exists($repo)) {
-            foreach ($drvDir in ([System.IO.DirectoryInfo]::new($repo)).EnumerateDirectories("u*.inf_amd64_*")) {
-                foreach ($f in @(Get-ChildItem -LiteralPath $drvDir.FullName -Recurse -Depth 1 -File -Filter "amdihk*.dll" -ErrorAction SilentlyContinue)) {
-                    if ($f.Name -ieq "amdihk64.dll" -or $f.Name -ieq "amdihk32.dll") { & $addFile $f }
+            try {
+                foreach ($drvDir in ([System.IO.DirectoryInfo]::new($repo)).EnumerateDirectories("u*.inf_amd64_*")) {
+                    if ($drvDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
+                    try {
+                        foreach ($f in $drvDir.EnumerateFiles("amdihk*.dll")) {
+                            if ($f.Name -ieq "amdihk64.dll" -or $f.Name -ieq "amdihk32.dll") { & $addFile $f }
+                        }
+                        foreach ($subDir in $drvDir.EnumerateDirectories()) {
+                            if ($subDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
+                            try {
+                                foreach ($f in $subDir.EnumerateFiles("amdihk*.dll")) {
+                                    if ($f.Name -ieq "amdihk64.dll" -or $f.Name -ieq "amdihk32.dll") { & $addFile $f }
+                                }
+                            } catch { }
+                        }
+                    } catch { }
                 }
-            }
+            } catch { }
         }
     }
     # NVIDIA's telemetry library, only looked for once 'NVIDIA telemetry' has been ticked
@@ -6930,12 +7160,29 @@ function Get-OverlayDLLs {
     if ($deepDvcOn -or (Test-DeepDvcEverSet)) {
         $ngxModels = Join-Path $env:ProgramData "NVIDIA\NGX\models"
         if ([System.IO.Directory]::Exists($ngxModels)) {
-            foreach ($dvcDir in ([System.IO.DirectoryInfo]::new($ngxModels)).EnumerateDirectories("sl_deepdvc_*")) {
-                $verDir = Join-Path $dvcDir.FullName "versions"
-                if ([System.IO.Directory]::Exists($verDir)) {
-                    foreach ($f in @(Get-ChildItem -LiteralPath $verDir -Recurse -Depth 2 -File -Filter "*.dll" -ErrorAction SilentlyContinue)) { & $addFile $f }
+            try {
+                foreach ($dvcDir in ([System.IO.DirectoryInfo]::new($ngxModels)).EnumerateDirectories("sl_deepdvc_*")) {
+                    if ($dvcDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
+                    $verDir = Join-Path $dvcDir.FullName "versions"
+                    if (-not [System.IO.Directory]::Exists($verDir)) { continue }
+                    $dvcQueue = [System.Collections.Generic.Queue[object]]::new()
+                    $dvcQueue.Enqueue([PSCustomObject]@{ Dir = [System.IO.DirectoryInfo]::new($verDir); Depth = 0 })
+                    while ($dvcQueue.Count -gt 0) {
+                        $node = $dvcQueue.Dequeue()
+                        if ($node.Dir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
+                        try {
+                            foreach ($f in $node.Dir.EnumerateFiles("*.dll")) { & $addFile $f }
+                            if ($node.Depth -lt 2) {
+                                foreach ($subDir in $node.Dir.EnumerateDirectories()) {
+                                    if (-not $subDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
+                                        $dvcQueue.Enqueue([PSCustomObject]@{ Dir = $subDir; Depth = ($node.Depth + 1) })
+                                    }
+                                }
+                            }
+                        } catch { }
+                    }
                 }
-            }
+            } catch { }
         }
         # ... and the copies games ship, found when the option was ticked or on Full Rescan
         foreach ($gp in @(Get-DeepDvcGameFiles)) { & $addFilePath $gp }
@@ -7000,23 +7247,38 @@ function Get-BlockSteamFossilize {
     return $value
 }
 
-# Writes one value into settings.json, keeping the others
-function Save-ZeroHookSetting {
-    param([string]$Name, $Value)
+# Writes one or more values into settings.json in a single write, keeping all other keys
+function Save-ZeroHookSettings {
+    param([System.Collections.IDictionary]$Values)
+    if (-not $Values -or $Values.Count -eq 0) { return }
     $h = [ordered]@{}
     $s = Read-ZeroHookSettings
     if ($s) { foreach ($prop in $s.PSObject.Properties) { $h[$prop.Name] = $prop.Value } }
-    $h[$Name] = $Value
+    foreach ($k in $Values.Keys) { $h[[string]$k] = $Values[$k] }
     $json = [PSCustomObject]$h | ConvertTo-Json -Compress
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $dir = Split-Path $SettingsFile -Parent
-    if (-not (Test-Path -LiteralPath $dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
-    [System.IO.File]::WriteAllText($SettingsFile, $json, $utf8NoBom)
+    if (-not (Test-PathHasReparsePoint -Path $dir)) {
+        if (-not (Test-Path -LiteralPath $dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
+        if (-not (Test-IsReparsePoint -Path $SettingsFile)) {
+            [System.IO.File]::WriteAllText($SettingsFile, $json, $utf8NoBom)
+        }
+    }
     $Script:SettingsReadCache = $null
     # Copy next to the installed script, as with exclusions; not fatal if ProgramData is not writable
     try {
-        if (Test-Path -LiteralPath (Split-Path $SharedSettingsFile -Parent)) { [System.IO.File]::WriteAllText($SharedSettingsFile, $json, $utf8NoBom) }
+        $sharedParent = Split-Path $SharedSettingsFile -Parent
+        if ((Test-Path -LiteralPath $sharedParent) -and -not (Test-IsReparsePoint -Path $sharedParent)) {
+            if (Test-IsReparsePoint -Path $SharedSettingsFile) { [System.IO.File]::Delete($SharedSettingsFile) }
+            [System.IO.File]::WriteAllText($SharedSettingsFile, $json, $utf8NoBom)
+        }
     } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Write shared settings" -Target $SharedSettingsFile -ErrorRecord $_ }
+}
+
+# Writes one value into settings.json, keeping the others
+function Save-ZeroHookSetting {
+    param([string]$Name, $Value)
+    Save-ZeroHookSettings -Values ([ordered]@{ $Name = $Value })
 }
 
 function Set-BlockSteamFossilize {
@@ -7241,7 +7503,10 @@ function Find-DeepDvcFilesInFolder {
     while ($stack.Count -gt 0) {
         $dir, $depth = $stack.Pop()
         try {
-            foreach ($file in $dir.EnumerateFiles("sl.deepdvc.dll")) { [void]$found.Add($file.FullName) }
+            foreach ($file in $dir.EnumerateFiles("sl.deepdvc.dll")) {
+                if (($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                [void]$found.Add($file.FullName)
+            }
             if ($depth -ge 16) { continue }
             foreach ($sub in $dir.EnumerateDirectories()) {
                 if (($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
@@ -7330,11 +7595,29 @@ function Update-DeepDvcGameFiles {
 function Get-DeepDvcGameFiles {
     $s = Read-ZeroHookSettings
     if (-not ($s -and $s.PSObject.Properties['DeepDvcGameFiles'])) { return @() }
-    return @(@($s.DeepDvcGameFiles) | Where-Object { $_ -and (Test-Path -LiteralPath "$_" -PathType Leaf) } | ForEach-Object { "$_" })
+    $winRoot = "$env:SystemRoot".TrimEnd('\') + '\'
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($raw in @($s.DeepDvcGameFiles)) {
+        if ([string]::IsNullOrWhiteSpace("$raw")) { continue }
+        try {
+            $full = [System.IO.Path]::GetFullPath("$raw")
+            if (-not ([System.IO.Path]::GetFileName($full) -ieq "sl.deepdvc.dll")) { continue }
+            if ($full.StartsWith($winRoot, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (-not [System.IO.File]::Exists($full)) { continue }
+            if (Test-PathHasReparsePoint -Path $full) { continue }
+            [void]$out.Add($full)
+        } catch { }
+    }
+    return $out.ToArray()
 }
 
 function Test-DeepDvcInstalled {
-    return [bool](@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData "NVIDIA\NGX\models") -Directory -Filter "sl_deepdvc_*" -ErrorAction SilentlyContinue).Count)
+    $ngxDir = Join-Path $env:ProgramData "NVIDIA\NGX\models"
+    if (-not [System.IO.Directory]::Exists($ngxDir)) { return $false }
+    try {
+        foreach ($d in [System.IO.Directory]::EnumerateDirectories($ngxDir, "sl_deepdvc_*")) { return $true }
+    } catch { }
+    return $false
 }
 
 function Test-IsNvTelemetryItem {
@@ -7442,11 +7725,19 @@ function Set-BlockAmdSoftware {
 
 # AMD Software installed: the classic install (Program Files\AMD\CNext) or the Microsoft Store version
 function Test-AmdSoftwareInstalled {
-    if (Test-Path -LiteralPath "$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") { return $true }
+    if ([System.IO.File]::Exists("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe")) { return $true }
     foreach ($root in @(Get-PackagedStartupRoots)) {
-        if (@(Get-ChildItem -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "$AmdSoftwarePackagePrefix*" }).Count) { return $true }
+        foreach ($subName in @(Get-RegistrySubKeyNamesFast -Path $root)) {
+            if ($subName.StartsWith($AmdSoftwarePackagePrefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
     }
-    return [bool](Get-ChildItem -Path "$env:ProgramFiles\WindowsApps" -Directory -Filter "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_*" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $winApps = "$env:ProgramFiles\WindowsApps"
+    if ([System.IO.Directory]::Exists($winApps)) {
+        try {
+            foreach ($d in [System.IO.Directory]::EnumerateDirectories($winApps, "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_*")) { return $true }
+        } catch { }
+    }
+    return $false
 }
 
 # The names of the graphics built into AMD's CPUs: "AMD Radeon(TM) Graphics", "Radeon 780M", "Radeon 8060S", "Radeon
@@ -7585,8 +7876,320 @@ function Set-BlockAmdEvents {
     Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block AMD External Events Utility set to $Enabled."
 }
 
+# Shared background RunspacePool for parallel read-only launch prewarm and non-blocking tab/process scans.
+# Uses InitialSessionState.CreateDefault2() (fast startup, MTA, isolated from the UI thread).
+$Script:BgRunspacePool = $null
+$Script:LaunchPrewarm = $null
+$Script:UiAsyncSlots = @{}
+
+function Get-BgRunspacePool {
+    if ($Script:BgRunspacePool) { return $Script:BgRunspacePool }
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+    $pool = [RunspaceFactory]::CreateRunspacePool($iss)
+    [void]$pool.SetMinRunspaces(1)
+    [void]$pool.SetMaxRunspaces(4)
+    $pool.ApartmentState = [System.Threading.ApartmentState]::MTA
+    $pool.Open()
+    $Script:BgRunspacePool = $pool
+    return $pool
+}
+
+function Start-BgScriptJob {
+    param(
+        [Parameter(Mandatory)][scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @()
+    )
+    $ps = [PowerShell]::Create()
+    $ps.RunspacePool = Get-BgRunspacePool
+    [void]$ps.AddScript($ScriptBlock)
+    foreach ($arg in @($ArgumentList)) {
+        [void]$ps.AddArgument($arg)
+    }
+    $handle = $ps.BeginInvoke()
+    return [PSCustomObject]@{
+        Ps        = $ps
+        Handle    = $handle
+        StartedAt = [DateTime]::UtcNow
+    }
+}
+
+function Complete-BgScriptJob {
+    param(
+        $Job,
+        [int]$TimeoutMs = 12000
+    )
+    if (-not $Job -or -not $Job.Ps -or -not $Job.Handle) {
+        return [PSCustomObject]@{ Ok = $false; TimedOut = $false; Output = @(); Error = "No job" }
+    }
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    $timedOut = $false
+    try {
+        while (-not $Job.Handle.IsCompleted) {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                $timedOut = $true
+                break
+            }
+            try { [void]$Job.Handle.AsyncWaitHandle.WaitOne(20) } catch { Start-Sleep -Milliseconds 15 }
+            if ($Window) {
+                try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+            }
+        }
+        if ($timedOut) {
+            try { [void]$Job.Ps.BeginStop($null, $null) } catch { }
+            return [PSCustomObject]@{ Ok = $false; TimedOut = $true; Output = @(); Error = "Timed out" }
+        }
+        $out = @($Job.Ps.EndInvoke($Job.Handle))
+        $errMsg = if ($Job.Ps.Streams.Error.Count -gt 0) { $Job.Ps.Streams.Error[0].ToString() } else { "" }
+        return [PSCustomObject]@{ Ok = $true; TimedOut = $false; Output = $out; Error = $errMsg }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; TimedOut = $false; Output = @(); Error = $_.Exception.GetBaseException().Message }
+    } finally {
+        if (-not $timedOut) {
+            try { $Job.Ps.Dispose() } catch { }
+        }
+    }
+}
+
+function Stop-BgScriptJob {
+    param($Job)
+    if (-not $Job -or -not $Job.Ps) { return }
+    try {
+        if ($Job.Handle -and $Job.Handle.IsCompleted) {
+            try { [void]$Job.Ps.EndInvoke($Job.Handle) } catch { }
+            try { $Job.Ps.Dispose() } catch { }
+        } else {
+            try { [void]$Job.Ps.BeginStop($null, $null) } catch { }
+        }
+    } catch { }
+}
+
+# Cancels any in-flight async UI slot job and bumps its generation so late completions are discarded.
+function Cancel-UiAsyncSlot {
+    param([Parameter(Mandatory)][string]$Slot)
+    if (-not $Script:UiAsyncSlots) { return }
+    $prev = $Script:UiAsyncSlots[$Slot]
+    if (-not $prev) { return }
+    try { if ($prev.Timer) { $prev.Timer.Stop() } } catch { }
+    try { if ($prev.Job) { Stop-BgScriptJob -Job $prev.Job } } catch { }
+    $Script:UiAsyncSlots[$Slot] = [PSCustomObject]@{ Slot = $Slot; Gen = ([int]$prev.Gen + 1); Job = $null; Timer = $null }
+}
+
+# Runs a self-contained background scriptblock on $Script:BgRunspacePool and invokes $OnComplete on the WPF UI thread
+# when finished, passing ($OutputArray, $State). Per-$Slot generation counter discards stale results automatically.
+function Start-UiAsyncJob {
+    param(
+        [Parameter(Mandatory)][string]$Slot,
+        [Parameter(Mandatory)][scriptblock]$Work,
+        [object[]]$ArgumentList = @(),
+        $State = $null,
+        [Parameter(Mandatory)][scriptblock]$OnComplete,
+        [scriptblock]$OnError = $null,
+        [int]$TimeoutMs = 30000
+    )
+    if (-not $Script:UiAsyncSlots) { $Script:UiAsyncSlots = @{} }
+    $prev = $Script:UiAsyncSlots[$Slot]
+    $gen = if ($prev) { [int]$prev.Gen + 1 } else { 1 }
+    if ($prev) {
+        try { if ($prev.Timer) { $prev.Timer.Stop() } } catch { }
+        try { if ($prev.Job) { Stop-BgScriptJob -Job $prev.Job } } catch { }
+    }
+    $job = Start-BgScriptJob -ScriptBlock $Work -ArgumentList $ArgumentList
+    $timer = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Background)
+    $timer.Interval = [TimeSpan]::FromMilliseconds(25)
+    $slotObj = [PSCustomObject]@{
+        Slot       = $Slot
+        Gen        = $gen
+        Job        = $job
+        Timer      = $timer
+        State      = $State
+        OnComplete = $OnComplete
+        OnError    = $OnError
+        Deadline   = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    }
+    $Script:UiAsyncSlots[$Slot] = $slotObj
+    $timer.Tag = $slotObj
+    $timer.Add_Tick({
+        param($sender, $e)
+        $st = $sender.Tag
+        if (-not $st) { try { $sender.Stop() } catch { }; return }
+        $cur = $Script:UiAsyncSlots[$st.Slot]
+        if (-not $cur -or $cur.Gen -ne $st.Gen) {
+            try { $sender.Stop() } catch { }
+            return
+        }
+        $done = $false
+        $timedOut = $false
+        try { $done = [bool]$st.Job.Handle.IsCompleted } catch { $done = $true }
+        if (-not $done -and [DateTime]::UtcNow -ge $st.Deadline) {
+            $timedOut = $true
+            $done = $true
+        }
+        if (-not $done) { return }
+        try { $sender.Stop() } catch { }
+        $st.Timer = $null
+        if ($timedOut) {
+            try { [void]$st.Job.Ps.BeginStop($null, $null) } catch { }
+            $st.Job = $null
+            if ($st.OnError) { try { & $st.OnError "Operation timed out." $st.State } catch { } }
+            return
+        }
+        $out = @()
+        $errMsg = ""
+        try {
+            $out = @($st.Job.Ps.EndInvoke($st.Job.Handle))
+            if ($st.Job.Ps.Streams.Error.Count -gt 0) { $errMsg = $st.Job.Ps.Streams.Error[0].ToString() }
+        } catch {
+            $errMsg = $_.Exception.GetBaseException().Message
+        } finally {
+            try { $st.Job.Ps.Dispose() } catch { }
+            $st.Job = $null
+        }
+        $cur2 = $Script:UiAsyncSlots[$st.Slot]
+        if (-not $cur2 -or $cur2.Gen -ne $st.Gen) { return }
+        if ($errMsg -and $out.Count -eq 0 -and $st.OnError) {
+            try { & $st.OnError $errMsg $st.State } catch { }
+        } else {
+            try { & $st.OnComplete $out $st.State } catch {
+                if ($st.OnError) { try { & $st.OnError $_.Exception.GetBaseException().Message $st.State } catch { } }
+            }
+        }
+    })
+    $timer.Start()
+}
+
+function Close-BgRunspacePool {
+    if ($Script:UiAsyncSlots) {
+        foreach ($slotKey in @($Script:UiAsyncSlots.Keys)) {
+            $slot = $Script:UiAsyncSlots[$slotKey]
+            if ($slot) {
+                try { if ($slot.Timer) { $slot.Timer.Stop() } } catch { }
+                try { if ($slot.Job) { Stop-BgScriptJob -Job $slot.Job } } catch { }
+            }
+        }
+        $Script:UiAsyncSlots.Clear()
+    }
+    if ($Script:LaunchPrewarm) {
+        foreach ($k in @($Script:LaunchPrewarm.Keys)) {
+            try { Stop-BgScriptJob -Job $Script:LaunchPrewarm[$k] } catch { }
+        }
+        $Script:LaunchPrewarm = $null
+    }
+    if ($Script:BgRunspacePool) {
+        $pool = $Script:BgRunspacePool
+        $Script:BgRunspacePool = $null
+        try { $pool.Close() } catch { }
+        try { $pool.Dispose() } catch { }
+    }
+}
+
+# Kicks off slow read-only CIM/task queries in parallel right after first paint so they complete while the UI
+# runs DLLs/Vulkan/Services/Launchers/Policies. Each job is consumed once and falls back synchronously on error.
+function Start-LaunchPrewarm {
+    if ($Script:LaunchPrewarm) { return }
+    $Script:LaunchPrewarm = @{}
+    try {
+        $Script:LaunchPrewarm.Tasks = Start-BgScriptJob -ScriptBlock {
+            try {
+                $tasks = @(Get-ScheduledTask -ErrorAction Stop)
+                [PSCustomObject]@{ Ok = $true; Tasks = $tasks }
+            } catch {
+                [PSCustomObject]@{ Ok = $false; Tasks = @() }
+            }
+        }
+    } catch { }
+    try {
+        $Script:LaunchPrewarm.Chassis = Start-BgScriptJob -ScriptBlock {
+            try {
+                $cs = Get-CimInstance -ClassName Win32_ComputerSystem -Property PCSystemType, PCSystemTypeEx -ErrorAction Stop
+                $sysType = [int]$cs.PCSystemType
+                $sysTypeEx = 0
+                if ($cs.PSObject.Properties['PCSystemTypeEx'] -and $null -ne $cs.PCSystemTypeEx) { $sysTypeEx = [int]$cs.PCSystemTypeEx }
+                $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure -Property ChassisTypes -ErrorAction SilentlyContinue |
+                    ForEach-Object { @($_.ChassisTypes) } | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
+                $hasBattery = @(Get-CimInstance -ClassName Win32_Battery -Property DeviceID -ErrorAction SilentlyContinue).Count -gt 0
+                [PSCustomObject]@{
+                    Ok         = $true
+                    SysType    = $sysType
+                    SysTypeEx  = $sysTypeEx
+                    Chassis    = $chassis
+                    HasBattery = [bool]$hasBattery
+                }
+            } catch {
+                [PSCustomObject]@{ Ok = $false }
+            }
+        }
+    } catch { }
+    try {
+        $Script:LaunchPrewarm.Controllers = Start-BgScriptJob -ScriptBlock {
+            try {
+                $devs = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property DeviceID, HardwareID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop | ForEach-Object {
+                    [PSCustomObject]@{
+                        DeviceID     = "$($_.DeviceID)"
+                        HardwareID   = @($_.HardwareID)
+                        CompatibleID = @($_.CompatibleID)
+                    }
+                })
+                [PSCustomObject]@{ Ok = $true; Devices = $devs }
+            } catch {
+                [PSCustomObject]@{ Ok = $false; Devices = @() }
+            }
+        }
+    } catch { }
+}
+
+function Complete-LaunchChassisPrewarm {
+    if (-not $Script:LaunchPrewarm -or -not $Script:LaunchPrewarm.ContainsKey('Chassis') -or -not $Script:LaunchPrewarm.Chassis) { return }
+    $job = $Script:LaunchPrewarm.Chassis
+    $Script:LaunchPrewarm.Chassis = $null
+    $res = Complete-BgScriptJob -Job $job -TimeoutMs 8000
+    if (-not $res.Ok -or $res.Output.Count -eq 0) { return }
+    $item = $res.Output[0]
+    if (-not $item -or -not $item.Ok) { return }
+    $sysType = [int]$item.SysType
+    $sysTypeEx = [int]$item.SysTypeEx
+    $chassis = @($item.Chassis)
+    $portable = (($sysType -eq 2) -or ($sysTypeEx -in @(2, 8)) -or
+        (@($chassis | Where-Object { $PortableChassisTypes -contains $_ }).Count -gt 0))
+    $desktop = ($sysType -in @(1, 3)) -or (@($chassis | Where-Object { $DesktopChassisTypes -contains $_ }).Count -gt 0)
+    $Script:PcChassisInfoCache = [PSCustomObject]@{
+        SysType   = $sysType
+        SysTypeEx = $sysTypeEx
+        Chassis   = $chassis
+        Portable  = [bool]$portable
+        Desktop   = [bool]$desktop
+    }
+    $Script:IsDesktopPcCache = if ($portable -or -not $desktop) { $false } else { (-not [bool]$item.HasBattery) }
+}
+
+function Complete-LaunchTasksPrewarm {
+    if (-not $Script:LaunchPrewarm -or -not $Script:LaunchPrewarm.ContainsKey('Tasks') -or -not $Script:LaunchPrewarm.Tasks) { return $null }
+    $job = $Script:LaunchPrewarm.Tasks
+    $Script:LaunchPrewarm.Tasks = $null
+    $res = Complete-BgScriptJob -Job $job -TimeoutMs 15000
+    if (-not $res.Ok -or $res.Output.Count -eq 0) { return $null }
+    $item = $res.Output[0]
+    if ($item -and $item.Ok -and @($item.Tasks).Count -gt 0) {
+        return @($item.Tasks)
+    }
+    return $null
+}
+
+function Complete-LaunchControllersPrewarm {
+    if (-not $Script:LaunchPrewarm -or -not $Script:LaunchPrewarm.ContainsKey('Controllers') -or -not $Script:LaunchPrewarm.Controllers) { return $null }
+    $job = $Script:LaunchPrewarm.Controllers
+    $Script:LaunchPrewarm.Controllers = $null
+    $res = Complete-BgScriptJob -Job $job -TimeoutMs 8000
+    if (-not $res.Ok -or $res.Output.Count -eq 0) { return $null }
+    $item = $res.Output[0]
+    if ($item -and $item.Ok) {
+        return [PSCustomObject]@{ Ok = $true; Devices = @($item.Devices) }
+    }
+    return $null
+}
+
 # Shared cached PCSystemType / SMBIOS ChassisTypes lookup so Get-AmdEventsHardware and Test-IsDesktopPc never duplicate CIM calls.
 function Get-PcChassisInfo {
+    if ($null -eq $Script:PcChassisInfoCache) { Complete-LaunchChassisPrewarm }
     if ($null -ne $Script:PcChassisInfoCache) { return $Script:PcChassisInfoCache }
     $cs = Get-CimInstance -ClassName Win32_ComputerSystem -Property PCSystemType, PCSystemTypeEx -ErrorAction Stop
     $sysType = [int]$cs.PCSystemType
@@ -7977,10 +8580,12 @@ function Set-BlockOfficePush {
     Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block Office background push set to $Enabled."
 }
 
-# Fast registry check (~2 ms) for whether Microsoft Office's Background Push Maintenance task exists on this PC
+# Fast registry check (<1 ms) for whether Microsoft Office's Background Push Maintenance task exists on this PC
 function Test-OfficePushTaskPresent {
     try {
-        return [bool](Test-Path -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Office\Office Background Push Maintenance")
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Microsoft\Office\Office Background Push Maintenance")
+        if ($k) { $k.Dispose(); return $true }
+        return $false
     } catch { return $false }
 }
 
@@ -8006,7 +8611,16 @@ function Set-BlockSteamWebHelper {
 # Fast registry check for whether Steam's per-user registry key exists on this PC
 function Test-SteamWebHelperPresent {
     try {
-        return [bool](Test-Path -LiteralPath "$UserRegRoot\Software\Valve\Steam")
+        $k = $null
+        if ($UserRegRoot -eq "HKCU:") {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Valve\Steam")
+        } elseif ($UserRegRoot -match '^HKU:\\(.+)$') {
+            $k = [Microsoft.Win32.Registry]::Users.OpenSubKey("$($Matches[1])\Software\Valve\Steam")
+        } else {
+            return [bool](Test-Path -LiteralPath "$UserRegRoot\Software\Valve\Steam")
+        }
+        if ($k) { $k.Dispose(); return $true }
+        return $false
     } catch { return $false }
 }
 
@@ -8240,10 +8854,19 @@ function Invoke-SetAfterburnerPowerPercent {
             }
         }
     }
-    if ($wasRunning -and $exeToReopen -and (Test-Path -LiteralPath $exeToReopen)) {
+    if ($wasRunning -and $exeToReopen -and (Test-Path -LiteralPath $exeToReopen) -and -not (Test-IsReparsePoint -Path $exeToReopen)) {
         try {
             $wd = if ($st.Dir -and (Test-Path -LiteralPath $st.Dir)) { $st.Dir } else { Split-Path -Path $exeToReopen -Parent }
-            Start-Process -FilePath $exeToReopen -WorkingDirectory $wd -ErrorAction Stop
+            $fullReopen = [System.IO.Path]::GetFullPath($exeToReopen)
+            $inProgramFiles = $false
+            foreach ($pfRoot in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+                if ($fullReopen.StartsWith($pfRoot.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) { $inProgramFiles = $true; break }
+            }
+            if ($inProgramFiles -and -not $Script:UserContext.Other) {
+                Start-Process -FilePath $fullReopen -WorkingDirectory $wd -ErrorAction Stop
+            } else {
+                Start-ProcessWithoutAdmin -FilePath $fullReopen -Arguments "" -WorkingDirectory $wd
+            }
             $reopened = $true
         } catch {
             Write-DiagnosticSkip -Source "AFTERBURNER" -Context "Reopen MSI Afterburner" -Target $exeToReopen -ErrorRecord $_
@@ -8424,6 +9047,7 @@ function Test-RgbAppMayRunAsAdmin {
     if ($Script:UserContext.Other) { return $false }
     try {
         $exe = [IO.Path]::GetFullPath("$($App.Launch.Exe)")
+        if (Test-IsReparsePoint -Path $exe) { return $false }
         $inProgramFiles = $false
         foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
             if ($exe.StartsWith($root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $inProgramFiles = $true }
@@ -9039,6 +9663,7 @@ function Restore-NicPowerState {
 # Desktop vs portable check (laptops, tablets, handhelds). Any sign of a battery or portable chassis returns $false.
 # Cached for the session; returns $null only if WMI/CIM cannot be queried at all.
 function Test-IsDesktopPc {
+    if ($null -eq $Script:IsDesktopPcCache) { Complete-LaunchChassisPrewarm }
     if ($null -ne $Script:IsDesktopPcCache) { return $Script:IsDesktopPcCache }
     $result = $null
     try {
@@ -9073,7 +9698,8 @@ function Get-ActivePowerSchemeInfo {
     } catch { }
     if (-not $guid) {
         try {
-            $r = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/getactivescheme" -CaptureOutput -TimeoutMs 5000
+            $powercfg = Join-Path ([Environment]::SystemDirectory) "powercfg.exe"
+            $r = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/getactivescheme" -CaptureOutput -TimeoutMs 5000
             if ($r.StdOut -match '([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})') {
                 $guid = $Matches[1].ToLowerInvariant()
             }
@@ -9126,7 +9752,8 @@ function Get-PowerPlanAcSettingValue {
         }
     }
     try {
-        $r = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/qh $SchemeGuid $SubgroupGuid $SettingGuid" -CaptureOutput -TimeoutMs 5000
+        $powercfg = Join-Path ([Environment]::SystemDirectory) "powercfg.exe"
+        $r = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/qh $SchemeGuid $SubgroupGuid $SettingGuid" -CaptureOutput -TimeoutMs 5000
         if ($r.ExitCode -eq 0 -and $r.StdOut) {
             $hexMatches = [regex]::Matches($r.StdOut, '0x([0-9a-fA-F]{8})')
             if ($hexMatches.Count -ge 1) {
@@ -9206,9 +9833,10 @@ function Set-PowerPlanTweakBlocked {
     # Skip redundant powercfg spawns (~120ms each) when the active AC index is already 0
     $cur = Get-PowerPlanAcSettingValue -SchemeGuid $Item.SchemeGuid -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
     if ($null -ne $cur -and [int]$cur -eq 0) { return }
-    $r1 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setacvalueindex $($Item.SchemeGuid) $($Item.SubgroupGuid) $($Item.SettingGuid) 0" -CaptureOutput -TimeoutMs 10000
+    $powercfg = Join-Path ([Environment]::SystemDirectory) "powercfg.exe"
+    $r1 = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/setacvalueindex $($Item.SchemeGuid) $($Item.SubgroupGuid) $($Item.SettingGuid) 0" -CaptureOutput -TimeoutMs 10000
     if ($r1.ExitCode -ne 0) { $errText = "$($r1.StdErr) $($r1.StdOut)".Trim(); throw "powercfg /setacvalueindex failed (exit $($r1.ExitCode)): $errText" }
-    $r2 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setactive $($Item.SchemeGuid)" -CaptureOutput -TimeoutMs 10000
+    $r2 = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/setactive $($Item.SchemeGuid)" -CaptureOutput -TimeoutMs 10000
     if ($r2.ExitCode -ne 0) { Write-DiagnosticLog -Level "WARN" -Source "POLICY" -Message "powercfg /setactive returned $($r2.ExitCode) after $($Item.Id)." }
 }
 
@@ -9223,11 +9851,12 @@ function Restore-PowerPlanTweakState {
     }
     $cur = Get-PowerPlanAcSettingValue -SchemeGuid $targetScheme -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
     if ($null -ne $cur -and [int]$cur -eq $writeVal) { return $false }
-    $r1 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setacvalueindex $targetScheme $($Item.SubgroupGuid) $($Item.SettingGuid) $writeVal" -CaptureOutput -TimeoutMs 10000
+    $powercfg = Join-Path ([Environment]::SystemDirectory) "powercfg.exe"
+    $r1 = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/setacvalueindex $targetScheme $($Item.SubgroupGuid) $($Item.SettingGuid) $writeVal" -CaptureOutput -TimeoutMs 10000
     if ($r1.ExitCode -ne 0) { $errText = "$($r1.StdErr) $($r1.StdOut)".Trim(); throw "powercfg /setacvalueindex restore failed (exit $($r1.ExitCode)): $errText" }
     $active = Get-ActivePowerSchemeInfo
     if ($active -and $active.Guid -ieq $targetScheme) {
-        $r2 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setactive $targetScheme" -CaptureOutput -TimeoutMs 10000
+        $r2 = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/setactive $targetScheme" -CaptureOutput -TimeoutMs 10000
         if ($r2.ExitCode -ne 0) { Write-DiagnosticLog -Level "WARN" -Source "POLICY" -Message "powercfg /setactive returned $($r2.ExitCode) after restoring $($Item.Id)." }
     }
     Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "Restored power plan AC index for $($Item.Id) to $writeVal on scheme $targetScheme."
@@ -9789,7 +10418,13 @@ function Get-NonXboxControllers {
     $found = [System.Collections.Generic.List[string]]::new()
     $steamPids = @("1102", "1106", "1142", "1205", "1302", "1303", "1304", "1305")
     try {
-        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property DeviceID, HardwareID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)) {
+        $pre = Complete-LaunchControllersPrewarm
+        $hidDevs = if ($pre -and $pre.Ok) {
+            @($pre.Devices)
+        } else {
+            @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property DeviceID, HardwareID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)
+        }
+        foreach ($dev in $hidDevs) {
             $id = "$($dev.DeviceID)"
             $idList = (@($dev.HardwareID) + @($dev.CompatibleID) | Where-Object { $_ }) -join " "
             $vid = ""
@@ -10475,10 +11110,40 @@ function Test-ArmouryCrateSeKept {
     return ($rx.IsMatch("$($Item.Name)") -or $rx.IsMatch("$($Item.Command)"))
 }
 
+# Fast read-only snapshot of Windows services using one EnumServicesStatusEx call via .NET ServiceController.
+# Reads only the in-memory fields (ServiceName, DisplayName, Status) and disposes all SCM handles right away,
+# avoiding Get-Service cmdlet overhead and per-service QueryServiceConfig calls for unmatched services.
+function Get-AllServicesFast {
+    if (-not ("System.ServiceProcess.ServiceController" -as [type])) {
+        try { Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop } catch { }
+    }
+    $list = [System.Collections.Generic.List[object]]::new()
+    $raw = $null
+    try {
+        $raw = [System.ServiceProcess.ServiceController]::GetServices()
+        foreach ($sc in $raw) {
+            if (-not $sc) { continue }
+            [void]$list.Add([PSCustomObject]@{
+                Name        = [string]$sc.ServiceName
+                DisplayName = [string]$sc.DisplayName
+                Status      = "$($sc.Status)"
+                StartType   = ""
+            })
+        }
+        return $list.ToArray()
+    } catch {
+        try { return @(Get-Service -ErrorAction SilentlyContinue) } catch { return @() }
+    } finally {
+        if ($raw) {
+            foreach ($sc in $raw) { try { $sc.Dispose() } catch { } }
+        }
+    }
+}
+
 function Get-UtilityServices {
     # -IncludeOptional also lists opt-in services (AI assistants, updaters) while their setting is off
     param($AllServices = $null, [switch]$IncludeOptional)
-    if ($null -eq $AllServices) { $AllServices = Get-Service -ErrorAction SilentlyContinue }
+    if ($null -eq $AllServices) { $AllServices = Get-AllServicesFast }
     if ($null -eq $Script:TargetServiceRegex) { $Script:TargetServiceRegex = ConvertTo-WildcardRegex $TargetServicePatterns }
     $Matched = [System.Collections.Generic.List[object]]::new()
     foreach ($Svc in $AllServices) {
@@ -10493,6 +11158,17 @@ function Get-UtilityServices {
             continue
         }
         if ($Script:TargetServiceRegex.IsMatch("$($Svc.Name)") -or $Script:TargetServiceRegex.IsMatch("$($Svc.DisplayName)")) { [void]$Matched.Add($Svc) }
+    }
+    # Fill StartType for matched services via direct .NET registry read when snapshotted via Get-AllServicesFast
+    foreach ($mSvc in $Matched) {
+        if ($mSvc.PSObject.Properties['StartType'] -and [string]::IsNullOrEmpty("$($mSvc.StartType)")) {
+            try {
+                $stVal = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$($mSvc.Name)", "Start", $null)
+                if ($null -ne $stVal) {
+                    $mSvc.StartType = switch ([int]$stVal) { 0 { "Boot" } 1 { "System" } 2 { "Automatic" } 3 { "Manual" } 4 { "Disabled" } default { "" } }
+                }
+            } catch { }
+        }
     }
     return ($Matched.ToArray() | Sort-Object Name -Unique)
 }
@@ -10742,6 +11418,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace ZeroHook {
     public static class Win32Foreground {
@@ -11371,6 +12049,8 @@ $AntiCheatServices = [ordered]@{
     "AntiCheatExpert Protection" = "Anti-Cheat Expert (ACE)"
 }
 
+$Script:AcRunningServicesCache = $null
+
 function Get-AntiCheatInfo {
     param([int]$TargetPid, [string]$GamePath, [string[]]$ModuleNames = @())
     $cacheKey = "$TargetPid|$GamePath"
@@ -11380,30 +12060,55 @@ function Get-AntiCheatInfo {
         $base = [ordered]@{}
         $gameRoot = Get-GameRootForPath -GamePath $GamePath
         try {
-            if ($gameRoot -and (Test-Path -LiteralPath $gameRoot)) {
+            $entryNames = [System.Collections.Generic.List[string]]::new()
+            $addDirEntries = {
+                param([string]$DirPath, [int]$SubDepth)
+                if ([string]::IsNullOrWhiteSpace($DirPath) -or -not [System.IO.Directory]::Exists($DirPath)) { return }
+                try {
+                    $di = [System.IO.DirectoryInfo]::new($DirPath)
+                    if ($di.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { return }
+                    foreach ($entry in $di.EnumerateFileSystemInfos()) {
+                        [void]$entryNames.Add($entry.Name)
+                        if ($SubDepth -gt 0 -and ($entry -is [System.IO.DirectoryInfo]) -and -not $entry.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
+                            try {
+                                foreach ($sub in $entry.EnumerateFileSystemInfos()) { [void]$entryNames.Add($sub.Name) }
+                            } catch { }
+                        }
+                    }
+                } catch { }
+            }
+            if ($gameRoot -and [System.IO.Directory]::Exists($gameRoot)) {
                 # Two folder levels are enough: anti-cheat ships next to the exe or in a folder beside it
-                $entries = @(Get-ChildItem -LiteralPath $gameRoot -ErrorAction SilentlyContinue)
-                $entries += @($entries | Where-Object { $_.PSIsContainer } | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -ErrorAction SilentlyContinue })
-                if ($GamePath) { $entries += @(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($GamePath)) -ErrorAction SilentlyContinue) }
-                foreach ($e in $entries) {
-                    if ($e.Name -match '(?i)^start_protected_game\.exe$') { $base["Easy Anti-Cheat"] = "start_protected_game.exe in game folder" }
-                    elseif ($e.Name -match '(?i)^EasyAntiCheat') { $base["Easy Anti-Cheat"] = "files in game folder" }
-                    elseif ($e.Name -match '(?i)^(BattlEye|BEClient|BEService)') { $base["BattlEye"] = "files in game folder" }
-                    elseif ($e.Name -match '(?i)^EAAntiCheat') { $base["EA Javelin Anti-Cheat"] = "files in game folder" }
-                    elseif ($e.Name -match '(?i)^AntiCheatExpert') { $base["Anti-Cheat Expert (ACE)"] = "files in game folder" }
-                }
+                & $addDirEntries $gameRoot 1
+            }
+            if ($GamePath) {
+                $exeDir = [IO.Path]::GetDirectoryName($GamePath)
+                if ($exeDir -and ($exeDir -ine $gameRoot)) { & $addDirEntries $exeDir 0 }
+            }
+            foreach ($eName in $entryNames) {
+                if ($eName -match '(?i)^start_protected_game\.exe$') { $base["Easy Anti-Cheat"] = "start_protected_game.exe in game folder" }
+                elseif ($eName -match '(?i)^EasyAntiCheat') { $base["Easy Anti-Cheat"] = "files in game folder" }
+                elseif ($eName -match '(?i)^(BattlEye|BEClient|BEService)') { $base["BattlEye"] = "files in game folder" }
+                elseif ($eName -match '(?i)^EAAntiCheat') { $base["EA Javelin Anti-Cheat"] = "files in game folder" }
+                elseif ($eName -match '(?i)^AntiCheatExpert') { $base["Anti-Cheat Expert (ACE)"] = "files in game folder" }
             }
             if ($GamePath -match '(?i)\\Riot Games\\') {
                 $vgc = Get-Service -Name "vgc" -ErrorAction SilentlyContinue
                 if ($vgc) { $base["Riot Vanguard"] = "Riot game, vgc service $($vgc.Status)" }
             }
-            # A running anti-cheat service is only a hint: it may belong to another game
+            # A running anti-cheat service is only a hint: it may belong to another game (cached 15s via fast ServiceController)
             if ($base.Count -eq 0) {
-                $acNames = @($AntiCheatServices.Keys)
-                foreach ($svc in @(Get-Service -Name $acNames -ErrorAction SilentlyContinue)) {
-                    if ($svc -and $svc.Status -eq "Running" -and $AntiCheatServices.Contains($svc.Name)) {
-                        $base[$AntiCheatServices[$svc.Name]] = "service $($svc.Name) running, may belong to another game"
+                if (-not $Script:AcRunningServicesCache -or ([DateTime]::UtcNow - $Script:AcRunningServicesCache.Time).TotalSeconds -ge 15) {
+                    $runningAc = [System.Collections.Generic.List[object]]::new()
+                    foreach ($svc in @(Get-AllServicesFast)) {
+                        if ($svc -and $svc.Status -eq "Running" -and $AntiCheatServices.Contains($svc.Name)) {
+                            [void]$runningAc.Add([PSCustomObject]@{ Name = $svc.Name; Label = $AntiCheatServices[$svc.Name] })
+                        }
                     }
+                    $Script:AcRunningServicesCache = [PSCustomObject]@{ Time = [DateTime]::UtcNow; Items = $runningAc.ToArray() }
+                }
+                foreach ($acSvc in @($Script:AcRunningServicesCache.Items)) {
+                    $base[$acSvc.Label] = "service $($acSvc.Name) running, may belong to another game"
                 }
             }
         } catch {
@@ -11572,6 +12277,7 @@ function Get-ModFeatureFromVersionInfo {
 function Get-LiveHookFeatureKey {
     param([string]$ModuleName, [string]$ModulePath, [string]$GamePath)
     if ([string]::IsNullOrWhiteSpace($ModuleName)) { return $null }
+    Ensure-LiveHookTables
     $name = $ModuleName.ToLowerInvariant()
 
     # Ignore System32 / SysWOW64 modules except the NVIDIA and AMD capture and overlay DLLs
@@ -11800,6 +12506,7 @@ function Get-LiveHookGraphicsInfo {
 
 function Get-ProcessHookSnapshot {
     param([int]$TargetPid, $ExpectedStartUtc = $null, [string]$GamePath = "")
+    Ensure-LiveHookTables
     if (-not $Script:StoreScanCompleted) {
         $null = Get-InstalledStoreGames
     }
@@ -12964,6 +13671,7 @@ function Set-TargetBlockedCore {
     $o = $Target.RawObject
     switch ($Target.Kind) {
         "DLL" {
+            if (-not (Test-DllPathSafeForAcl -Path $o.FullName)) { throw "Refused to block symlink or junction path: $($o.FullName)" }
             if (Test-IsNvTelemetryItem $o.Name) { Set-InteractiveOnlyBlock -Path $o.FullName; return }
             $acl = Get-Acl -LiteralPath $o.FullName
             $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($EveryoneSID, "ReadAndExecute", "Deny")))
@@ -13003,10 +13711,15 @@ function Set-TargetBlockedCore {
         }
         "SHORTCUT" {
             if (-not $o.IsDisabled) {
+                if ((Test-IsReparsePoint -Path $o.FullPath) -or (Test-PathHasReparsePoint -Path $o.OrigFolder)) {
+                    throw "Refused to move startup shortcut through a symlink or junction: $($o.FullPath)"
+                }
                 $sub = if ($o.OrigFolder -eq $StartupFolderPaths[0]) { $StartupBackupUserSubs[0] } else { "Common" }
                 $dest = Join-Path $StartupBackupDir $sub
                 foreach ($dir in @($StartupBackupDir, $dest)) { Protect-AdminDirectory -Path $dir }
-                Move-Item -LiteralPath $o.FullPath -Destination (Join-Path $dest $o.Name) -Force
+                $destFile = Join-Path $dest $o.Name
+                if (Test-IsReparsePoint -Path $destFile) { [System.IO.File]::Delete($destFile) }
+                Move-Item -LiteralPath $o.FullPath -Destination $destFile -Force
             }
         }
         "TASK" {
@@ -13026,6 +13739,7 @@ function Set-TargetRestoredCore {
     $o = $Target.RawObject
     switch ($Target.Kind) {
         "DLL" {
+            if (-not (Test-DllPathSafeForAcl -Path $o.FullName)) { throw "Refused to restore symlink or junction path: $($o.FullName)" }
             $acl = Get-Acl -LiteralPath $o.FullName
             $removed = $false
             foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
@@ -13094,8 +13808,13 @@ function Set-TargetRestoredCore {
         }
         "SHORTCUT" {
             if (-not $o.IsDisabled) { return $false }
+            if ((Test-IsReparsePoint -Path $o.FullPath) -or (Test-PathHasReparsePoint -Path $o.OrigFolder)) {
+                throw "Refused to restore startup shortcut through a symlink or junction: $($o.FullPath)"
+            }
             if (-not (Test-Path -LiteralPath $o.OrigFolder)) { New-Item -Path $o.OrigFolder -ItemType Directory -Force | Out-Null }
-            Move-Item -LiteralPath $o.FullPath -Destination (Join-Path $o.OrigFolder $o.Name) -Force
+            $destFile = Join-Path $o.OrigFolder $o.Name
+            if (Test-IsReparsePoint -Path $destFile) { throw "Refused to overwrite symlink in startup folder: $destFile" }
+            Move-Item -LiteralPath $o.FullPath -Destination $destFile -Force
             return $true
         }
         "TASK" {
@@ -14633,6 +15352,9 @@ function Get-DetectedGameExecutables {
 
 function Select-DefenderFolderPath {
     param([string]$Description = "Choose a game folder or game library folder to exclude in Windows Defender")
+    if (-not ("System.Windows.Forms.FolderBrowserDialog" -as [type])) {
+        Add-Type -AssemblyName System.Windows.Forms
+    }
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
     $dlg.Description = $Description
     $dlg.ShowNewFolderButton = $false
@@ -14738,27 +15460,317 @@ function Get-FileSha256Hex {
     }
 }
 
-# Refuses a download that does not match GitHub's SHA-256 for the file, or does not look like ZeroHook
+# Enforces TLS 1.2+ only (drops legacy SSL3/TLS 1.0/TLS 1.1 protocols).
+function Set-ZeroHookTlsProtocol {
+    $proto = [Net.SecurityProtocolType]::Tls12
+    try {
+        if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') {
+            $proto = $proto -bor ([Enum]::Parse([Net.SecurityProtocolType], 'Tls13'))
+        }
+    } catch { }
+    [Net.ServicePointManager]::SecurityProtocol = $proto
+}
+
+# Ensures updater downloads only come from this repository's official GitHub release or raw endpoints.
+function Assert-ZeroHookDownloadUrl {
+    param([string]$Url)
+    $allowed = @(
+        "https://github.com/$UpdateRepo/releases/download/",
+        "https://raw.githubusercontent.com/$UpdateRepo/"
+    )
+    foreach ($prefix in $allowed) {
+        if ($Url -and $Url.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+    }
+    throw "Refused unexpected update download URL: $Url"
+}
+
+# When the running exe has a valid Authenticode signature, require the downloaded update to be validly signed by the same signer.
+function Assert-MatchingAuthenticodeSigner {
+    param([string]$CurrentPath, [string]$CandidatePath)
+    $mySig = Get-AuthenticodeSignature -LiteralPath $CurrentPath
+    if ($mySig.Status -eq 'Valid' -and $mySig.SignerCertificate) {
+        $newSig = Get-AuthenticodeSignature -LiteralPath $CandidatePath
+        if ($newSig.Status -ne 'Valid' -or -not $newSig.SignerCertificate -or $newSig.SignerCertificate.Subject -ne $mySig.SignerCertificate.Subject) {
+            throw "Downloaded program is not signed like this copy of ZeroHook (signature: $($newSig.Status))."
+        }
+    }
+}
+
+# Stable builds only need /releases/latest (~3 KB); pre-release builds need the recent releases list (~10 items).
+function Get-ZeroHookReleaseApiUrl {
+    param([bool]$IncludePre = $false)
+    if ($IncludePre) { return "https://api.github.com/repos/$UpdateRepo/releases?per_page=10" }
+    return "https://api.github.com/repos/$UpdateRepo/releases/latest"
+}
+
+# Returns the most recent UTC timestamp from any updater check/install setting, or DateTime.MinValue.
+function Get-LatestUpdateCheckUtc {
+    param($Settings, [string[]]$Names = @('LastUpdateCheckUtc', 'LastAutoRunUpdateCheckUtc', 'LastAutoInstalledUtc'))
+    $latest = [DateTime]::MinValue
+    if (-not $Settings) { return $latest }
+    foreach ($n in $Names) {
+        if ($Settings.PSObject.Properties[$n]) {
+            $parsed = [DateTime]::MinValue
+            if ([DateTime]::TryParse([string]$Settings.$n, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) {
+                $utc = $parsed.ToUniversalTime()
+                if ($utc -gt $latest) { $latest = $utc }
+            }
+        }
+    }
+    return $latest
+}
+
+# Returns the saved GitHub ETag only when it was stored for an up-to-date check of this exact URL and version.
+function Get-UpdateETagForQuery {
+    param($Settings, [string]$Url)
+    if (-not $Settings -or [string]::IsNullOrWhiteSpace($Url)) { return "" }
+    $etag = if ($Settings.PSObject.Properties['UpdateCheckETag']) { [string]$Settings.UpdateCheckETag } else { "" }
+    $etagUrl = if ($Settings.PSObject.Properties['UpdateCheckETagUrl']) { [string]$Settings.UpdateCheckETagUrl } else { "" }
+    $etagVer = if ($Settings.PSObject.Properties['UpdateCheckETagVer']) { [string]$Settings.UpdateCheckETagVer } else { "" }
+    if ($etag -and $etagUrl -eq $Url -and $etagVer -eq $AppDisplayVersion) { return $etag }
+    return ""
+}
+
+# Queries GitHub's Releases API with optional If-None-Match ETag (304 Not Modified skips body and preserves rate limit).
+function Invoke-ZeroHookReleaseQuery {
+    param([string]$Url, [string]$ETag = "", [int]$TimeoutSec = 15)
+    Set-ZeroHookTlsProtocol
+    $reqHeaders = @{
+        'User-Agent' = 'ZeroHook-Updater'
+        'Accept'     = 'application/vnd.github+json'
+    }
+    if ($ETag) { $reqHeaders['If-None-Match'] = $ETag }
+    try {
+        $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -Headers $reqHeaders -ErrorAction Stop
+        $respETag = ""
+        try {
+            $rawTag = $r.Headers['ETag']
+            if ($rawTag) { $respETag = [string](@($rawTag)[0]).Trim() }
+        } catch { }
+        return [PSCustomObject]@{ NotModified = $false; Json = [string]$r.Content; ETag = $respETag; Error = "" }
+    } catch {
+        $webEx = $_.Exception
+        if ($webEx -and $webEx.InnerException -is [System.Net.WebException]) { $webEx = $webEx.InnerException }
+        if ($webEx -is [System.Net.WebException] -and $webEx.Response) {
+            $resp = $webEx.Response
+            try {
+                $code = [int]$resp.StatusCode
+                if ($code -eq 304) {
+                    return [PSCustomObject]@{ NotModified = $true; Json = ""; ETag = $ETag; Error = "" }
+                }
+                if ($code -eq 403 -and "$($resp.Headers['X-RateLimit-Remaining'])" -eq "0") {
+                    return [PSCustomObject]@{ NotModified = $false; Json = ""; ETag = ""; Error = "GitHub rate limit reached; try again later." }
+                }
+            } finally {
+                try { $resp.Dispose() } catch { }
+            }
+        }
+        $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        return [PSCustomObject]@{ NotModified = $false; Json = ""; ETag = ""; Error = $msg }
+    }
+}
+
+# Resolves the expected SHA-256 hex digest for a release asset using GitHub's asset.digest and/or SHA256SUMS.txt.
+# When both are present they must match; when asset.digest is absent, SHA256SUMS.txt supplies the expected hash.
+function Get-ReleaseExpectedSha256 {
+    param($Release, $Asset, [string]$AssetName, [hashtable]$Headers)
+    $apiHash = ""
+    if ($Asset -and "$($Asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
+        $apiHash = $Matches[1].ToLowerInvariant()
+    }
+    $sumsHash = ""
+    $assets = if ($Release) { @($Release.assets) } else { @() }
+    $sumsAsset = @($assets | Where-Object { $_ -and $_.name -ieq "SHA256SUMS.txt" }) | Select-Object -First 1
+    if ($sumsAsset -and $sumsAsset.browser_download_url) {
+        try {
+            Assert-ZeroHookDownloadUrl -Url $sumsAsset.browser_download_url
+            $sumsText = [string](Invoke-WebRequest -Uri $sumsAsset.browser_download_url -UseBasicParsing -TimeoutSec 15 -Headers $Headers -ErrorAction Stop).Content
+            foreach ($line in ($sumsText -split "`r?`n")) {
+                if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                    $fileName = [System.IO.Path]::GetFileName($Matches[2].Trim())
+                    if ($fileName -ieq $AssetName) {
+                        $sumsHash = $Matches[1].ToLowerInvariant()
+                        break
+                    }
+                }
+            }
+        } catch {
+            # If GitHub API already supplied a verified digest, do not fail solely because SHA256SUMS.txt could not be fetched
+            if (-not $apiHash) { throw }
+        }
+    }
+    if ($apiHash -and $sumsHash -and ($apiHash -ine $sumsHash)) {
+        throw "Release checksum mismatch between GitHub API metadata and SHA256SUMS.txt for $AssetName."
+    }
+    if ($apiHash) { return $apiHash }
+    if ($sumsHash) { return $sumsHash }
+    return ""
+}
+
+# Refuses a download that does not match the expected SHA-256, does not look like ZeroHook, or is not newer than MinVersion
 function Test-UpdateDownload {
-    param([string]$Path, $Asset, [string]$Kind)
+    param([string]$Path, $Asset, [string]$Kind, [string]$ExpectedSha256 = "", $MinVersion = $null)
     $item = Get-Item -LiteralPath $Path -ErrorAction Stop
     if ($Asset -and $Asset.size -and $item.Length -ne [long]$Asset.size) { throw "Download is incomplete ($($item.Length) of $($Asset.size) bytes)." }
-    if ($Asset -and "$($Asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
+    $expected = $ExpectedSha256
+    if (-not $expected -and $Asset -and "$($Asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
         $expected = $Matches[1]
+    }
+    if ($expected) {
         $actual = Get-FileSha256Hex -Path $Path
-        if ($actual -ine $expected) { throw "Downloaded file does not match GitHub's checksum." }
+        if ($actual -ine $expected) {
+            $expShort = if ($expected.Length -ge 12) { $expected.Substring(0, 12).ToLowerInvariant() } else { $expected }
+            $actShort = if ($actual.Length -ge 12) { $actual.Substring(0, 12).ToLowerInvariant() } else { $actual }
+            throw "Downloaded file does not match GitHub's checksum (expected $expShort..., got $actShort..., $($item.Length) bytes)."
+        }
     }
     if ($Kind -eq "EXE") {
         $bytes = [System.IO.File]::ReadAllBytes($Path)
         if ($bytes.Length -lt 100KB -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Downloaded file is not a valid program." }
         if ("$($item.VersionInfo.ProductName)" -ne "ZeroHook") { throw "Downloaded program is not ZeroHook (product name '$($item.VersionInfo.ProductName)')." }
+        if ($MinVersion) {
+            $candVer = Get-ExeZeroHookVersion -Path $Path
+            if (-not $candVer -or (Compare-ZeroHookVersion $candVer.Version $MinVersion) -le 0) {
+                $candLabel = if ($candVer -and $candVer.Label) { "v$($candVer.Label)" } else { "unknown" }
+                throw "Downloaded program version ($candLabel) is not newer than this copy (v$AppDisplayVersion)."
+            }
+        }
     } else {
         $text = [System.IO.File]::ReadAllText($Path)
         if ($text.Length -lt 100000 -or $text -notmatch '\$AppVersion\s*=' -or $text -notmatch 'ZeroHook_AutoBlock') { throw "Downloaded script does not look like ZeroHook." }
         $parseErrors = $null
         [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$parseErrors)
         if (@($parseErrors).Count -gt 0) { throw "Downloaded script has errors: $($parseErrors[0].Message)" }
+        if ($MinVersion) {
+            $candLabel = ""
+            if ($text -match '(?m)^\$AppVersion\s*=\s*"([^"]+)"') {
+                $candLabel = $Matches[1]
+                if ($text -match '(?m)^\$AppPreRelease\s*=\s*"([^"]*)"' -and $Matches[1]) { $candLabel = "$candLabel $($Matches[1])" }
+            }
+            $candParsed = ConvertTo-ZeroHookVersion $candLabel
+            if (-not $candParsed -or (Compare-ZeroHookVersion $candParsed $MinVersion) -le 0) {
+                $shown = if ($candLabel) { "v$candLabel" } else { "unknown" }
+                throw "Downloaded script version ($shown) is not newer than this copy (v$AppDisplayVersion)."
+            }
+        }
     }
+}
+
+# Downloads and validates an update file with one automatic retry on transient network/checksum/incomplete failures.
+# Authenticode signer mismatches fail immediately without retrying.
+function Invoke-UpdateFileDownload {
+    param(
+        [string]$Url,
+        [string]$OutFile,
+        [hashtable]$Headers,
+        $Asset,
+        [string]$Kind,
+        [string]$ExpectedSha256 = "",
+        $MinVersion = $null,
+        [string]$CurrentExeForSigner = ""
+    )
+    Assert-ZeroHookDownloadUrl -Url $Url
+    $lastErr = $null
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        try {
+            if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+            Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 120 -Headers $Headers -ErrorAction Stop
+            Test-UpdateDownload -Path $OutFile -Asset $Asset -Kind $Kind -ExpectedSha256 $ExpectedSha256 -MinVersion $MinVersion
+            $lastErr = $null
+            break
+        } catch {
+            $lastErr = $_
+            $msg = $_.Exception.Message
+            $retryable = ($_.Exception -is [System.Net.WebException]) -or
+                         ($_.Exception.InnerException -is [System.Net.WebException]) -or
+                         ($msg -match 'incomplete|checksum|valid program|does not look like ZeroHook')
+            if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+            if ($attempt -ge 2 -or -not $retryable) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+    if ($lastErr) { throw $lastErr }
+    if ($Kind -eq "EXE" -and $CurrentExeForSigner) {
+        Assert-MatchingAuthenticodeSigner -CurrentPath $CurrentExeForSigner -CandidatePath $OutFile
+    }
+}
+
+# Replaces a running portable ZeroHook.exe safely. When on the same NTFS volume as C:\ProgramData\ZeroHook\Temp,
+# moves the running exe there instead of leaving ZeroHook.exe.old on Desktop/OneDrive; retries brief AV/OneDrive locks.
+function Invoke-ZeroHookExeSwap {
+    param([string]$TargetExe, [string]$VerifiedNewFile, [string]$TempDir = "")
+    $useTempDir = $false
+    if ($TempDir -and [System.IO.Directory]::Exists($TempDir) -and -not (Test-IsReparsePoint -Path $TempDir)) {
+        try {
+            $rTarget = [System.IO.Path]::GetPathRoot($TargetExe)
+            $rTemp = [System.IO.Path]::GetPathRoot($TempDir)
+            if ($rTarget -and $rTemp -and $rTarget.Equals($rTemp, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $useTempDir = $true
+            }
+        } catch { $useTempDir = $false }
+    }
+    $oldFile = if ($useTempDir) {
+        Join-Path $TempDir ("ZeroHook-old-" + [guid]::NewGuid().ToString("N") + ".exe")
+    } else {
+        "$TargetExe.old"
+    }
+    if (-not $useTempDir -and (Test-Path -LiteralPath $oldFile)) {
+        for ($i = 1; $i -le 4; $i++) {
+            try { Remove-Item -LiteralPath $oldFile -Force -ErrorAction Stop; break }
+            catch { if ($i -ge 4) { throw }; Start-Sleep -Milliseconds 150 }
+        }
+    }
+    # A running exe can be renamed on the same volume, but not overwritten
+    for ($i = 1; $i -le 4; $i++) {
+        try { [System.IO.File]::Move($TargetExe, $oldFile); break }
+        catch { if ($i -ge 4) { throw }; Start-Sleep -Milliseconds 150 }
+    }
+    $copied = $false
+    $copyErr = $null
+    for ($i = 1; $i -le 4; $i++) {
+        try {
+            # Copy-Item inherits destination folder ACLs (never transfers ProgramData\Temp's admin-only ACL onto Desktop)
+            Copy-Item -LiteralPath $VerifiedNewFile -Destination $TargetExe -Force -ErrorAction Stop
+            $copied = $true
+            break
+        } catch {
+            $copyErr = $_
+            if ($i -lt 4) { Start-Sleep -Milliseconds 150 }
+        }
+    }
+    if (-not $copied) {
+        for ($i = 1; $i -le 4; $i++) {
+            try { [System.IO.File]::Move($oldFile, $TargetExe); break }
+            catch { if ($i -lt 4) { Start-Sleep -Milliseconds 150 } }
+        }
+        throw $copyErr
+    }
+    Remove-Item -LiteralPath $VerifiedNewFile -Force -ErrorAction SilentlyContinue
+    return $oldFile
+}
+
+# Cleans up leftover .old and stale staged update executables once the previous process has exited.
+function Clear-ZeroHookUpdateLeftovers {
+    param([string]$CurrentExe = "")
+    foreach ($candidate in @($(if ($CurrentExe) { "$CurrentExe.old" }), "$LocalExePath.old")) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+        }
+    }
+    try {
+        $tempDir = Join-Path $LocalInstallDir "Temp"
+        if ([System.IO.Directory]::Exists($tempDir) -and -not (Test-IsReparsePoint -Path $tempDir)) {
+            $cutoff = [DateTime]::UtcNow.AddMinutes(-5)
+            foreach ($f in [System.IO.Directory]::GetFiles($tempDir, "ZeroHook-old-*.exe")) {
+                try { [System.IO.File]::Delete($f) } catch { }
+            }
+            foreach ($f in [System.IO.Directory]::GetFiles($tempDir, "ZeroHook-update-*")) {
+                try {
+                    if ([System.IO.File]::GetLastWriteTimeUtc($f) -lt $cutoff) { [System.IO.File]::Delete($f) }
+                } catch { }
+            }
+        }
+    } catch { }
 }
 
 function Get-CheckForUpdates {
@@ -14774,13 +15786,15 @@ function Get-AutoInstallUpdates {
 }
 
 # The newest release on GitHub that is newer than this version, or $null. Pre-releases count only when this
-# version is a pre-release itself.
+# version is a pre-release itself. Accepts either a single release object (/releases/latest) or an array (/releases).
 function Get-NewestZeroHookRelease {
     param([string]$Json)
+    if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
     $current = ConvertTo-ZeroHookVersion $AppDisplayVersion
     $includePre = [bool]$current.Pre
     $best = $null; $bestVer = $null
     foreach ($rel in @((ConvertFrom-Json $Json) | ForEach-Object { $_ })) {
+        if (-not $rel) { continue }
         if ($rel.draft) { continue }
         if ($rel.prerelease -and -not $includePre) { continue }
         $v = ConvertTo-ZeroHookVersion ([string]$rel.tag_name)
@@ -14793,16 +15807,16 @@ function Get-NewestZeroHookRelease {
 
 # Auto-Run keeps its own copy of ZeroHook up to date, so new blocks and fixes reach PCs where the app is rarely
 # opened. Only when "Check for updates on start" and "Install updates automatically" are both ticked, at most every
-# $AutoRunUpdateHours hours, and only Auto-Run's protected copy in ProgramData is replaced, never the ZeroHook.exe
-# the user starts (the app updates itself the next time it opens). Downloads get the same checks as the app's
-# updater; a new exe must also be signed like this one when this one is signed. Returns the new copy's path, or
-# $null when nothing was installed.
+# $AutoRunUpdateHours hours (sharing cooldown with recent GUI checks), and only Auto-Run's protected copy in
+# ProgramData is replaced, never the ZeroHook.exe the user starts (the app updates itself the next time it opens).
+# Downloads get the same checks as the app's updater (SHA-256 / SHA256SUMS.txt, version > current, 1 retry, and same
+# Authenticode signer when signed). Returns the new copy's path, or $null when nothing was installed.
 function Invoke-AutoRunUpdate {
     $hostInfo = Get-HostRuntimeInfo
     $isExe = [bool]$hostInfo.IsPortableExe
     $target = if ($isExe) { $hostInfo.ExePath } else { $hostInfo.SourceScriptPath }
     # Left over from the last update; that exe is no longer running
-    if ($isExe -and $target -and (Test-Path -LiteralPath "$target.old")) { Remove-Item -LiteralPath "$target.old" -Force -ErrorAction SilentlyContinue }
+    Clear-ZeroHookUpdateLeftovers -CurrentExe $(if ($isExe) { $target } else { "" })
     if (-not (Get-CheckForUpdates) -or -not (Get-AutoInstallUpdates)) {
         Write-DiagnosticLog -Level "DEBUG" -Source "UPDATE" -Message "Auto-Run update check skipped: 'Install updates automatically' or 'Check for updates on start' is off."
         return $null
@@ -14814,6 +15828,7 @@ function Invoke-AutoRunUpdate {
     # Another account's Auto-Run may have installed an update while this run waited for its turn (see ONE AUTO-RUN AT
     # A TIME). This run was started from the copy that update replaced, so nothing is downloaded again: the new copy
     # is started for this run's account straight away, as after an update of this run's own.
+    $running = ConvertTo-ZeroHookVersion $AppDisplayVersion
     try {
         $onDisk = $null
         if ($isExe) {
@@ -14827,40 +15842,56 @@ function Invoke-AutoRunUpdate {
                 $onDisk = ConvertTo-ZeroHookVersion $copyLabel
             }
         }
-        $running = ConvertTo-ZeroHookVersion $AppDisplayVersion
         if ($onDisk -and $running -and (Compare-ZeroHookVersion $onDisk $running) -gt 0) {
             Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run's copy of ZeroHook was updated while this run (v$AppDisplayVersion) was working, by another Windows account's Auto-Run. Applying the new version's blocks now." -ForceTrim
             return $target
         }
     } catch { Write-DiagnosticSkip -Source "UPDATE" -Context "Compare Auto-Run's copy with this run" -Target "$target" -ErrorRecord $_ }
     $s = Read-ZeroHookSettings
-    if ($s -and $s.PSObject.Properties['LastAutoRunUpdateCheckUtc']) {
-        $last = [DateTime]::MinValue
-        if ([DateTime]::TryParse([string]$s.LastAutoRunUpdateCheckUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$last) -and
-            ([DateTime]::UtcNow - $last.ToUniversalTime()).TotalHours -lt $AutoRunUpdateHours) { return $null }
+    $lastAnyCheck = Get-LatestUpdateCheckUtc -Settings $s
+    if ($lastAnyCheck -gt [DateTime]::MinValue -and ([DateTime]::UtcNow - $lastAnyCheck).TotalHours -lt $AutoRunUpdateHours) {
+        Write-DiagnosticLog -Level "DEBUG" -Source "UPDATE" -Message "Auto-Run update check skipped: last check was $([Math]::Round(([DateTime]::UtcNow - $lastAnyCheck).TotalHours, 1)) h ago."
+        return $null
     }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $includePre = [bool]($running -and $running.Pre)
+    $queryUrl = Get-ZeroHookReleaseApiUrl -IncludePre $includePre
+    $savedETag = Get-UpdateETagForQuery -Settings $s -Url $queryUrl
     $headers = @{ 'User-Agent' = 'ZeroHook-Updater' }
     # The network may not be up yet a minute after sign-in: one more try 20 seconds later
-    $json = $null
-    for ($try = 1; $try -le 2 -and -not $json; $try++) {
-        try {
-            $json = [string](Invoke-WebRequest -Uri "https://api.github.com/repos/$UpdateRepo/releases?per_page=20" -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop `
-                -Headers @{ 'User-Agent' = 'ZeroHook-Updater'; 'Accept' = 'application/vnd.github+json' }).Content
-        } catch {
-            if ($try -ge 2) {
-                Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Auto-Run could not reach GitHub to check for updates; it tries again at the next sign-in. ($($_.Exception.Message))" -ForceTrim
-                return $null
-            }
-            Start-Sleep -Seconds 20
+    $qRes = $null
+    for ($try = 1; $try -le 2; $try++) {
+        $qRes = Invoke-ZeroHookReleaseQuery -Url $queryUrl -ETag $savedETag -TimeoutSec 15
+        if ($qRes.NotModified -or $qRes.Json) { break }
+        if ($try -ge 2) {
+            Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Auto-Run could not reach GitHub to check for updates; it tries again at the next sign-in. ($($qRes.Error))" -ForceTrim
+            return $null
         }
+        Start-Sleep -Seconds 20
     }
-    Save-ZeroHookSetting -Name 'LastAutoRunUpdateCheckUtc' -Value ([DateTime]::UtcNow.ToString("o"))
-    $rel = Get-NewestZeroHookRelease -Json $json
+    $nowIso = [DateTime]::UtcNow.ToString("o")
+    if ($qRes.NotModified) {
+        Save-ZeroHookSetting -Name 'LastAutoRunUpdateCheckUtc' -Value $nowIso
+        Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run update check: up to date (v$AppDisplayVersion, 304 Not Modified)."
+        return $null
+    }
+    $rel = Get-NewestZeroHookRelease -Json $qRes.Json
     if (-not $rel) {
+        $saveVals = [ordered]@{ 'LastAutoRunUpdateCheckUtc' = $nowIso }
+        if ($qRes.ETag) {
+            $saveVals['UpdateCheckETag'] = $qRes.ETag
+            $saveVals['UpdateCheckETagUrl'] = $queryUrl
+            $saveVals['UpdateCheckETagVer'] = $AppDisplayVersion
+        }
+        Save-ZeroHookSettings -Values $saveVals
         Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run update check: up to date (v$AppDisplayVersion)."
         return $null
     }
+    Save-ZeroHookSettings -Values ([ordered]@{
+        'LastAutoRunUpdateCheckUtc' = $nowIso
+        'UpdateCheckETag'           = ''
+        'UpdateCheckETagUrl'        = ''
+        'UpdateCheckETagVer'        = ''
+    })
     $tag = [string]$rel.tag_name
     $label = $tag.TrimStart('v', 'V', '.')
     # Never install the same release twice: if it did not change the version, leave it to the user
@@ -14875,16 +15906,8 @@ function Invoke-AutoRunUpdate {
         if ($isExe) {
             $asset = @($assets | Where-Object { $_.name -ieq "ZeroHook.exe" }) + @($assets | Where-Object { $_.name -match '(?i)^ZeroHook.*\.exe$' }) | Select-Object -First 1
             if (-not $asset) { throw "Release $tag has no ZeroHook.exe attached." }
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $newFile -UseBasicParsing -TimeoutSec 120 -Headers $headers -ErrorAction Stop
-            Test-UpdateDownload -Path $newFile -Asset $asset -Kind "EXE"
-            # Runs as admin with nobody watching, so a signed copy is only replaced by one with the same signer
-            $mySig = Get-AuthenticodeSignature -LiteralPath $target
-            if ($mySig.Status -eq 'Valid' -and $mySig.SignerCertificate) {
-                $newSig = Get-AuthenticodeSignature -LiteralPath $newFile
-                if ($newSig.Status -ne 'Valid' -or -not $newSig.SignerCertificate -or $newSig.SignerCertificate.Subject -ne $mySig.SignerCertificate.Subject) {
-                    throw "Downloaded program is not signed like this copy of ZeroHook (signature: $($newSig.Status))."
-                }
-            }
+            $expectedSha = Get-ReleaseExpectedSha256 -Release $rel -Asset $asset -AssetName ([string]$asset.name) -Headers $headers
+            Invoke-UpdateFileDownload -Url $asset.browser_download_url -OutFile $newFile -Headers $headers -Asset $asset -Kind "EXE" -ExpectedSha256 $expectedSha -MinVersion $running -CurrentExeForSigner $target
             $oldFile = "$target.old"
             if (Test-Path -LiteralPath $oldFile) { Remove-Item -LiteralPath $oldFile -Force -ErrorAction Stop }
             # A running exe can be renamed but not overwritten: move it aside, put the new one in its place
@@ -14893,8 +15916,8 @@ function Invoke-AutoRunUpdate {
         } else {
             $asset = @($assets | Where-Object { $_.name -ieq "ZeroHook.ps1" }) | Select-Object -First 1
             $url = if ($asset) { $asset.browser_download_url } else { "https://raw.githubusercontent.com/$UpdateRepo/$tag/ZeroHook.ps1" }
-            Invoke-WebRequest -Uri $url -OutFile $newFile -UseBasicParsing -TimeoutSec 120 -Headers $headers -ErrorAction Stop
-            Test-UpdateDownload -Path $newFile -Asset $asset -Kind "PS1"
+            $expectedSha = Get-ReleaseExpectedSha256 -Release $rel -Asset $asset -AssetName "ZeroHook.ps1" -Headers $headers
+            Invoke-UpdateFileDownload -Url $url -OutFile $newFile -Headers $headers -Asset $asset -Kind "PS1" -ExpectedSha256 $expectedSha -MinVersion $running
             Copy-Item -LiteralPath $target -Destination "$target.bak" -Force -ErrorAction Stop
             Copy-Item -LiteralPath $newFile -Destination $target -Force -ErrorAction Stop
             Remove-Item -LiteralPath $newFile -Force -ErrorAction SilentlyContinue
@@ -15238,8 +16261,10 @@ function Find-LauncherReapplyTargets {
             $ri = Get-Item -LiteralPath $rk -ErrorAction Stop
             foreach ($vn in @($ri.GetValueNames())) {
                 $val = [string]$ri.GetValue($vn)
+                $isUserRunKey = ($rk -match '(?i)^(HKCU:|HKU:\\)')
                 if ($val -match '(?i)([a-z]:\\[^"]*?EpicGamesLauncher\.exe)') {
                     $eExe = $Matches[1]
+                    if ($isUserRunKey -and (Test-PathHasReparsePoint -Path $eExe)) { continue }
                     if (& $addExe $eExe) { $epicFound = $true }
                     $cur = [System.IO.Path]::GetDirectoryName($eExe)
                     while ($cur -and $cur.Length -gt 3) {
@@ -15247,9 +16272,13 @@ function Find-LauncherReapplyTargets {
                         $cur = [System.IO.Path]::GetDirectoryName($cur)
                     }
                 } elseif ($val -match '(?i)([a-z]:\\[^"]*?GalaxyClient\.exe)') {
-                    [void]$gogCandidateRoots.Add([System.IO.Path]::GetDirectoryName($Matches[1]))
+                    $gDir = [System.IO.Path]::GetDirectoryName($Matches[1])
+                    if ($isUserRunKey -and (Test-PathHasReparsePoint -Path $gDir)) { continue }
+                    [void]$gogCandidateRoots.Add($gDir)
                 } elseif ($val -match '(?i)([a-z]:\\[^"]*?\\Discord(?:PTB|Canary)?\\Update\.exe)') {
-                    [void]$discordCandidateRoots.Add([System.IO.Path]::GetDirectoryName($Matches[1]))
+                    $dDir = [System.IO.Path]::GetDirectoryName($Matches[1])
+                    if ($isUserRunKey -and (Test-PathHasReparsePoint -Path $dDir)) { continue }
+                    [void]$discordCandidateRoots.Add($dDir)
                 }
             }
         } catch { }
@@ -15298,6 +16327,7 @@ function Find-LauncherReapplyTargets {
     $discordFound = $false
     foreach ($dr in ($discordCandidateRoots | Select-Object -Unique)) {
         if (-not $dr) { continue }
+        if (Test-PathHasReparsePoint -Path $dr) { continue }
         & $addDirTo $dr $discordDirs $discordDirSeen
         if (& $addExe (Join-Path $dr "Update.exe")) { $discordFound = $true }
     }
@@ -15319,7 +16349,7 @@ function Find-LauncherReapplyTargets {
 function Get-ProcessCreationAuditState {
     try {
         $auditpol = Join-Path ([Environment]::SystemDirectory) "auditpol.exe"
-        $tmpCsv = Join-Path ([System.IO.Path]::GetTempPath()) ("zerohook-audit-" + [Guid]::NewGuid().ToString("N") + ".csv")
+        $tmpCsv = Join-Path (Get-ProtectedTempDir) ("zerohook-audit-" + [Guid]::NewGuid().ToString("N") + ".csv")
         try {
             $bRes = Invoke-HiddenProcess -FilePath $auditpol -Arguments "/backup /file:`"$tmpCsv`"" -CaptureOutput
             if ($bRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $tmpCsv -PathType Leaf)) {
@@ -15423,6 +16453,7 @@ function Invoke-LauncherReapply {
             param([string]$FullPath, [string]$AppLabel)
             if ([string]::IsNullOrWhiteSpace($FullPath) -or -not $dllSeen.Add($FullPath)) { return }
             if (-not (Test-Path -LiteralPath $FullPath -PathType Leaf)) { return }
+            if (-not (Test-DllPathSafeForAcl -Path $FullPath)) { return }
             if (Test-ItemExcluded -Id "DLL|$FullPath" -ExcludedKeySet $exKeySet) { $stats.Excluded++; return }
             try {
                 $acl = Get-Acl -LiteralPath $FullPath -ErrorAction Stop
@@ -15564,7 +16595,11 @@ if ($RgbTest) {
     $rgbResults = @()
     try { $rgbResults = @(Invoke-RgbProtectorApply -Keys @(Get-RgbProtectorSelectedKeys)) }
     catch { $rgbResults = @([PSCustomObject]@{ Key = ""; Name = "RGB protector"; Status = "FAILED"; Detail = (Write-DiagnosticError -Source "RGB" -Context "Test run" -Target "RgbTest" -ErrorRecord $_ -ForceTrim) }) }
-    try { [IO.File]::WriteAllText($RgbTestResultFile, (ConvertTo-Json -InputObject @($rgbResults) -Depth 3), (New-Object System.Text.UTF8Encoding($false))) }
+    try {
+        $rgbResultPath = Join-Path (Get-ProtectedTempDir) "ZeroHook-RgbTest.json"
+        if (Test-IsReparsePoint -Path $rgbResultPath) { [System.IO.File]::Delete($rgbResultPath) }
+        [IO.File]::WriteAllText($rgbResultPath, (ConvertTo-Json -InputObject @($rgbResults) -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
+    }
     catch { Write-DiagnosticSkip -Source "RGB" -Context "Write test result" -Target $RgbTestResultFile -ErrorRecord $_ }
     exit 0
 }
@@ -15794,6 +16829,8 @@ if ($AutoBlock) {
                     if ($DataDir -and -not $Script:DataDirProblem) { $abMore += " -DataDir `"$($Script:OwnDataDir)`"" }
                     if (-not $Script:UserContext.Other) { $abMore += " -UserIsAdmin" }
                 }
+                # Release the Auto-Run lock before spawning the updated copy so the child never contends with the exiting parent
+                Exit-AutoRunLock
                 if ($abUpdated -like '*.exe') {
                     Start-Process -FilePath $abUpdated -ArgumentList "-AutoBlock -AfterUpdate$abMore" -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
                 } else {
@@ -15810,8 +16847,8 @@ if ($AutoBlock) {
 }
 
 # --- WPF GUI SETUP & LOGO LOADING ---
-Add-Type -AssemblyName PresentationFramework
-Add-Type -AssemblyName PresentationCore
+if (-not ("System.Windows.Window" -as [type])) { Add-Type -AssemblyName PresentationFramework }
+if (-not ("System.Windows.Media.Visual" -as [type])) { Add-Type -AssemblyName PresentationCore }
 # Hover tips stay up for 30 seconds instead of Windows' 5, so the longer ones can be read to the end
 try {
     [System.Windows.Controls.ToolTipService]::ShowDurationProperty.OverrideMetadata(
@@ -15833,8 +16870,7 @@ foreach ($tipType in @([System.Windows.FrameworkElement], [System.Windows.Framew
         }
     } catch { Write-DiagnosticSkip -Source "UI" -Context "Open tooltips sooner" -Target "$($tipType.Name)" -ErrorRecord $_ }
 }
-Add-Type -AssemblyName WindowsBase
-Add-Type -AssemblyName System.Windows.Forms
+if (-not ("System.Windows.DependencyObject" -as [type])) { Add-Type -AssemblyName WindowsBase }
 
 Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "ZeroHook GUI started (Build: $AppBuildLabel)."
 
@@ -16038,11 +17074,18 @@ IYQQQgghhBBCCCGEEF3w/w+J4ubUDyTKAAAAAElFTkSuQmCC
 '@
 
 # Window icons use the decoder frame, so Windows can pick the right size for the title bar and taskbar.
-# The header image uses the largest frame.
+# The header image uses the largest frame. Under ZeroHook.exe, read the raw AppIcon bytes directly to skip Base64 decode.
 $ZeroHookLogo = $null
 $ZeroHookHeaderImage = $null
 try {
-    $iconStream = New-Object System.IO.MemoryStream(,[System.Convert]::FromBase64String($ZeroHookIconBase64))
+    $iconBytes = $null
+    if ("ZeroHook.LauncherSplash" -as [type]) {
+        $iconBytes = [ZeroHook.LauncherSplash]::GetIconBytes()
+    }
+    if (-not $iconBytes -or $iconBytes.Length -eq 0) {
+        $iconBytes = [System.Convert]::FromBase64String($ZeroHookIconBase64)
+    }
+    $iconStream = New-Object System.IO.MemoryStream(,$iconBytes)
     $iconDecoder = [System.Windows.Media.Imaging.BitmapDecoder]::Create($iconStream,
         [System.Windows.Media.Imaging.BitmapCreateOptions]::None,
         [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
@@ -16393,7 +17436,7 @@ function Enable-DarkTitleBar {
     })
 }
 
-[xml]$Xaml = @"
+$Xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ZeroHook"
@@ -17174,8 +18217,7 @@ $ThemeResources
 "@
 
 try {
-    $Reader = (New-Object System.Xml.XmlNodeReader $Xaml)
-    $Window = [Windows.Markup.XamlReader]::Load($Reader)
+    $Window = [Windows.Markup.XamlReader]::Parse($Xaml)
     if ($ZeroHookLogo) {
         $Window.Icon = $ZeroHookLogo
     }
@@ -17184,6 +18226,7 @@ try {
     $Window.Width = [Math]::Min($Window.Width, [System.Windows.SystemParameters]::WorkArea.Width)
     Enable-DarkTitleBar $Window
 } catch {
+    try { if ("ZeroHook.LauncherSplash" -as [type]) { [ZeroHook.LauncherSplash]::Close() } } catch {}
     $innerErr = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { "" }
     $fullErr = if ($innerErr) { "$($_.Exception.Message)`n$innerErr" } else { $_.Exception.Message }
     [void](Write-DiagnosticError -Source "XAML" -Context "Load main GUI XAML" -Target "MainWindow" -ErrorRecord $_ -ForceTrim)
@@ -17754,6 +18797,7 @@ function Save-LocalScriptCopy {
         Protect-AdminDirectory -Path $LocalInstallDir -Recurse
         if ($hostInfo.ExePath -ne $LocalExePath) {
             try {
+                if (Test-IsReparsePoint -Path $LocalExePath) { [System.IO.File]::Delete($LocalExePath) }
                 Copy-Item -LiteralPath $hostInfo.ExePath -Destination $LocalExePath -Force -ErrorAction Stop
             } catch {
                 # The copy may be running right now (Auto-Run at sign-in); keep using it, it is refreshed next time
@@ -17784,6 +18828,7 @@ function Save-LocalScriptCopy {
         throw "Captured script source looks incomplete/empty (source=$sourceUsed, len=$(if ($scriptText) { $scriptText.Length } else { 0 })). Run ZeroHook from a .ps1 file to create the scheduled task."
     }
 
+    if (Test-IsReparsePoint -Path $LocalScriptPath) { [System.IO.File]::Delete($LocalScriptPath) }
     [System.IO.File]::WriteAllText($LocalScriptPath, $scriptText, $utf8BomWriter)
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Saved local script copy to $(Hide-Username $LocalScriptPath) via $sourceUsed (chars=$($scriptText.Length))."
     return $LocalScriptPath
@@ -17858,6 +18903,8 @@ $Script:TaskbarCompilePs = $null
 $TaskbarNativeSource = @'
 using System;
 using System.Runtime.InteropServices;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace ZeroHook {
     public static class TaskbarNative {
@@ -18056,6 +19103,7 @@ function Update-TaskbarFiles {
     $iconText = [Convert]::ToBase64String([Convert]::FromBase64String($ZeroHookIconBase64))
     $onDisk = if ([System.IO.File]::Exists($TaskbarIconPath)) { [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($TaskbarIconPath)) } else { "" }
     if ($onDisk -cne $iconText) {
+        if (Test-IsReparsePoint -Path $TaskbarIconPath) { [System.IO.File]::Delete($TaskbarIconPath) }
         [System.IO.File]::WriteAllBytes($TaskbarIconPath, [Convert]::FromBase64String($iconText))
         Write-DiagnosticLog -Level "INFO" -Source "TASKBAR" -Message "Saved ZeroHook's icon as $TaskbarIconPath for the taskbar button and the Start menu shortcut."
     }
@@ -18153,6 +19201,7 @@ function Get-ZeroHookShortcutFiles {
 # Sets the 'Run as administrator' flag of a shortcut file: $true when it was set now, $false when it was set already
 function Set-ShortcutRunAsAdmin {
     param([string]$Path)
+    if (Test-PathHasReparsePoint -Path $Path) { throw "Refused to modify shortcut through a symlink or junction: $Path" }
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     # A shell link starts with its header size (0x4C) and the ShellLink class ID; LinkFlags is at 0x14
     if ($bytes.Length -lt 0x4C -or [BitConverter]::ToUInt32($bytes, 0) -ne 0x4C -or
@@ -18195,9 +19244,12 @@ function Clear-ZeroHookJumpList {
 # working after a Quick Start file in Temp is gone. Restore Everything leaves it; unticking removes it.
 function Invoke-ToggleStartMenuShortcut {
     if (-not $StartMenuShortcutPath) { return }
+    $menuDir = [System.IO.Path]::GetDirectoryName($StartMenuShortcutPath)
+    if ((Test-PathHasReparsePoint -Path $menuDir) -or (Test-IsReparsePoint -Path $StartMenuShortcutPath)) {
+        throw "Refused to modify Start menu shortcut through a symlink or junction: $StartMenuShortcutPath"
+    }
     if ([bool]$ChkStartMenu.IsChecked) {
         $hostInfo = Get-HostRuntimeInfo
-        $menuDir = [System.IO.Path]::GetDirectoryName($StartMenuShortcutPath)
         if (-not [System.IO.Directory]::Exists($menuDir)) { [void][System.IO.Directory]::CreateDirectory($menuDir) }
         if ($hostInfo.IsPortableExe) {
             [void](Save-LocalScriptCopy)
@@ -19294,6 +20346,189 @@ function Invoke-AddLiveHookGameMode {
     }
 }
 
+$Script:LiveHookAsyncBusy = $false
+
+# Non-blocking Live DLL Hooks scan: pre-warms uncached Authenticode signatures for unrecognised external DLLs
+# in parallel off the UI thread (up to 3 workers), populates $Script:ModuleInfoCache, then finishes synchronously.
+function Start-HookMonitorStepAsync {
+    param([switch]$ForceLogSnapshot)
+    $target = $Script:LiveHookTarget
+    if (-not $target) {
+        $target = Get-SelectedHookTarget
+        if ($target) { $Script:LiveHookTarget = $target }
+    }
+    if (-not $target) {
+        Invoke-HookMonitorStep -ForceLogSnapshot:$ForceLogSnapshot
+        return
+    }
+    Ensure-LiveHookTables
+    if (-not $Script:StoreScanCompleted) { $null = Get-InstalledStoreGames }
+
+    # Quick Toolhelp enumeration (~3-5ms) to discover any external DLLs missing from $Script:ModuleInfoCache
+    $uncached = [System.Collections.Generic.List[string]]::new()
+    $seenCand = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    try {
+        $listing = Get-ProcessModuleList -TargetPid $target.Id
+        $gamePath = [string]$target.Path
+        $gameRoot = if ($gamePath) { Get-GameRootForPath -GamePath $gamePath } else { "" }
+        $ngxRoot = Join-Path $env:ProgramData "NVIDIA\NGX"
+        $needGameSig = $false
+        foreach ($m in @($listing.Modules)) {
+            $modPath = ConvertFrom-LongPath ([string]$m.Path)
+            if ([string]::IsNullOrWhiteSpace($modPath)) { continue }
+            $modName = [IO.Path]::GetFileName($modPath)
+            # NVIDIA NGX signatures and unrecognised external modules both call Get-AuthenticodeSignature
+            $isNgx = $modPath.StartsWith($ngxRoot.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)
+            if (-not $isNgx) {
+                if ($gamePath -and $modPath -ieq $gamePath) { continue }
+                if (Test-IsSystemModulePath $modPath) { continue }
+                if ($gameRoot -and $modPath.StartsWith($gameRoot.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                if ($modName -match $BenignInjectedModulePattern) { continue }
+                if (Get-LiveHookFeatureKey -ModuleName $modName -ModulePath $modPath -GamePath $gamePath) { continue }
+                $needGameSig = $true
+            }
+            $cached = $Script:ModuleInfoCache[$modPath]
+            if ((-not $cached -or -not $cached.SignatureChecked) -and $seenCand.Add($modPath)) {
+                [void]$uncached.Add($modPath)
+            }
+        }
+        if ($needGameSig -and $gamePath) {
+            $cachedGame = $Script:ModuleInfoCache[$gamePath]
+            if ((-not $cachedGame -or -not $cachedGame.SignatureChecked) -and $seenCand.Add($gamePath)) {
+                [void]$uncached.Add($gamePath)
+            }
+        }
+    } catch {
+        # Let Invoke-HookMonitorStep handle access-denied / exited processes directly
+        Invoke-HookMonitorStep -ForceLogSnapshot:$ForceLogSnapshot
+        return
+    }
+
+    if ($uncached.Count -eq 0) {
+        $Script:LiveHookAsyncBusy = $false
+        Invoke-HookMonitorStep -ForceLogSnapshot:$ForceLogSnapshot
+        return
+    }
+
+    $Script:LiveHookAsyncBusy = $true
+    $TxtLiveHookStatus.Text = "SCANNING $($target.Name) (checking $($uncached.Count) DLL signature$(if ($uncached.Count -ne 1) { 's' }))..."
+    $TxtLiveHookStatus.Foreground = $BrushCyan
+    $stateObj = [PSCustomObject]@{
+        TargetId         = $target.Id
+        ForceLogSnapshot = [bool]$ForceLogSnapshot
+    }
+    $pathArr = $uncached.ToArray()
+    Start-UiAsyncJob -Slot "LiveHook" -ArgumentList @(, $pathArr) -State $stateObj -TimeoutMs 25000 -Work {
+        param([string[]]$Paths)
+        $readOne = {
+            param([string]$p)
+            $info = [PSCustomObject]@{
+                Path = $p; Company = ""; Product = ""; FileDescription = ""; OriginalFilename = ""
+                SignatureChecked = $true; Signer = ""; SignatureStatus = ""; IsMicrosoft = $false
+            }
+            try {
+                $ver = [Diagnostics.FileVersionInfo]::GetVersionInfo($p)
+                $info.Company = [string]$ver.CompanyName
+                $info.Product = [string]$ver.ProductName
+                $info.FileDescription = [string]$ver.FileDescription
+                $info.OriginalFilename = [string]$ver.OriginalFilename
+            } catch { }
+            try {
+                $sig = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop
+                $info.SignatureStatus = [string]$sig.Status
+                if ($sig.SignerCertificate) {
+                    $subject = [string]$sig.SignerCertificate.Subject
+                    $info.Signer = if ($subject -match 'CN=("[^"]+"|[^,]+)') { $matches[1].Trim('"') } else { $subject }
+                    $info.IsMicrosoft = ($sig.Status -eq "Valid") -and ($subject -match 'O=Microsoft Corporation')
+                }
+            } catch { }
+            return $info
+        }
+        $results = [System.Collections.Generic.List[object]]::new()
+        if ($Paths.Count -ge 4) {
+            # Parallel 3-way Authenticode lookup cuts 9-DLL checks from ~420ms to ~75ms off the UI thread
+            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+            $miniPool = [RunspaceFactory]::CreateRunspacePool($iss)
+            [void]$miniPool.SetMinRunspaces(1); [void]$miniPool.SetMaxRunspaces(3)
+            $miniPool.ApartmentState = [System.Threading.ApartmentState]::MTA
+            $miniPool.Open()
+            $jobs = @()
+            try {
+                for ($w = 0; $w -lt 3; $w++) {
+                    $chunk = [System.Collections.Generic.List[string]]::new()
+                    for ($idx = $w; $idx -lt $Paths.Count; $idx += 3) { [void]$chunk.Add($Paths[$idx]) }
+                    if ($chunk.Count -eq 0) { continue }
+                    $ps = [PowerShell]::Create()
+                    $ps.RunspacePool = $miniPool
+                    [void]$ps.AddScript({
+                        param([string[]]$ChunkPaths)
+                        foreach ($cp in $ChunkPaths) {
+                            $inf = [PSCustomObject]@{
+                                Path = $cp; Company = ""; Product = ""; FileDescription = ""; OriginalFilename = ""
+                                SignatureChecked = $true; Signer = ""; SignatureStatus = ""; IsMicrosoft = $false
+                            }
+                            try {
+                                $ver = [Diagnostics.FileVersionInfo]::GetVersionInfo($cp)
+                                $inf.Company = [string]$ver.CompanyName
+                                $inf.Product = [string]$ver.ProductName
+                                $inf.FileDescription = [string]$ver.FileDescription
+                                $inf.OriginalFilename = [string]$ver.OriginalFilename
+                            } catch { }
+                            try {
+                                $sig = Get-AuthenticodeSignature -LiteralPath $cp -ErrorAction Stop
+                                $inf.SignatureStatus = [string]$sig.Status
+                                if ($sig.SignerCertificate) {
+                                    $subject = [string]$sig.SignerCertificate.Subject
+                                    $inf.Signer = if ($subject -match 'CN=("[^"]+"|[^,]+)') { $matches[1].Trim('"') } else { $subject }
+                                    $inf.IsMicrosoft = ($sig.Status -eq "Valid") -and ($subject -match 'O=Microsoft Corporation')
+                                }
+                            } catch { }
+                            $inf
+                        }
+                    }).AddArgument($chunk.ToArray())
+                    $jobs += [PSCustomObject]@{ Ps = $ps; H = $ps.BeginInvoke() }
+                }
+                foreach ($jb in $jobs) {
+                    try {
+                        foreach ($item in @($jb.Ps.EndInvoke($jb.H))) { if ($item) { [void]$results.Add($item) } }
+                    } catch { }
+                    finally { try { $jb.Ps.Dispose() } catch { } }
+                }
+            } finally {
+                try { $miniPool.Close() } catch { }
+                try { $miniPool.Dispose() } catch { }
+            }
+        } else {
+            foreach ($p in $Paths) { [void]$results.Add((& $readOne $p)) }
+        }
+        return $results.ToArray()
+    } -OnComplete {
+        param($out, $st)
+        $Script:LiveHookAsyncBusy = $false
+        foreach ($info in @($out)) {
+            if ($info -and $info.Path) {
+                $Script:ModuleInfoCache[$info.Path] = [PSCustomObject]@{
+                    Company          = $info.Company
+                    Product          = $info.Product
+                    FileDescription  = $info.FileDescription
+                    OriginalFilename = $info.OriginalFilename
+                    SignatureChecked = $true
+                    Signer           = $info.Signer
+                    SignatureStatus  = $info.SignatureStatus
+                    IsMicrosoft      = [bool]$info.IsMicrosoft
+                }
+            }
+        }
+        if (-not $Script:LiveHookTarget -or $Script:LiveHookTarget.Id -ne $st.TargetId) { return }
+        Invoke-HookMonitorStep -ForceLogSnapshot:$st.ForceLogSnapshot
+    } -OnError {
+        param($err, $st)
+        $Script:LiveHookAsyncBusy = $false
+        if (-not $Script:LiveHookTarget -or $Script:LiveHookTarget.Id -ne $st.TargetId) { return }
+        Invoke-HookMonitorStep -ForceLogSnapshot:$st.ForceLogSnapshot
+    }
+}
+
 function Invoke-HookMonitorStep {
     param([switch]$ForceLogSnapshot)
 
@@ -19338,6 +20573,7 @@ function Invoke-HookMonitorStep {
 
     # Real-time watch also listens for every DLL load, so a hook that loads and unloads between two
     # polls is still caught. Turned on only while the watch runs; polling keeps working without it.
+    Ensure-LiveHookTables
     if ($HookTimer.IsEnabled) {
         Register-ModuleLoadEvents -TargetPid $target.Id
         foreach ($loadedPath in @(Read-ModuleLoadEvents -TargetPid $target.Id)) {
@@ -19635,10 +20871,10 @@ function Start-LiveHookWatchOn {
     if (-not $HookTimer.IsEnabled) {
         $HookTimer.Start()
         $BtnToggleLiveMonitor.Content = "Stop watching"
-        $BtnToggleLiveMonitor.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#DC2626")
-        $BtnToggleLiveMonitor.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#EF4444")
+        $BtnToggleLiveMonitor.Background = Get-CachedBrush "#DC2626"
+        $BtnToggleLiveMonitor.BorderBrush = Get-CachedBrush "#EF4444"
     }
-    Invoke-HookMonitorStep -ForceLogSnapshot
+    Start-HookMonitorStepAsync -ForceLogSnapshot
 }
 
 function Invoke-AutoAttachStep {
@@ -19791,7 +21027,7 @@ function Invoke-CopyLiveHookSummary {
 
 $HookTimer = New-Object System.Windows.Threading.DispatcherTimer
 $HookTimer.Interval = [TimeSpan]::FromSeconds($Script:HookPollSeconds)
-$HookTimer.Add_Tick({ Invoke-UiAction "Real-time hook watch" -Quiet { Invoke-HookMonitorStep } })
+$HookTimer.Add_Tick({ if ($Script:LiveHookAsyncBusy) { return }; Invoke-UiAction "Real-time hook watch" -Quiet { Invoke-HookMonitorStep } })
 
 # --- GUIDE AND OVERLAY STATUS WINDOWS ---
 $OverlayApps = @(
@@ -21616,6 +22852,7 @@ function Get-CrashModuleHint {
     }
     $hookGroup = $null
     $isOverlayDll = $false
+    Ensure-LiveHookTables
     if ($LiveHookMap.ContainsKey($m)) { $hookGroup = $LiveHookMap[$m] }
     elseif ($TargetDLLs | Where-Object { $_ -ieq $m }) { $hookGroup = Get-AppGroupName "$Module $ModulePath"; $isOverlayDll = $true }
     elseif ($ModulePath -and (Test-IsRtssModulePath $ModulePath)) { $hookGroup = "RTSS" }
@@ -22151,6 +23388,7 @@ function Get-ModLogsForProblem {
 function Get-ReLimiterCrashNote {
     param($Problem, [object[]]$ModLogs)
     if (-not $Problem -or $Problem.Kind -ne "Crash" -or -not $Problem.Module) { return "" }
+    Ensure-LiveHookTables
     $dllName = "$($Problem.Module)".ToLowerInvariant()
     if (-not $LiveHookMap.ContainsKey($dllName) -or $LiveHookMap[$dllName] -ne "DLSSStreamline") { return "" }
     $state = ""
@@ -22692,8 +23930,7 @@ function Get-ScanPageFileSummaryText {
 function Export-SystemScanForGS {
     $scanSw = [System.Diagnostics.Stopwatch]::StartNew()
     $stamp = Get-Date -Format "yyyy-MM-dd_HHmm"
-    $work = Join-Path $env:TEMP "ZeroHook-SystemScan-$stamp"
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    $work = Join-Path (Get-ProtectedTempDir) ("ZeroHook-SystemScan-" + [Guid]::NewGuid().ToString("N"))
     [void][System.IO.Directory]::CreateDirectory($work)
     $winDir = "$env:SystemRoot".TrimEnd('\') + '\'
     $Script:ScanFileInfoCache = @{}
@@ -23196,74 +24433,185 @@ function Invoke-SystemScanForGS {
 }
 
 # --- UPDATER ---
+$Script:UpdateCheckRunning = $false
+$Script:UpdateInstallRunning = $false
+$Script:UpdateDownloadOnly = $false
+$Script:PendingUpdateCheckResult = $null
+$Script:UpdateCheckDeferTimer = $null
+$Script:StartupNoticesPending = $false
+$Script:WindowClosed = $false
+
 function Set-UpdateLinkText {
     param([string]$Text, [string]$Color = "#60A5FA", [string]$Tip = "")
     if (-not $LnkUpdate) { return }
     $LnkUpdate.Inlines.Clear()
     [void]$LnkUpdate.Inlines.Add((New-Object System.Windows.Documents.Run($Text)))
-    $LnkUpdate.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($Color)
+    $LnkUpdate.Foreground = (Get-CachedBrush $Color)
     if ($Tip) { $LnkUpdate.ToolTip = $Tip }
 }
 
-# Asks GitHub for the releases on a background thread, so the window never waits on the network
+# Cancels all launch-time idle timers so background maintenance never collides with an in-progress update or window close.
+function Stop-LaunchIdleTimers {
+    $Script:CancelIdleAutoRunMaintenance = $true
+    $Script:PendingAutoRunMaintenance = $null
+    $Script:PendingLauncherAuditCheck = $null
+    foreach ($t in @($Script:IdleAutoRunMaintTimer, $Script:IdleLauncherAuditTimer, $Script:IdleGameModeTimer, $Script:IdleStoreTimer)) {
+        if ($t) { try { $t.Stop() } catch { } }
+    }
+}
+
+function Start-UpdateCheckDeferTimer {
+    if ($Script:UpdateCheckDeferTimer) {
+        try { $Script:UpdateCheckDeferTimer.Stop() } catch { }
+    } else {
+        $Script:UpdateCheckDeferTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $Script:UpdateCheckDeferTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+        $Script:UpdateCheckDeferTimer.Add_Tick({
+            if ($Script:WindowClosed) { try { $Script:UpdateCheckDeferTimer.Stop() } catch { }; return }
+            if ($Script:UiBusy -or $Script:LaunchScanRunning -or $Script:StartupNoticesPending) { return }
+            try { $Script:UpdateCheckDeferTimer.Stop() } catch { }
+            Complete-PendingUpdateCheck
+        })
+    }
+    $Script:UpdateCheckDeferTimer.Start()
+}
+
+function Complete-PendingUpdateCheck {
+    if ($Script:WindowClosed -or $Script:UiBusy -or $Script:LaunchScanRunning -or $Script:StartupNoticesPending) { return }
+    $pending = $Script:PendingUpdateCheckResult
+    if (-not $pending) { return }
+    $Script:PendingUpdateCheckResult = $null
+    try {
+        Complete-UpdateCheck -QueryResult $pending.Result -QueryUrl $pending.Url
+    } catch {
+        [void](Write-DiagnosticError -Source "UPDATE" -Context "Process update check" -Target $UpdateRepo -ErrorRecord $_)
+        Set-UpdateLinkText -Text "Check for updates"
+    }
+}
+
+# Asks GitHub for the latest release on the shared background runspace pool, using /releases/latest + If-None-Match ETag
 function Start-UpdateCheck {
     param([switch]$Manual)
-    if ($Script:UpdateCheckPs) { return }
+    if ($Script:UpdateInstallRunning) { return }
+    if ($Script:UpdateCheckRunning) {
+        if ($Manual) { $Script:UpdateCheckManual = $true }
+        return
+    }
+    $Script:UpdateCheckRunning = $true
     $Script:UpdateCheckManual = [bool]$Manual
+    $Script:PendingUpdateCheckResult = $null
     Set-UpdateLinkText -Text "Checking for updates..." -Color "#9CA3AF"
-    $url = "https://api.github.com/repos/$UpdateRepo/releases?per_page=20"
-    $ps = [PowerShell]::Create()
-    [void]$ps.AddScript({
-        param($Url)
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop `
-            -Headers @{ 'User-Agent' = 'ZeroHook-Updater'; 'Accept' = 'application/vnd.github+json' }
-        [string]$r.Content
-    }).AddArgument($url)
-    $Script:UpdateCheckPs = $ps
-    $Script:UpdateCheckHandle = $ps.BeginInvoke()
-    $Script:UpdateCheckTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $Script:UpdateCheckTimer.Interval = [TimeSpan]::FromMilliseconds(400)
-    $Script:UpdateCheckTimer.Add_Tick({
-        if (-not $Script:UpdateCheckHandle.IsCompleted) { return }
-        # A Block or Restore action that is running finishes first: installing an update starts the new version and
-        # closes this one, and closing waits for the action while the new version would already be running
-        if ($Script:UiBusy) { return }
-        $Script:UpdateCheckTimer.Stop()
-        $json = $null; $err = $null
-        try {
-            $out = $Script:UpdateCheckPs.EndInvoke($Script:UpdateCheckHandle)
-            $json = (@($out) | ForEach-Object { [string]$_ }) -join ""
-            if ($Script:UpdateCheckPs.Streams.Error.Count -gt 0 -and -not $json) { $err = $Script:UpdateCheckPs.Streams.Error[0].ToString() }
-        } catch {
-            $err = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
-        } finally {
-            try { $Script:UpdateCheckPs.Dispose() } catch {}
-            $Script:UpdateCheckPs = $null
+    $curVer = ConvertTo-ZeroHookVersion $AppDisplayVersion
+    $includePre = [bool]($curVer -and $curVer.Pre)
+    $url = Get-ZeroHookReleaseApiUrl -IncludePre $includePre
+    $s = Read-ZeroHookSettings
+    $etag = Get-UpdateETagForQuery -Settings $s -Url $url
+    $work = {
+        param([string]$Url, [string]$ETag)
+        $proto = [Net.SecurityProtocolType]::Tls12
+        try { if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') { $proto = $proto -bor ([Enum]::Parse([Net.SecurityProtocolType], 'Tls13')) } } catch { }
+        [Net.ServicePointManager]::SecurityProtocol = $proto
+        $reqHeaders = @{
+            'User-Agent' = 'ZeroHook-Updater'
+            'Accept'     = 'application/vnd.github+json'
         }
-        try { Complete-UpdateCheck -Json $json -ErrorText $err } catch {
+        if ($ETag) { $reqHeaders['If-None-Match'] = $ETag }
+        try {
+            $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 15 -Headers $reqHeaders -ErrorAction Stop
+            $respETag = ""
+            try {
+                $rawTag = $r.Headers['ETag']
+                if ($rawTag) { $respETag = [string](@($rawTag)[0]).Trim() }
+            } catch { }
+            return [PSCustomObject]@{ NotModified = $false; Json = [string]$r.Content; ETag = $respETag; Error = "" }
+        } catch {
+            $webEx = $_.Exception
+            if ($webEx -and $webEx.InnerException -is [System.Net.WebException]) { $webEx = $webEx.InnerException }
+            if ($webEx -is [System.Net.WebException] -and $webEx.Response) {
+                $resp = $webEx.Response
+                try {
+                    $code = [int]$resp.StatusCode
+                    if ($code -eq 304) {
+                        return [PSCustomObject]@{ NotModified = $true; Json = ""; ETag = $ETag; Error = "" }
+                    }
+                    if ($code -eq 403 -and "$($resp.Headers['X-RateLimit-Remaining'])" -eq "0") {
+                        return [PSCustomObject]@{ NotModified = $false; Json = ""; ETag = ""; Error = "GitHub rate limit reached; try again later." }
+                    }
+                } finally {
+                    try { $resp.Dispose() } catch { }
+                }
+            }
+            $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+            return [PSCustomObject]@{ NotModified = $false; Json = ""; ETag = ""; Error = $msg }
+        }
+    }
+    $finishCheck = {
+        param($ResObj, [string]$QueryUrl)
+        $Script:UpdateCheckRunning = $false
+        if ($Script:WindowClosed) { return }
+        if ($Script:LaunchScanRunning -or $Script:StartupNoticesPending) {
+            $Script:PendingUpdateCheckResult = [PSCustomObject]@{ Result = $ResObj; Url = $QueryUrl }
+            return
+        }
+        if ($Script:UiBusy) {
+            $Script:PendingUpdateCheckResult = [PSCustomObject]@{ Result = $ResObj; Url = $QueryUrl }
+            Start-UpdateCheckDeferTimer
+            return
+        }
+        try {
+            Complete-UpdateCheck -QueryResult $ResObj -QueryUrl $QueryUrl
+        } catch {
             [void](Write-DiagnosticError -Source "UPDATE" -Context "Process update check" -Target $UpdateRepo -ErrorRecord $_)
             Set-UpdateLinkText -Text "Check for updates"
         }
-    })
-    $Script:UpdateCheckTimer.Start()
+    }
+    Start-UiAsyncJob -Slot "UpdateCheck" -Work $work -ArgumentList @($url, $etag) -State ([PSCustomObject]@{ Url = $url; Finish = $finishCheck }) -TimeoutMs 25000 -OnComplete {
+        param($Out, $State)
+        $resObj = if ($Out -and $Out.Count -gt 0 -and $Out[0]) { $Out[0] } else { [PSCustomObject]@{ NotModified = $false; Json = ""; ETag = ""; Error = "Empty response from GitHub." } }
+        & $State.Finish $resObj $State.Url
+    } -OnError {
+        param($ErrMsg, $State)
+        $resObj = [PSCustomObject]@{ NotModified = $false; Json = ""; ETag = ""; Error = "$ErrMsg" }
+        & $State.Finish $resObj $State.Url
+    }
 }
 
 function Complete-UpdateCheck {
-    param([string]$Json, [string]$ErrorText)
-    Save-ZeroHookSetting -Name 'LastUpdateCheckUtc' -Value ([DateTime]::UtcNow.ToString("o"))
-    if (-not $Json) {
-        Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Update check failed: $ErrorText"
-        Set-UpdateLinkText -Text "Check for updates"
+    param($QueryResult, [string]$QueryUrl = "")
+    $nowIso = [DateTime]::UtcNow.ToString("o")
+    $curVer = ConvertTo-ZeroHookVersion $AppDisplayVersion
+    $includePre = [bool]($curVer -and $curVer.Pre)
+    if ($QueryResult -and $QueryResult.NotModified) {
+        Save-ZeroHookSetting -Name 'LastUpdateCheckUtc' -Value $nowIso
+        $Script:AvailableUpdate = $null
+        Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Up to date (v$AppDisplayVersion, 304 Not Modified, pre-releases $(if ($includePre) { 'included' } else { 'ignored' }))."
+        Set-UpdateLinkText -Text "Check for updates" -Tip "You have the latest version (checked $(Get-Date -Format 'HH:mm'))"
         if ($Script:UpdateCheckManual) {
-            [void](Show-ZeroHookMessage -Title "ZeroHook update" -Kind Warning -Heading "Could not reach GitHub" -Text "ZeroHook could not check for updates.`n`n$ErrorText")
+            [void](Show-ZeroHookMessage -Title "ZeroHook update" -Heading "You're up to date" -Text "You have the latest version of ZeroHook (v$AppDisplayVersion).")
         }
         return
     }
-    $includePre = [bool](ConvertTo-ZeroHookVersion $AppDisplayVersion).Pre
-    $best = Get-NewestZeroHookRelease -Json $Json
+    $json = if ($QueryResult) { [string]$QueryResult.Json } else { "" }
+    $errText = if ($QueryResult) { [string]$QueryResult.Error } else { "Unknown error." }
+    if (-not $json) {
+        Save-ZeroHookSetting -Name 'LastUpdateCheckUtc' -Value $nowIso
+        Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Update check failed: $errText"
+        Set-UpdateLinkText -Text "Check for updates"
+        if ($Script:UpdateCheckManual) {
+            [void](Show-ZeroHookMessage -Title "ZeroHook update" -Kind Warning -Heading "Could not reach GitHub" -Text "ZeroHook could not check for updates.`n`n$errText")
+        }
+        return
+    }
+    $best = Get-NewestZeroHookRelease -Json $json
     $Script:AvailableUpdate = $best
     if (-not $best) {
+        $saveVals = [ordered]@{ 'LastUpdateCheckUtc' = $nowIso }
+        if ($QueryResult.ETag -and $QueryUrl) {
+            $saveVals['UpdateCheckETag'] = [string]$QueryResult.ETag
+            $saveVals['UpdateCheckETagUrl'] = $QueryUrl
+            $saveVals['UpdateCheckETagVer'] = $AppDisplayVersion
+        }
+        Save-ZeroHookSettings -Values $saveVals
         Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Up to date (v$AppDisplayVersion, pre-releases $(if ($includePre) { 'included' } else { 'ignored' }))."
         Set-UpdateLinkText -Text "Check for updates" -Tip "You have the latest version (checked $(Get-Date -Format 'HH:mm'))"
         if ($Script:UpdateCheckManual) {
@@ -23271,31 +24619,53 @@ function Complete-UpdateCheck {
         }
         return
     }
+    Save-ZeroHookSettings -Values ([ordered]@{
+        'LastUpdateCheckUtc' = $nowIso
+        'UpdateCheckETag'    = ''
+        'UpdateCheckETagUrl' = ''
+        'UpdateCheckETagVer' = ''
+    })
     $label = ([string]$best.tag_name).TrimStart('v', 'V', '.')
     Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Update available: $($best.tag_name) (current v$AppDisplayVersion)." -ForceTrim
     Set-UpdateLinkText -Text "Update available: v$label" -Color "#4ADE80" -Tip "Click to see what's new and install it"
-    Add-Log -Badge "[UPDATE] " -Message "ZeroHook v$label is available. Click 'Update available' at the top to install it." -BadgeColor "Green" -NoScroll
-    if ($Script:UpdateCheckManual) { Invoke-InstallUpdate; return }
+    if ($Script:UpdateCheckManual) {
+        Add-Log -Badge "[UPDATE] " -Message "ZeroHook v$label is available." -BadgeColor "Green" -NoScroll
+        Invoke-InstallUpdate
+        return
+    }
+    $willAutoInstall = $false
+    $autoSkippedSameTag = $false
     if (Get-AutoInstallUpdates) {
         # Never install the same release automatically twice: if it did not change the version
         # (for example a build that still reports the old number), stop and leave it to the user
         $s = Read-ZeroHookSettings
         if ($s -and $s.PSObject.Properties['LastAutoInstalledTag'] -and [string]$s.LastAutoInstalledTag -eq [string]$best.tag_name) {
-            Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Skipped automatic install of $($best.tag_name): it was installed automatically before but the version did not change." -ForceTrim
-            return
+            $autoSkippedSameTag = $true
+        } else {
+            $willAutoInstall = $true
         }
+    }
+    if ($willAutoInstall) {
         Invoke-InstallUpdate -Auto
+        return
+    }
+    Add-Log -Badge "[UPDATE] " -Message "ZeroHook v$label is available. Click 'Update available' at the top to install it." -BadgeColor "Green" -NoScroll
+    if ($autoSkippedSameTag) {
+        Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Skipped automatic install of $($best.tag_name): it was installed automatically before but the version did not change." -ForceTrim
     }
 }
 
 function Invoke-UpdateLinkClick {
+    if ($Script:UpdateInstallRunning) { return }
     if ($Script:AvailableUpdate) { Invoke-InstallUpdate } else { Start-UpdateCheck -Manual }
 }
 
-# Downloads the release's ZeroHook.exe (or ZeroHook.ps1 when running as a script), checks it, swaps it in and restarts
+# Downloads the release's ZeroHook.exe (or ZeroHook.ps1 when running as a script) on a background thread,
+# verifies SHA-256 / SHA256SUMS.txt, version > current and Authenticode signer, swaps safely and restarts.
 function Invoke-InstallUpdate {
     # -Auto: installs without asking ("Install updates automatically" is ticked); failures go to the log, not a dialog
     param([switch]$Auto)
+    if ($Script:UpdateInstallRunning) { return }
     $rel = $Script:AvailableUpdate
     if (-not $rel) { return }
     $label = ([string]$rel.tag_name).TrimStart('v', 'V', '.')
@@ -23304,68 +24674,251 @@ function Invoke-InstallUpdate {
     $notes = $notes -replace '(?m)^[ \t]{0,3}#{1,6}[ \t]*', '' -replace '\*\*|__|`', '' -replace '(?m)^[ \t]*[-*+][ \t]+', ("  " + [char]0x2022 + " ") -replace '\[([^\]]+)\]\([^)]+\)', '$1' -replace '\n{3,}', "`n`n"
     $notes = $notes.Trim()
     if (-not $notes) { $notes = "(no release notes)" }
-    $kind = if ($rel.prerelease) { "beta" } else { "release" }
-    if ($Auto) {
-        Add-Log -Badge "[UPDATE] " -Message "Installing ZeroHook v$label automatically. ZeroHook will restart in a moment..." -BadgeColor "Green"
-    } else {
-        $answer = Show-ZeroHookMessage -Title "ZeroHook update" -Kind Question -Heading "ZeroHook v$label ($kind) is available" `
+    $kindLabel = if ($rel.prerelease) { "beta" } else { "release" }
+    if (-not $Auto) {
+        $answer = Show-ZeroHookMessage -Title "ZeroHook update" -Kind Question -Heading "ZeroHook v$label ($kindLabel) is available" `
             -Text "You have v$AppDisplayVersion. ZeroHook restarts after installing; your blocks, exclusions and settings are kept.`n`nWhat's new:`n$notes" `
             -OkText "Install update" -CancelText "Not now"
         if (-not $answer) { return }
     }
 
     $hostInfo = Get-HostRuntimeInfo
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $headers = @{ 'User-Agent' = 'ZeroHook-Updater' }
-    $Window.Cursor = [System.Windows.Input.Cursors]::Wait
-    Set-UpdateLinkText -Text "Downloading v$label..." -Color "#9CA3AF"
-    $newFile = $null
+    $assets = @($rel.assets)
+    $asset = $null
+    $downloadUrl = ""
+    $assetName = ""
+    $kind = ""
+    $targetPath = ""
+    $newFile = ""
+    $sumsUrl = ""
     try {
-        $assets = @($rel.assets)
         if ($hostInfo.IsPortableExe) {
             $asset = @($assets | Where-Object { $_.name -ieq "ZeroHook.exe" }) + @($assets | Where-Object { $_.name -match '(?i)^ZeroHook.*\.exe$' }) | Select-Object -First 1
             if (-not $asset) { throw "Release $($rel.tag_name) has no ZeroHook.exe attached." }
-            $exe = $hostInfo.ExePath
-            $newFile = "$exe.update"
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $newFile -UseBasicParsing -TimeoutSec 120 -Headers $headers -ErrorAction Stop
-            Test-UpdateDownload -Path $newFile -Asset $asset -Kind "EXE"
-            $oldFile = "$exe.old"
-            if (Test-Path -LiteralPath $oldFile) { Remove-Item -LiteralPath $oldFile -Force -ErrorAction Stop }
-            # A running exe can be renamed but not overwritten: move it aside, put the new one in its place
-            [System.IO.File]::Move($exe, $oldFile)
-            try { [System.IO.File]::Move($newFile, $exe) } catch { [System.IO.File]::Move($oldFile, $exe); throw }
-            Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Installed $($rel.tag_name) over $(Hide-Username $exe); restarting." -ForceTrim
-            Start-Process -FilePath $exe
+            $downloadUrl = [string]$asset.browser_download_url
+            $assetName = [string]$asset.name
+            $kind = "EXE"
+            $targetPath = [string]$hostInfo.ExePath
+            $newFile = Join-Path (Get-ProtectedTempDir) ("ZeroHook-update-" + [guid]::NewGuid().ToString("N") + ".exe")
         } elseif ($hostInfo.SourceScriptPath) {
             $asset = @($assets | Where-Object { $_.name -ieq "ZeroHook.ps1" }) | Select-Object -First 1
-            $url = if ($asset) { $asset.browser_download_url } else { "https://raw.githubusercontent.com/$UpdateRepo/$($rel.tag_name)/ZeroHook.ps1" }
-            $newFile = Join-Path $env:TEMP "ZeroHook-update-$([guid]::NewGuid().ToString('N')).ps1"
-            Invoke-WebRequest -Uri $url -OutFile $newFile -UseBasicParsing -TimeoutSec 120 -Headers $headers -ErrorAction Stop
-            Test-UpdateDownload -Path $newFile -Asset $asset -Kind "PS1"
-            $target = $hostInfo.SourceScriptPath
-            Copy-Item -LiteralPath $target -Destination "$target.bak" -Force
-            Copy-Item -LiteralPath $newFile -Destination $target -Force
-            Remove-Item -LiteralPath $newFile -Force -ErrorAction SilentlyContinue
-            Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Installed $($rel.tag_name) over $(Hide-Username $target); restarting." -ForceTrim
-            Start-Process -FilePath $hostInfo.ExePath -ArgumentList (@("-NoProfile", "-ExecutionPolicy", "Bypass") + @(Get-HiddenConsoleArgs) + @("-File", "`"$target`""))
+            $downloadUrl = if ($asset) { [string]$asset.browser_download_url } else { "https://raw.githubusercontent.com/$UpdateRepo/$($rel.tag_name)/ZeroHook.ps1" }
+            $assetName = "ZeroHook.ps1"
+            $kind = "PS1"
+            $targetPath = [string]$hostInfo.SourceScriptPath
+            $newFile = Join-Path (Get-ProtectedTempDir) ("ZeroHook-update-" + [guid]::NewGuid().ToString("N") + ".ps1")
         } else {
             if (-not $Auto) { Start-Process "https://github.com/$UpdateRepo/releases" }
             throw "This copy of ZeroHook was started without a file on disk. Run the Quick Start command again, or download ZeroHook.exe from the Releases page that just opened."
         }
-        # Remembered only once the new version is in place, so a failed download is retried next time
-        if ($Auto) { Save-ZeroHookSetting -Name 'LastAutoInstalledTag' -Value ([string]$rel.tag_name) }
-        $Window.Close()
+        Assert-ZeroHookDownloadUrl -Url $downloadUrl
+        $sumsAsset = @($assets | Where-Object { $_ -and $_.name -ieq "SHA256SUMS.txt" }) | Select-Object -First 1
+        if ($sumsAsset -and $sumsAsset.browser_download_url) {
+            Assert-ZeroHookDownloadUrl -Url ([string]$sumsAsset.browser_download_url)
+            $sumsUrl = [string]$sumsAsset.browser_download_url
+        }
     } catch {
         $errCtx = Write-DiagnosticError -Source "UPDATE" -Context "Install update" -Target ([string]$rel.tag_name) -ErrorRecord $_ -ForceTrim
-        foreach ($leftover in @($newFile)) { if ($leftover -and (Test-Path -LiteralPath $leftover)) { Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue } }
         Set-UpdateLinkText -Text "Update available: v$label" -Color "#4ADE80"
         if ($Auto) {
             Add-Log -Badge "[UPDATE FAILED] " -Message "v$label could not be installed automatically; nothing was changed. Click 'Update available' at the top to try again. ($errCtx)" -BadgeColor "Red" -MsgColor "Red" -NoDiag
         } else {
             [void](Show-ZeroHookMessage -Title "ZeroHook update" -Kind Warning -Heading "The update could not be installed" -Text "Nothing was changed.`n`n$errCtx")
         }
-    } finally {
-        $Window.Cursor = $null
+        return
+    }
+
+    Stop-LaunchIdleTimers
+    $Script:UpdateInstallRunning = $true
+    $Script:UiBusy = $true
+    $Script:UpdateDownloadOnly = $true
+    if ($Auto) {
+        Add-Log -Badge "[UPDATE] " -Message "Installing ZeroHook v$label automatically. ZeroHook will restart in a moment..." -BadgeColor "Green"
+    }
+    Set-UpdateLinkText -Text "Downloading v$label..." -Color "#9CA3AF"
+
+    $expectedSize = if ($asset -and $asset.size) { [long]$asset.size } else { 0L }
+    $assetDigest = if ($asset -and $asset.digest) { [string]$asset.digest } else { "" }
+    $currentExeForSig = if ($kind -eq "EXE") { $targetPath } else { "" }
+
+    $work = {
+        param([string]$Url, [string]$OutFile, [string]$SumsUrl, [string]$AssetName, [long]$ExpectedSize, [string]$AssetDigest, [string]$Kind, [string]$CurrentExe)
+        try {
+            $proto = [Net.SecurityProtocolType]::Tls12
+            try { if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') { $proto = $proto -bor ([Enum]::Parse([Net.SecurityProtocolType], 'Tls13')) } } catch { }
+            [Net.ServicePointManager]::SecurityProtocol = $proto
+            $hdr = @{ 'User-Agent' = 'ZeroHook-Updater' }
+
+            $apiHash = ""
+            if ($AssetDigest -match '^sha256:([0-9a-fA-F]{64})$') { $apiHash = $Matches[1].ToLowerInvariant() }
+            $sumsHash = ""
+            if ($SumsUrl) {
+                try {
+                    $sumsText = [string](Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing -TimeoutSec 15 -Headers $hdr -ErrorAction Stop).Content
+                    foreach ($line in ($sumsText -split "`r?`n")) {
+                        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                            if ([System.IO.Path]::GetFileName($Matches[2].Trim()) -ieq $AssetName) {
+                                $sumsHash = $Matches[1].ToLowerInvariant()
+                                break
+                            }
+                        }
+                    }
+                } catch {
+                    if (-not $apiHash) { throw }
+                }
+            }
+            if ($apiHash -and $sumsHash -and ($apiHash -ine $sumsHash)) {
+                throw "Release checksum mismatch between GitHub API metadata and SHA256SUMS.txt for $AssetName."
+            }
+            $expectedSha = if ($apiHash) { $apiHash } elseif ($sumsHash) { $sumsHash } else { "" }
+
+            $attempts = 0
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+                $attempts = $attempt
+                try {
+                    if ([System.IO.File]::Exists($OutFile)) { [System.IO.File]::Delete($OutFile) }
+                    Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 120 -Headers $hdr -ErrorAction Stop
+                    $fi = New-Object System.IO.FileInfo($OutFile)
+                    if (-not $fi.Exists) { throw "Downloaded file is missing." }
+                    if ($ExpectedSize -gt 0 -and $fi.Length -ne $ExpectedSize) {
+                        throw "Download is incomplete ($($fi.Length) of $ExpectedSize bytes)."
+                    }
+                    if ($expectedSha) {
+                        $sha = $null; $fs = $null
+                        try {
+                            $sha = [System.Security.Cryptography.SHA256]::Create()
+                            $fs = [System.IO.File]::OpenRead($OutFile)
+                            $actual = [System.BitConverter]::ToString($sha.ComputeHash($fs)).Replace("-", "")
+                        } finally {
+                            if ($fs) { $fs.Dispose() }
+                            if ($sha) { $sha.Dispose() }
+                        }
+                        if ($actual -ine $expectedSha) {
+                            throw "Downloaded file does not match GitHub's checksum (expected $($expectedSha.Substring(0,12))..., got $($actual.Substring(0,12).ToLowerInvariant())..., $($fi.Length) bytes)."
+                        }
+                    }
+                    if ($Kind -eq "EXE") {
+                        $bytes = [System.IO.File]::ReadAllBytes($OutFile)
+                        if ($bytes.Length -lt 100KB -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Downloaded file is not a valid program." }
+                        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($OutFile)
+                        if ("$($vi.ProductName)" -ne "ZeroHook") { throw "Downloaded program is not ZeroHook (product name '$($vi.ProductName)')." }
+                    } else {
+                        $text = [System.IO.File]::ReadAllText($OutFile)
+                        if ($text.Length -lt 100000 -or $text -notmatch '\$AppVersion\s*=' -or $text -notmatch 'ZeroHook_AutoBlock') { throw "Downloaded script does not look like ZeroHook." }
+                        $parseErrors = $null
+                        [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$parseErrors)
+                        if (@($parseErrors).Count -gt 0) { throw "Downloaded script has errors: $($parseErrors[0].Message)" }
+                    }
+                    break
+                } catch {
+                    $msg = $_.Exception.Message
+                    $retryable = ($_.Exception -is [System.Net.WebException]) -or
+                                 ($_.Exception.InnerException -is [System.Net.WebException]) -or
+                                 ($msg -match 'incomplete|checksum|valid program|does not look like ZeroHook')
+                    try { if ([System.IO.File]::Exists($OutFile)) { [System.IO.File]::Delete($OutFile) } } catch { }
+                    if ($attempt -ge 2 -or -not $retryable) { throw }
+                    Start-Sleep -Seconds 2
+                }
+            }
+
+            if ($Kind -eq "EXE" -and $CurrentExe) {
+                $mySig = Get-AuthenticodeSignature -LiteralPath $CurrentExe
+                if ($mySig.Status -eq 'Valid' -and $mySig.SignerCertificate) {
+                    $newSig = Get-AuthenticodeSignature -LiteralPath $OutFile
+                    if ($newSig.Status -ne 'Valid' -or -not $newSig.SignerCertificate -or $newSig.SignerCertificate.Subject -ne $mySig.SignerCertificate.Subject) {
+                        throw "Downloaded program is not signed like this copy of ZeroHook (signature: $($newSig.Status))."
+                    }
+                }
+            }
+            return [PSCustomObject]@{ Ok = $true; FilePath = $OutFile; ExpectedSha = $expectedSha; Attempts = $attempts; Error = "" }
+        } catch {
+            try { if ([System.IO.File]::Exists($OutFile)) { [System.IO.File]::Delete($OutFile) } } catch { }
+            $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+            return [PSCustomObject]@{ Ok = $false; FilePath = $OutFile; ExpectedSha = ""; Attempts = 0; Error = $msg }
+        }
+    }
+
+    $failInstall = {
+        param([string]$ErrMessage, [string]$TagName, [string]$LabelText, [bool]$IsAuto, [string]$TempFile)
+        if ($TempFile -and (Test-Path -LiteralPath $TempFile)) { Remove-Item -LiteralPath $TempFile -Force -ErrorAction SilentlyContinue }
+        $Script:UpdateDownloadOnly = $false
+        $Script:UiBusy = $false
+        $Script:UpdateInstallRunning = $false
+        if ($Script:WindowClosed) { return }
+        Write-DiagnosticLog -Level "ERROR" -Source "UPDATE" -Message "op=Install update | target=$TagName | err=$ErrMessage" -ForceTrim
+        Set-UpdateLinkText -Text "Update available: v$LabelText" -Color "#4ADE80"
+        if ($IsAuto) {
+            Add-Log -Badge "[UPDATE FAILED] " -Message "v$LabelText could not be installed automatically; nothing was changed. Click 'Update available' at the top to try again. ($ErrMessage)" -BadgeColor "Red" -MsgColor "Red" -NoDiag
+        } else {
+            [void](Show-ZeroHookMessage -Title "ZeroHook update" -Kind Warning -Heading "The update could not be installed" -Text "Nothing was changed.`n`n$ErrMessage")
+        }
+    }
+
+    $dlState = [PSCustomObject]@{
+        Release    = $rel
+        Asset      = $asset
+        Label      = $label
+        Kind       = $kind
+        TargetPath = $targetPath
+        NewFile    = $newFile
+        HostInfo   = $hostInfo
+        Auto       = [bool]$Auto
+        Fail       = $failInstall
+    }
+
+    Start-UiAsyncJob -Slot "UpdateDownload" -Work $work -ArgumentList @($downloadUrl, $newFile, $sumsUrl, $assetName, $expectedSize, $assetDigest, $kind, $currentExeForSig) -State $dlState -TimeoutMs 260000 -OnComplete {
+        param($Out, $State)
+        $r = if ($Out -and $Out.Count -gt 0 -and $Out[0]) { $Out[0] } else { [PSCustomObject]@{ Ok = $false; Error = "Download failed unexpectedly." } }
+        if ($Script:WindowClosed) {
+            if ($State.NewFile -and (Test-Path -LiteralPath $State.NewFile)) { Remove-Item -LiteralPath $State.NewFile -Force -ErrorAction SilentlyContinue }
+            $Script:UpdateDownloadOnly = $false
+            $Script:UiBusy = $false
+            $Script:UpdateInstallRunning = $false
+            return
+        }
+        if (-not $r.Ok) {
+            & $State.Fail ([string]$r.Error) ([string]$State.Release.tag_name) $State.Label $State.Auto $State.NewFile
+            return
+        }
+        try {
+            $Script:UpdateDownloadOnly = $false
+            Set-UpdateLinkText -Text "Installing v$($State.Label)..." -Color "#9CA3AF"
+            $curVer = ConvertTo-ZeroHookVersion $AppDisplayVersion
+            # Pre-swap version + integrity gate on the verified staged file
+            Test-UpdateDownload -Path $State.NewFile -Asset $State.Asset -Kind $State.Kind -ExpectedSha256 ([string]$r.ExpectedSha) -MinVersion $curVer
+            if ($State.Kind -eq "EXE") {
+                [void](Invoke-ZeroHookExeSwap -TargetExe $State.TargetPath -VerifiedNewFile $State.NewFile -TempDir (Get-ProtectedTempDir))
+            } else {
+                Copy-Item -LiteralPath $State.TargetPath -Destination "$($State.TargetPath).bak" -Force -ErrorAction Stop
+                Copy-Item -LiteralPath $State.NewFile -Destination $State.TargetPath -Force -ErrorAction Stop
+                Remove-Item -LiteralPath $State.NewFile -Force -ErrorAction SilentlyContinue
+            }
+            $saveVals = [ordered]@{
+                'LastAutoInstalledUtc' = [DateTime]::UtcNow.ToString("o")
+                'LastInstalledVersion' = $State.Label
+                'UpdateCheckETag'      = ''
+                'UpdateCheckETagUrl'   = ''
+                'UpdateCheckETagVer'   = ''
+            }
+            if ($State.Auto) { $saveVals['LastAutoInstalledTag'] = [string]$State.Release.tag_name }
+            Save-ZeroHookSettings -Values $saveVals
+            $retryNote = if ($r.Attempts -gt 1) { " (succeeded on retry)" } else { "" }
+            Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Installed $($State.Release.tag_name) over $(Hide-Username $State.TargetPath)$retryNote; restarting." -ForceTrim
+            if ($State.Kind -eq "EXE") {
+                Start-Process -FilePath $State.TargetPath
+            } else {
+                Start-Process -FilePath $State.HostInfo.ExePath -ArgumentList (@("-NoProfile", "-ExecutionPolicy", "Bypass") + @(Get-HiddenConsoleArgs) + @("-File", "`"$($State.TargetPath)`""))
+            }
+            $Script:UiBusy = $false
+            $Script:UpdateInstallRunning = $false
+            $Window.Close()
+        } catch {
+            $errMsg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+            & $State.Fail $errMsg ([string]$State.Release.tag_name) $State.Label $State.Auto $State.NewFile
+        }
+    } -OnError {
+        param($ErrMsg, $State)
+        & $State.Fail "$ErrMsg" ([string]$State.Release.tag_name) $State.Label $State.Auto $State.NewFile
     }
 }
 
@@ -23398,8 +24951,8 @@ function Invoke-ToggleAutoInstallUpdates {
     }
 }
 
-# Checks on start at most every $UpdateCheckHours hours (every start when updates install automatically);
-# leftovers from the last update are cleaned up
+# Checks on start (overlapped with launch scan) at most every $UpdateCheckHours hours (every start when updates
+# install automatically, skipping only the redundant check right after an auto-update restart).
 function Invoke-StartupUpdateCheck {
     try {
         $hostInfo = Get-HostRuntimeInfo
@@ -23411,14 +24964,63 @@ function Invoke-StartupUpdateCheck {
             return
         }
         $s = Read-ZeroHookSettings
-        if (-not (Get-AutoInstallUpdates) -and $s -and $s.PSObject.Properties['LastUpdateCheckUtc']) {
-            $last = [DateTime]::MinValue
-            if ([DateTime]::TryParse([string]$s.LastUpdateCheckUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$last) -and
-                ([DateTime]::UtcNow - $last.ToUniversalTime()).TotalHours -lt $UpdateCheckHours) { return }
+        # Right after an update restart into that same version (within 2 minutes), avoid hitting GitHub a second time
+        $justInstalledUtc = Get-LatestUpdateCheckUtc -Settings $s -Names @('LastAutoInstalledUtc')
+        $justInstalledVer = if ($s -and $s.PSObject.Properties['LastInstalledVersion']) { [string]$s.LastInstalledVersion } else { "" }
+        if ($justInstalledUtc -gt [DateTime]::MinValue -and ([DateTime]::UtcNow - $justInstalledUtc).TotalSeconds -lt 120 -and
+            (-not $justInstalledVer -or $justInstalledVer -ieq $AppDisplayVersion)) {
+            Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Just installed v$AppDisplayVersion; skipping redundant startup update check."
+            Set-UpdateLinkText -Text "Check for updates" -Tip "Updated to v$AppDisplayVersion just now"
+            return
+        }
+        if (-not (Get-AutoInstallUpdates)) {
+            $lastCheck = Get-LatestUpdateCheckUtc -Settings $s -Names @('LastUpdateCheckUtc', 'LastAutoInstalledUtc')
+            if ($lastCheck -gt [DateTime]::MinValue -and ([DateTime]::UtcNow - $lastCheck).TotalHours -lt $UpdateCheckHours) { return }
         }
         Start-UpdateCheck
     } catch {
         [void](Write-DiagnosticError -Source "UPDATE" -Context "Startup update check" -Target $UpdateRepo -ErrorRecord $_)
+    }
+}
+
+# Notes when ZeroHook launches into a newer version (from auto-update, Auto-Run or manual download) and tells
+# the user if the new release added active items under options they already have turned on.
+function Show-PostUpdateNotice {
+    param([switch]$FirstLaunch, [switch]$AlreadyBlocked, [switch]$HadAutoRun)
+    try {
+        $s = Read-ZeroHookSettings
+        $prevText = if ($s -and $s.PSObject.Properties['LastSeenVersion']) { [string]$s.LastSeenVersion } else { "" }
+        $curVer = ConvertTo-ZeroHookVersion $AppDisplayVersion
+        $prevVer = ConvertTo-ZeroHookVersion $prevText
+        $upgraded = $false
+        $fromLabel = ""
+        if (-not $FirstLaunch) {
+            if ($prevVer -and $curVer -and (Compare-ZeroHookVersion $curVer $prevVer) -gt 0) {
+                $upgraded = $true
+                $fromLabel = " from v$prevText"
+            } elseif (-not $prevText -and $s -and $s.PSObject.Properties['LastAutoInstalledTag']) {
+                # First upgrade from an older version that did not yet record LastSeenVersion
+                $instVer = ConvertTo-ZeroHookVersion ([string]$s.LastAutoInstalledTag)
+                if ($instVer -and $curVer -and (Compare-ZeroHookVersion $curVer $instVer) -eq 0) {
+                    $upgraded = $true
+                }
+            }
+        }
+        if ($prevText -ne $AppDisplayVersion) {
+            Save-ZeroHookSetting -Name 'LastSeenVersion' -Value $AppDisplayVersion
+        }
+        if (-not $upgraded) { return }
+        $unblocked = if ($Script:ScanData -and $Script:ScanData.ContainsKey("ActiveUnblockedCount")) { [int]$Script:ScanData.ActiveUnblockedCount } else { 0 }
+        $usedBefore = [bool]($AlreadyBlocked -or $HadAutoRun)
+        Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "First launch after update: updated$fromLabel to v$AppDisplayVersion (active unblocked under enabled options: $unblocked)."
+        $msg = if ($unblocked -gt 0 -and $usedBefore) {
+            "Updated$fromLabel to v$AppDisplayVersion. $unblocked active item(s) under your enabled options can now be blocked - click 'Block Everything' to apply them, or click 'Patch notes' at the bottom right to see what changed."
+        } else {
+            "Updated$fromLabel to v$AppDisplayVersion. Click 'Patch notes' at the bottom right to see what changed."
+        }
+        Add-Log -Badge "[UPDATED] " -Message $msg -BadgeColor "Green" -NoScroll -NoDiag
+    } catch {
+        Write-DiagnosticSkip -Source "UPDATE" -Context "Show post-update notice" -Target "Activity log" -ErrorRecord $_
     }
 }
 
@@ -23461,20 +25063,19 @@ $ThemeResources
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $panel = $win.FindName("PnPanel")
     $win.FindName("TxtPnSub").Text = "You have v$AppDisplayVersion."
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $sectionColors = @{ "New" = "#4ADE80"; "Improved" = "#38BDF8"; "Fixed" = "#FBBF24" }
-    foreach ($pn in $PatchNotes) {
+    foreach ($pn in @(Get-PatchNotes)) {
         $head = New-Object System.Windows.Controls.TextBlock
         $head.Text = "v$($pn.Version)  -  $($pn.Date)"
         $head.FontSize = 15; $head.FontWeight = [System.Windows.FontWeights]::Bold
-        $head.Foreground = $bc.ConvertFromString("#FFFFFF"); $head.Margin = [System.Windows.Thickness]::new(0, 4, 0, 4)
+        $head.Foreground = (Get-CachedBrush "#FFFFFF"); $head.Margin = [System.Windows.Thickness]::new(0, 4, 0, 4)
         [void]$panel.Children.Add($head)
         foreach ($section in $pn.Sections.Keys) {
             $st = New-Object System.Windows.Controls.TextBlock
             $st.Text = $section.ToUpperInvariant()
             $st.FontSize = 11; $st.FontWeight = [System.Windows.FontWeights]::SemiBold
             $color = if ($sectionColors.ContainsKey($section)) { $sectionColors[$section] } else { "#9CA3AF" }
-            $st.Foreground = $bc.ConvertFromString($color); $st.Margin = [System.Windows.Thickness]::new(0, 10, 0, 4)
+            $st.Foreground = (Get-CachedBrush $color); $st.Margin = [System.Windows.Thickness]::new(0, 10, 0, 4)
             [void]$panel.Children.Add($st)
             foreach ($line in @($pn.Sections[$section])) {
                 # The bullet has a column of its own, as in the Guide, so a long note wraps under its text
@@ -23484,7 +25085,7 @@ $ThemeResources
             }
         }
         $sep = New-Object System.Windows.Controls.Border
-        $sep.Height = 1; $sep.Background = $bc.ConvertFromString("#2C2C33"); $sep.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
+        $sep.Height = 1; $sep.Background = (Get-CachedBrush "#2C2C33"); $sep.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
         [void]$panel.Children.Add($sep)
     }
     $win.FindName("BtnPnClose").Add_Click({ $win.Close() }.GetNewClosure())
@@ -23525,6 +25126,7 @@ function Get-ErrorsLastSeenUtc {
     try { return [DateTime]::Parse("$v", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() } catch { return $null }
 }
 
+$Script:EvTabInitialized = $false
 $Script:EvTabLoaded     = $false
 $Script:EvLastSeenUtc   = $null
 $Script:EvVisibleGroups = @()
@@ -23532,6 +25134,8 @@ $Script:EvKindFilter    = ""
 $Script:EvShowHidden    = $false
 
 function Initialize-WindowsErrorsTab {
+    if ($Script:EvTabInitialized) { return }
+    $Script:EvTabInitialized = $true
     $CmbEvRange.Items.Clear()
     foreach ($r in @("Last 24 hours", "Last 7 days", "Last 30 days")) { [void]$CmbEvRange.Items.Add($r) }
     $CmbEvType.Items.Clear()
@@ -23560,11 +25164,15 @@ function Initialize-WindowsErrorsTab {
             } catch { $TxtEvCopyNote.Text = "Could not copy." }
         }
     })
-    $BtnEvOpenViewer.Add_Click({ Invoke-UiAction "Open Event Viewer" { Start-Process "eventvwr.msc" } })
+    $BtnEvOpenViewer.Add_Click({ Invoke-UiAction "Open Event Viewer" {
+    $mmcExe = Join-Path ([Environment]::SystemDirectory) "mmc.exe"
+    $evMsc = Join-Path ([Environment]::SystemDirectory) "eventvwr.msc"
+    Start-Process -FilePath $mmcExe -ArgumentList "`"$evMsc`""
+} })
 }
 
 function Refresh-WindowsErrorsTab {
-    param([switch]$Force)
+    param([switch]$Force, [object[]]$PreloadedItems = $null)
     $rangeDays = @(1, 7, 30)
     $typeGroups = @("", "Programs", "Graphics", "System", "Services")
     $kindLabel = {
@@ -23588,12 +25196,128 @@ function Refresh-WindowsErrorsTab {
     if ($Force) { $Script:ModLogCache = @{}; $Script:XboxContentCache = @{} }
     $days = $rangeDays[[Math]::Max(0, $CmbEvRange.SelectedIndex)]
     $groupFilter = $typeGroups[[Math]::Max(0, $CmbEvType.SelectedIndex)]
-    $Window.Cursor = [System.Windows.Input.Cursors]::Wait
-    if ($Window.IsVisible) {
-        $TxtEvSummary.Text = "Reading Windows Event Viewer..."
-        Invoke-UiYield
+
+    $hasPreloaded = $PSBoundParameters.ContainsKey('PreloadedItems')
+    if ($hasPreloaded) {
+        $items = @($PreloadedItems)
+    } else {
+        $c = $Script:ProblemEventCache
+        $cacheWarm = (-not $Force -and $c -and $c.Days -eq $days -and ([DateTime]::UtcNow - $c.Time).TotalSeconds -lt 60)
+        if ($cacheWarm) {
+            Cancel-UiAsyncSlot -Slot "WinErrors"
+            $items = @($c.Items)
+        } else {
+            # Cold cache or forced refresh: read Windows Event Viewer batches off the UI thread so the window never freezes
+            $TxtEvSummary.Text = "Reading Windows Event Viewer..."
+            $EvChips.Children.Clear()
+            $EvChips.Visibility = [System.Windows.Visibility]::Collapsed
+            $EvPanel.Children.Clear()
+
+            $since = (Get-Date).AddDays(-$days)
+            $sinceUtc = $since.ToUniversalTime()
+            $appQueries     = @($ProblemEventQueries | Where-Object { $_.Filter.LogName -eq "Application" })
+            $sysGpuQueries  = @($ProblemEventQueries | Where-Object { $_.Filter.LogName -eq "System" -and $_.Kind -eq "GpuError" })
+            $sysSvcQueries  = @($ProblemEventQueries | Where-Object { $_.Filter.LogName -eq "System" -and $_.Kind -eq "Service" })
+            $sysCoreQueries = @($ProblemEventQueries | Where-Object { $_.Filter.LogName -eq "System" -and $_.Kind -notin @("GpuError", "Service") })
+            $batchDefs = @(
+                @{ LogName = "Application"; Queries = $appQueries;     MaxEvents = 600 },
+                @{ LogName = "System";      Queries = $sysCoreQueries; MaxEvents = 600 },
+                @{ LogName = "System";      Queries = $sysGpuQueries;  MaxEvents = 300 },
+                @{ LogName = "System";      Queries = $sysSvcQueries;  MaxEvents = 300 }
+            )
+            $batchSpecs = [System.Collections.Generic.List[object]]::new()
+            foreach ($b in $batchDefs) {
+                $bQueries = @($b.Queries)
+                if ($bQueries.Count -eq 0) { continue }
+                $provToKind = @{}
+                $fallbacks = [System.Collections.Generic.List[object]]::new()
+                foreach ($q in $bQueries) {
+                    $provToKind[([string]$q.Filter.ProviderName).ToLowerInvariant()] = [string]$q.Kind
+                    $flt = @{}
+                    foreach ($fk in $q.Filter.Keys) { $flt[$fk] = $q.Filter[$fk] }
+                    $flt["StartTime"] = $since
+                    [void]$fallbacks.Add([PSCustomObject]@{ Kind = [string]$q.Kind; Filter = $flt; LogName = [string]$q.Filter.LogName; ProviderName = [string]$q.Filter.ProviderName })
+                }
+                [void]$batchSpecs.Add([PSCustomObject]@{
+                    LogName    = [string]$b.LogName
+                    MaxEvents  = [int]$b.MaxEvents
+                    Xml        = (Build-ProblemEventBatchXml -LogName $b.LogName -Queries $bQueries -SinceUtc $sinceUtc)
+                    ProvToKind = $provToKind
+                    Fallbacks  = $fallbacks.ToArray()
+                })
+            }
+            $evState = [PSCustomObject]@{ Days = $days }
+            Start-UiAsyncJob -Slot "WinErrors" -ArgumentList @(, $batchSpecs.ToArray()) -State $evState -TimeoutMs 45000 -Work {
+                param([object[]]$Specs)
+                $snaps = [System.Collections.Generic.List[object]]::new()
+                $toSnap = {
+                    param($ev, [string]$kind)
+                    $props = @()
+                    try { $props = @($ev.Properties | ForEach-Object { [PSCustomObject]@{ Value = $_.Value } }) } catch { }
+                    $msg = ""
+                    try { $msg = [string]$ev.Message } catch { }
+                    $obj = [PSCustomObject]@{
+                        Kind         = $kind
+                        Id           = [int]$ev.Id
+                        LogName      = [string]$ev.LogName
+                        ProviderName = [string]$ev.ProviderName
+                        TimeCreated  = $ev.TimeCreated
+                        Message      = $msg
+                        Properties   = $props
+                    }
+                    try { $ev.Dispose() } catch { }
+                    return $obj
+                }
+                foreach ($spec in @($Specs)) {
+                    $batchOk = $false
+                    $events = @()
+                    try {
+                        $events = @(Get-WinEvent -FilterXml $spec.Xml -MaxEvents $spec.MaxEvents -ErrorAction Stop)
+                        $batchOk = $true
+                    } catch {
+                        if ($_.FullyQualifiedErrorId -match 'NoMatching') { $batchOk = $true }
+                    }
+                    if ($batchOk) {
+                        $kindCounts = @{}
+                        foreach ($ev in $events) {
+                            $kind = $spec.ProvToKind[([string]$ev.ProviderName).ToLowerInvariant()]
+                            if (-not $kind) { try { $ev.Dispose() } catch { }; continue }
+                            $cnt = if ($kindCounts.ContainsKey($kind)) { [int]$kindCounts[$kind] } else { 0 }
+                            if ($cnt -ge 300) { try { $ev.Dispose() } catch { }; continue }
+                            $kindCounts[$kind] = $cnt + 1
+                            [void]$snaps.Add((& $toSnap $ev $kind))
+                        }
+                        continue
+                    }
+                    foreach ($fb in @($spec.Fallbacks)) {
+                        $singleEvents = @()
+                        try { $singleEvents = @(Get-WinEvent -FilterHashtable $fb.Filter -MaxEvents 300 -ErrorAction Stop) } catch { }
+                        foreach ($ev in $singleEvents) { [void]$snaps.Add((& $toSnap $ev $fb.Kind)) }
+                    }
+                }
+                return $snaps.ToArray()
+            } -OnComplete {
+                param($out, $st)
+                $conv = [System.Collections.Generic.List[object]]::new()
+                foreach ($snap in @($out)) {
+                    if (-not $snap) { continue }
+                    try {
+                        $item = ConvertTo-ProblemEvent -EventRecord $snap -Kind $snap.Kind
+                        if ($item) { [void]$conv.Add($item) }
+                    } catch { Write-DiagnosticSkip -Source "EVENTS" -Context "Read event" -Target "$($snap.ProviderName) $($snap.Id)" -ErrorRecord $_ }
+                }
+                $sorted = @($conv.ToArray() | Sort-Object Time -Descending)
+                $Script:ProblemEventCache = [PSCustomObject]@{ Days = $st.Days; Time = [DateTime]::UtcNow; Items = $sorted }
+                Refresh-WindowsErrorsTab -PreloadedItems $sorted
+            } -OnError {
+                param($err, $st)
+                Write-DiagnosticLog -Level "WARN" -Source "EVENTS" -Message "Async Event Viewer read failed ($err); falling back synchronously."
+                $fallbackItems = @(Get-RecentProblemEvents -Days $st.Days -Force)
+                Refresh-WindowsErrorsTab -PreloadedItems $fallbackItems
+            }
+            return
+        }
     }
-    try { $items = @(Get-RecentProblemEvents -Days $days -Force:$Force) } finally { $Window.Cursor = $null }
     if ($groupFilter) { $items = @($items | Where-Object { $ProblemKindInfo[$_.Kind].Group -eq $groupFilter }) }
 
     # Apps the user chose to hide
@@ -24292,14 +26016,13 @@ $ThemeResources
     [void](Enable-DarkTitleBar $costWin)
     if ($ZeroHookLogo) { $costWin.Icon = $ZeroHookLogo }
 
-    $bc = New-Object System.Windows.Media.BrushConverter
     $overlayPanel = $costWin.FindName("OverlayCostCardsPanel")
     $bgPanel      = $costWin.FindName("BgCostCardsPanel")
     foreach ($entry in @(Get-KeepCostInfoEntries)) {
         $isOnPc = $presentSet.Contains([string]$entry.Label)
         $card = New-Object System.Windows.Controls.Border
-        $card.Background = $bc.ConvertFromString("#1C1C21")
-        $card.BorderBrush = $bc.ConvertFromString($(if ($isOnPc) { "#2B4A5E" } else { "#2C2C33" }))
+        $card.Background = (Get-CachedBrush "#1C1C21")
+        $card.BorderBrush = (Get-CachedBrush $(if ($isOnPc) { "#2B4A5E" } else { "#2C2C33" }))
         $card.BorderThickness = [System.Windows.Thickness]::new(1)
         $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
         $card.Padding = [System.Windows.Thickness]::new(14, 11, 14, 11)
@@ -24312,8 +26035,8 @@ $ThemeResources
         $hdr.LastChildFill = $false
 
         $badge = New-Object System.Windows.Controls.Border
-        $badge.Background = $bc.ConvertFromString($entry.BadgeBg)
-        $badge.BorderBrush = $bc.ConvertFromString($entry.BadgeBorder)
+        $badge.Background = (Get-CachedBrush $entry.BadgeBg)
+        $badge.BorderBrush = (Get-CachedBrush $entry.BadgeBorder)
         $badge.BorderThickness = [System.Windows.Thickness]::new(1)
         $badge.CornerRadius = [System.Windows.CornerRadius]::new(4)
         $badge.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
@@ -24322,7 +26045,7 @@ $ThemeResources
         $badgeTxt.Text = $entry.Badge
         $badgeTxt.FontSize = 11
         $badgeTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $badgeTxt.Foreground = $bc.ConvertFromString($entry.BadgeFg)
+        $badgeTxt.Foreground = (Get-CachedBrush $entry.BadgeFg)
         $badge.Child = $badgeTxt
         [System.Windows.Controls.DockPanel]::SetDock($badge, [System.Windows.Controls.Dock]::Right)
         [void]$hdr.Children.Add($badge)
@@ -24334,14 +26057,14 @@ $ThemeResources
         $titleTxt.Text = $entry.Label
         $titleTxt.FontSize = 14
         $titleTxt.FontWeight = [System.Windows.FontWeights]::Bold
-        $titleTxt.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $titleTxt.Foreground = (Get-CachedBrush "#FFFFFF")
         $titleTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$leftHdr.Children.Add($titleTxt)
 
         if ($isOnPc) {
             $pcPill = New-Object System.Windows.Controls.Border
-            $pcPill.Background = $bc.ConvertFromString("#0C2D3D")
-            $pcPill.BorderBrush = $bc.ConvertFromString("#0369A1")
+            $pcPill.Background = (Get-CachedBrush "#0C2D3D")
+            $pcPill.BorderBrush = (Get-CachedBrush "#0369A1")
             $pcPill.BorderThickness = [System.Windows.Thickness]::new(1)
             $pcPill.CornerRadius = [System.Windows.CornerRadius]::new(4)
             $pcPill.Padding = [System.Windows.Thickness]::new(6, 1, 6, 1)
@@ -24351,7 +26074,7 @@ $ThemeResources
             $pcTxt.Text = "On this PC"
             $pcTxt.FontSize = 10.5
             $pcTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $pcTxt.Foreground = $bc.ConvertFromString("#38BDF8")
+            $pcTxt.Foreground = (Get-CachedBrush "#38BDF8")
             $pcPill.Child = $pcTxt
             [void]$leftHdr.Children.Add($pcPill)
         }
@@ -24360,8 +26083,8 @@ $ThemeResources
 
         # Cost breakdown rows
         $rowsBox = New-Object System.Windows.Controls.Border
-        $rowsBox.Background = $bc.ConvertFromString("#141418")
-        $rowsBox.BorderBrush = $bc.ConvertFromString("#24242B")
+        $rowsBox.Background = (Get-CachedBrush "#141418")
+        $rowsBox.BorderBrush = (Get-CachedBrush "#24242B")
         $rowsBox.BorderThickness = [System.Windows.Thickness]::new(1)
         $rowsBox.CornerRadius = [System.Windows.CornerRadius]::new(5)
         $rowsBox.Padding = [System.Windows.Thickness]::new(10, 7, 10, 7)
@@ -24387,7 +26110,7 @@ $ThemeResources
             $kTxt.Text = [string]$pair.K
             $kTxt.FontSize = 12
             $kTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $kTxt.Foreground = $bc.ConvertFromString("#D4D4D8")
+            $kTxt.Foreground = (Get-CachedBrush "#D4D4D8")
             $kTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $kTxt.Margin = [System.Windows.Thickness]::new(0, $topPad, 12, 0)
             [System.Windows.Controls.Grid]::SetRow($kTxt, $rIdx)
@@ -24397,7 +26120,7 @@ $ThemeResources
             $vTxt = New-Object System.Windows.Controls.TextBlock
             $vTxt.Text = [string]$pair.V
             $vTxt.FontSize = 12
-            $vTxt.Foreground = $bc.ConvertFromString("#F4F4F5")
+            $vTxt.Foreground = (Get-CachedBrush "#F4F4F5")
             $vTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $vTxt.Margin = [System.Windows.Thickness]::new(0, $topPad, 0, 0)
             [System.Windows.Controls.Grid]::SetRow($vTxt, $rIdx)
@@ -24415,9 +26138,9 @@ $ThemeResources
         $whyTxt.Margin = [System.Windows.Thickness]::new(0, 7, 0, 0)
         $whyLbl = [System.Windows.Documents.Run]::new("Why: ")
         $whyLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $whyLbl.Foreground = $bc.ConvertFromString("#A1A1AA")
+        $whyLbl.Foreground = (Get-CachedBrush "#A1A1AA")
         $whyVal = [System.Windows.Documents.Run]::new($entry.Why)
-        $whyVal.Foreground = $bc.ConvertFromString("#A1A1AA")
+        $whyVal.Foreground = (Get-CachedBrush "#A1A1AA")
         $whyTxt.Inlines.Add($whyLbl)
         $whyTxt.Inlines.Add($whyVal)
         [void]$stack.Children.Add($whyTxt)
@@ -24430,9 +26153,9 @@ $ThemeResources
         $tipTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
         $tipLbl = [System.Windows.Documents.Run]::new("Tip: ")
         $tipLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $tipLbl.Foreground = $bc.ConvertFromString("#38BDF8")
+        $tipLbl.Foreground = (Get-CachedBrush "#38BDF8")
         $tipVal = [System.Windows.Documents.Run]::new($entry.Tip)
-        $tipVal.Foreground = $bc.ConvertFromString("#D4D4D8")
+        $tipVal.Foreground = (Get-CachedBrush "#D4D4D8")
         $tipTxt.Inlines.Add($tipLbl)
         $tipTxt.Inlines.Add($tipVal)
         [void]$stack.Children.Add($tipTxt)
@@ -24446,16 +26169,16 @@ $ThemeResources
             $noteTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
             $noteLbl = [System.Windows.Documents.Run]::new("Note: ")
             $noteLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $noteLbl.Foreground = $bc.ConvertFromString("#4ADE80")
+            $noteLbl.Foreground = (Get-CachedBrush "#4ADE80")
             $noteTxt.Inlines.Add($noteLbl)
             if ($entry.NotePrefix) {
                 $pRun = [System.Windows.Documents.Run]::new($entry.NotePrefix)
-                $pRun.Foreground = $bc.ConvertFromString("#D4D4D8")
+                $pRun.Foreground = (Get-CachedBrush "#D4D4D8")
                 $noteTxt.Inlines.Add($pRun)
             }
             if ($entry.NoteLinkText -and $entry.NoteLinkUrl) {
                 $hl = New-Object System.Windows.Documents.Hyperlink
-                $hl.Foreground = $bc.ConvertFromString("#38BDF8")
+                $hl.Foreground = (Get-CachedBrush "#38BDF8")
                 $hl.FontWeight = [System.Windows.FontWeights]::SemiBold
                 $hl.Cursor = [System.Windows.Input.Cursors]::Hand
                 $hl.Tag = [string]$entry.NoteLinkUrl
@@ -24464,13 +26187,14 @@ $ThemeResources
                 $hl.Add_Click({
                     param($linkSender, $e)
                     $e.Handled = $true
-                    try { Start-Process ([string]$linkSender.Tag) } catch { }
+                    $url = [string]$linkSender.Tag
+                    if ($url -match '^https://') { try { Start-Process $url } catch { } }
                 })
                 $noteTxt.Inlines.Add($hl)
             }
             if ($entry.NoteSuffix) {
                 $sRun = [System.Windows.Documents.Run]::new($entry.NoteSuffix)
-                $sRun.Foreground = $bc.ConvertFromString("#D4D4D8")
+                $sRun.Foreground = (Get-CachedBrush "#D4D4D8")
                 $noteTxt.Inlines.Add($sRun)
             }
             [void]$stack.Children.Add($noteTxt)
@@ -24495,6 +26219,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace ZeroHook
 {
@@ -25204,6 +26930,7 @@ namespace ZeroHook
 # Collects read-only gaming readiness checks (RAM XMP/EXPO, Monitor Hz, ReBAR, HAGS, Windowed/VRR, Power Plan,
 # Game Mode / Dual-CCD Ryzen, Core isolation / VBS, FTH, and WerSvc). Never changes anything; never throws.
 function Get-PcHealthCheckData {
+    param($Preloaded = $null)
     $items = [System.Collections.Generic.List[object]]::new()
     $addCard = {
         param([string]$Title, [string]$Status, [string]$Level, [string]$Summary, [string]$Tip)
@@ -25217,7 +26944,12 @@ function Get-PcHealthCheckData {
 
     # 1. RAM speed (XMP / EXPO) & channel layout
     try {
-        $sticks = @(Get-CimInstance -ClassName Win32_PhysicalMemory -Property Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType -ErrorAction Stop)
+        $sticks = if ($null -ne $Preloaded) {
+            if (-not $Preloaded.SticksOk) { throw "Win32_PhysicalMemory unavailable" }
+            @($Preloaded.Sticks)
+        } else {
+            @(Get-CimInstance -ClassName Win32_PhysicalMemory -Property Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType -ErrorAction Stop)
+        }
         if ($sticks.Count -gt 0) {
             $totalGb = [math]::Round((($sticks | Measure-Object -Property Capacity -Sum).Sum) / 1GB, 0)
             $speeds = @($sticks | ForEach-Object { if ($_.ConfiguredClockSpeed -and [int]$_.ConfiguredClockSpeed -gt 0) { [int]$_.ConfiguredClockSpeed } elseif ($_.Speed) { [int]$_.Speed } else { 0 } } | Where-Object { $_ -gt 0 })
@@ -25251,8 +26983,13 @@ function Get-PcHealthCheckData {
 
     # 2. Monitor refresh rate
     try {
-        Ensure-DisplayRefreshNative
-        $displays = @([ZeroHook.DisplayRefreshNative]::GetDisplays())
+        if ($null -ne $Preloaded) {
+            if (-not $Preloaded.DisplaysOk) { throw "Displays probe failed" }
+            $displays = @($Preloaded.Displays)
+        } else {
+            Ensure-DisplayRefreshNative
+            $displays = @([ZeroHook.DisplayRefreshNative]::GetDisplays())
+        }
         if ($displays.Count -gt 0) {
             $below = @($displays | Where-Object { $_.CurrentHz -gt 0 -and $_.MaxHzAtRes -gt ($_.CurrentHz + 5) })
             $descParts = @($displays | ForEach-Object {
@@ -25274,8 +27011,14 @@ function Get-PcHealthCheckData {
 
     # 3. Resizable BAR (ReBAR / SAM) - native SetupAPI + kernel PnP ResourceMap (no WMI)
     try {
-        Ensure-DisplayRefreshNative
-        $gpus = @([ZeroHook.DisplayRefreshNative]::GetPciGpuBars() | Where-Object { "$($_.Name)" -notmatch '(?i)Microsoft Basic Display Adapter' })
+        if ($null -ne $Preloaded) {
+            if (-not $Preloaded.GpuBarsOk) { throw "PCI BAR probe failed" }
+            $rawBars = @($Preloaded.GpuBars)
+        } else {
+            Ensure-DisplayRefreshNative
+            $rawBars = @([ZeroHook.DisplayRefreshNative]::GetPciGpuBars())
+        }
+        $gpus = @($rawBars | Where-Object { "$($_.Name)" -notmatch '(?i)Microsoft Basic Display Adapter' })
         $discrete = @($gpus | Where-Object { "$($_.PnpDeviceId)" -match '(?i)\\VEN_(10DE|1002|8086)&' -and "$($_.Name)" -notmatch $AmdBuiltInGraphicsPattern -and "$($_.Name)" -notmatch '(?i)Intel\(R\)\s+(UHD|Iris|HD)\s+Graphics|^Intel\(R\)\s+Graphics$' })
         $targetGpus = if ($discrete.Count -gt 0) { $discrete } else { $gpus }
         if ($targetGpus.Count -gt 0) {
@@ -25304,8 +27047,13 @@ function Get-PcHealthCheckData {
     # 4. Hardware-Accelerated GPU Scheduling (HAGS) - live dxgkrnl WDDM 2.7 caps + HwSchMode registry fallback
     $hagsDetected = $false
     try {
-        Ensure-DisplayRefreshNative
-        $hwAdapters = @([ZeroHook.DisplayRefreshNative]::GetGpuHags() | Where-Object { -not $_.IsSoftware })
+        $rawHags = if ($null -ne $Preloaded) {
+            if ($Preloaded.GpuHagsOk) { @($Preloaded.GpuHags) } else { @() }
+        } else {
+            Ensure-DisplayRefreshNative
+            @([ZeroHook.DisplayRefreshNative]::GetGpuHags())
+        }
+        $hwAdapters = @($rawHags | Where-Object { -not $_.IsSoftware })
         if ($hwAdapters.Count -gt 0) {
             $hagsDetected = $true
             $enAdapters = @($hwAdapters | Where-Object { $_.HwSchEnabled })
@@ -25341,8 +27089,12 @@ function Get-PcHealthCheckData {
     $autoHdrOn = ($dxRaw -match '(?i)AutoHDREnable=1')
     $gpuVrr = $null
     try {
-        Ensure-DisplayRefreshNative
-        $gpuVrr = [ZeroHook.DisplayRefreshNative]::GetGpuVrrStatus()
+        if ($null -ne $Preloaded) {
+            if ($Preloaded.GpuVrrOk) { $gpuVrr = $Preloaded.GpuVrr }
+        } else {
+            Ensure-DisplayRefreshNative
+            $gpuVrr = [ZeroHook.DisplayRefreshNative]::GetGpuVrrStatus()
+        }
     } catch {
         $gpuVrr = $null
         Write-DiagnosticSkip -Source "DIAG" -Context "Query GPU VRR status" -Target "DisplayRefreshNative" -ErrorRecord $_
@@ -25460,7 +27212,7 @@ function Get-PcHealthCheckData {
     }
 
     # 8. Core isolation (VBS / Memory integrity)
-    $vbs = Get-VbsStatusInfo
+    $vbs = if ($null -ne $Preloaded) { Get-VbsStatusInfo -PreloadedDg $Preloaded.DeviceGuard } else { Get-VbsStatusInfo }
     if ($vbs.Available) {
         if ($vbs.VbsRunning -or $vbs.HvciRunning) {
             & $addCard "Core isolation (VBS / HVCI)" "On" "Info" $vbs.SummaryText "VBS / Memory integrity adds ~2-5% CPU-bound overhead on recent CPUs (5-10%+ on older CPUs). Trade-off: turning it off lowers kernel-driver protection and some anti-cheats require it. See Guide > Tips & files."
@@ -25498,12 +27250,17 @@ function Get-PcHealthCheckData {
     # 11. Windows Page File (virtual memory)
     try {
         $pfAuto = $null
-        try {
-            $csPf = Get-CimInstance -ClassName Win32_ComputerSystem -Property AutomaticManagedPagefile -ErrorAction Stop
-            if ($csPf -and $null -ne $csPf.AutomaticManagedPagefile) { $pfAuto = [bool]$csPf.AutomaticManagedPagefile }
-        } catch { }
-        $pfUsages = @()
-        try { $pfUsages = @(Get-CimInstance -ClassName Win32_PageFileUsage -ErrorAction Stop) } catch { }
+        if ($null -ne $Preloaded) {
+            $pfAuto = $Preloaded.PfAuto
+            $pfUsages = @($Preloaded.PfUsages)
+        } else {
+            try {
+                $csPf = Get-CimInstance -ClassName Win32_ComputerSystem -Property AutomaticManagedPagefile -ErrorAction Stop
+                if ($csPf -and $null -ne $csPf.AutomaticManagedPagefile) { $pfAuto = [bool]$csPf.AutomaticManagedPagefile }
+            } catch { }
+            $pfUsages = @()
+            try { $pfUsages = @(Get-CimInstance -ClassName Win32_PageFileUsage -ErrorAction Stop) } catch { }
+        }
         $pfReg = @()
         $pfExisting = @()
         try {
@@ -25557,7 +27314,11 @@ function Get-PcHealthCheckData {
     # 12. Drive SMART / health status (native Windows Storage WMI + Win32_DiskDrive fallback)
     try {
         $pDisks = @()
-        try { $pDisks = @(Get-CimInstance -Namespace "root\Microsoft\Windows\Storage" -ClassName MSFT_PhysicalDisk -ErrorAction Stop) } catch { }
+        if ($null -ne $Preloaded) {
+            $pDisks = @($Preloaded.PhysicalDisks)
+        } else {
+            try { $pDisks = @(Get-CimInstance -Namespace "root\Microsoft\Windows\Storage" -ClassName MSFT_PhysicalDisk -ErrorAction Stop) } catch { }
+        }
         if ($pDisks.Count -gt 0) {
             $badDrives = [System.Collections.Generic.List[string]]::new()
             $ssdCnt = 0; $hddCnt = 0; $maxTemp = $null; $maxWear = $null
@@ -25575,7 +27336,11 @@ function Get-PcHealthCheckData {
                 elseif ($ops -contains 3) { [void]$issues.Add("Degraded") }
                 elseif ($ops -contains 6 -or $ops -contains 7) { [void]$issues.Add("Error") }
                 try {
-                    $rel = Get-CimAssociatedInstance -InputObject $dk -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop | Select-Object -First 1
+                    $rel = if ($null -ne $Preloaded -and $dk.PSObject.Properties['PreloadedRel']) {
+                        $dk.PreloadedRel
+                    } else {
+                        Get-CimAssociatedInstance -InputObject $dk -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop | Select-Object -First 1
+                    }
                     if ($rel) {
                         if ($null -ne $rel.Temperature -and [int]$rel.Temperature -gt 0 -and [int]$rel.Temperature -lt 150) {
                             $tVal = [int]$rel.Temperature
@@ -25621,7 +27386,11 @@ function Get-PcHealthCheckData {
             }
         } else {
             $wmiDisks = @()
-            try { $wmiDisks = @(Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction Stop) } catch { }
+            if ($null -ne $Preloaded) {
+                $wmiDisks = @($Preloaded.WmiDisks)
+            } else {
+                try { $wmiDisks = @(Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction Stop) } catch { }
+            }
             if ($wmiDisks.Count -gt 0) {
                 $badWmi = @($wmiDisks | Where-Object { "$($_.Status)" -and "$($_.Status)" -ine "OK" })
                 if ($badWmi.Count -gt 0) {
@@ -25655,26 +27424,96 @@ function Format-PcHealthCheckText {
 }
 
 function Refresh-PcHealthCheckTab {
+    param($Preloaded = $null, [int]$PreloadMs = -1)
     if (-not $HcPanel -or -not $TxtHcSummary) { return }
-    $bc = [System.Windows.Media.BrushConverter]::new()
-    $HcPanel.Children.Clear()
-    if ($TxtHcCopyNote) { $TxtHcCopyNote.Text = "" }
-    $TxtHcSummary.Text = "Checking hardware and Windows gaming settings..."
-    $TxtHcSummary.Foreground = $bc.ConvertFromString("#E4E4E7")
-    try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+    if (-not $PSBoundParameters.ContainsKey('Preloaded')) {
+        $HcPanel.Children.Clear()
+        if ($TxtHcCopyNote) { $TxtHcCopyNote.Text = "" }
+        $TxtHcSummary.Text = "Checking hardware and Windows gaming settings..."
+        $TxtHcSummary.Foreground = Get-CachedBrush "#E4E4E7"
+        $Script:PcHealthTabLoaded = $true
+        # Pre-compiled inside ZeroHook.exe (0ms); standalone .ps1 compiles once here so the background runspace sees the type
+        try { Ensure-DisplayRefreshNative } catch { }
+        $hcState = [PSCustomObject]@{ Sw = [System.Diagnostics.Stopwatch]::StartNew() }
+        Start-UiAsyncJob -Slot "Health" -State $hcState -TimeoutMs 30000 -Work {
+            $pre = [PSCustomObject]@{
+                SticksOk = $false; Sticks = @()
+                DisplaysOk = $false; Displays = @()
+                GpuBarsOk = $false; GpuBars = @()
+                GpuHagsOk = $false; GpuHags = @()
+                GpuVrrOk = $false; GpuVrr = $null
+                DeviceGuard = [PSCustomObject]@{ Ok = $false; Value = $null }
+                PfAuto = $null; PfUsages = @()
+                PhysicalDisks = @(); WmiDisks = @()
+            }
+            try {
+                $pre.Sticks = @(Get-CimInstance -ClassName Win32_PhysicalMemory -Property Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType -ErrorAction Stop)
+                $pre.SticksOk = $true
+            } catch { }
+            if ('ZeroHook.DisplayRefreshNative' -as [type]) {
+                try { $pre.Displays = @([ZeroHook.DisplayRefreshNative]::GetDisplays()); $pre.DisplaysOk = $true } catch { }
+                try { $pre.GpuBars = @([ZeroHook.DisplayRefreshNative]::GetPciGpuBars()); $pre.GpuBarsOk = $true } catch { }
+                try { $pre.GpuHags = @([ZeroHook.DisplayRefreshNative]::GetGpuHags()); $pre.GpuHagsOk = $true } catch { }
+                try { $pre.GpuVrr = [ZeroHook.DisplayRefreshNative]::GetGpuVrrStatus(); $pre.GpuVrrOk = $true } catch { }
+            }
+            try {
+                $dg = Get-CimInstance -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop | Select-Object -First 1
+                if ($dg) { $pre.DeviceGuard = [PSCustomObject]@{ Ok = $true; Value = $dg } }
+            } catch { }
+            try {
+                $csPf = Get-CimInstance -ClassName Win32_ComputerSystem -Property AutomaticManagedPagefile -ErrorAction Stop
+                if ($csPf -and $null -ne $csPf.AutomaticManagedPagefile) { $pre.PfAuto = [bool]$csPf.AutomaticManagedPagefile }
+            } catch { }
+            try { $pre.PfUsages = @(Get-CimInstance -ClassName Win32_PageFileUsage -ErrorAction Stop) } catch { }
+            try {
+                $pDisks = @(Get-CimInstance -Namespace "root\Microsoft\Windows\Storage" -ClassName MSFT_PhysicalDisk -ErrorAction Stop)
+                $diskOut = [System.Collections.Generic.List[object]]::new()
+                foreach ($dk in $pDisks) {
+                    $rel = $null
+                    try { $rel = Get-CimAssociatedInstance -InputObject $dk -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop | Select-Object -First 1 } catch { }
+                    [void]$diskOut.Add([PSCustomObject]@{
+                        FriendlyName      = $dk.FriendlyName
+                        DeviceId          = $dk.DeviceId
+                        MediaType         = $dk.MediaType
+                        BusType           = $dk.BusType
+                        HealthStatus      = $dk.HealthStatus
+                        OperationalStatus = @($dk.OperationalStatus)
+                        PreloadedRel      = $rel
+                    })
+                }
+                $pre.PhysicalDisks = $diskOut.ToArray()
+            } catch { }
+            if ($pre.PhysicalDisks.Count -eq 0) {
+                try { $pre.WmiDisks = @(Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction Stop) } catch { }
+            }
+            return $pre
+        } -OnComplete {
+            param($out, $st)
+            $preObj = if ($out.Count -gt 0) { $out[0] } else { $null }
+            $elapsed = if ($st -and $st.Sw) { [int]$st.Sw.ElapsedMilliseconds } else { -1 }
+            Refresh-PcHealthCheckTab -Preloaded $preObj -PreloadMs $elapsed
+        } -OnError {
+            param($err, $st)
+            Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "Async PC Health Check probe failed ($err); falling back synchronously."
+            Refresh-PcHealthCheckTab -Preloaded $null -PreloadMs -1
+        }
+        return
+    }
 
+    $HcPanel.Children.Clear()
     $hcSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $items = @(Get-PcHealthCheckData)
+    $items = @(Get-PcHealthCheckData -Preloaded $Preloaded)
     $hcSw.Stop()
+    $totalMs = if ($PreloadMs -ge 0) { $PreloadMs + [int]$hcSw.ElapsedMilliseconds } else { [int]$hcSw.ElapsedMilliseconds }
     $Script:PcHealthItems = $items
     $Script:PcHealthTabLoaded = $true
     $goodCnt = @($items | Where-Object { $_.Level -eq "Good" }).Count
     $warnCnt = @($items | Where-Object { $_.Level -eq "Warn" }).Count
     $infoCnt = @($items | Where-Object { $_.Level -in @("Info", "Unknown") }).Count
     $warnTitles = @($items | Where-Object { $_.Level -eq "Warn" } | ForEach-Object { "$($_.Title) ($($_.Status))" })
-    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "PC Health Check completed in $($hcSw.ElapsedMilliseconds)ms: $goodCnt good, $warnCnt warn, $infoCnt info$(if ($warnTitles.Count) { ' | Warnings: ' + ($warnTitles -join ', ') })."
+    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "PC Health Check completed in ${totalMs}ms: $goodCnt good, $warnCnt warn, $infoCnt info$(if ($warnTitles.Count) { ' | Warnings: ' + ($warnTitles -join ', ') })."
     $TxtHcSummary.Text = "$goodCnt good   |   $warnCnt worth checking   |   $infoCnt info"
-    $TxtHcSummary.Foreground = $bc.ConvertFromString($(if ($warnCnt -gt 0) { "#FBBF24" } else { "#4ADE80" }))
+    $TxtHcSummary.Foreground = Get-CachedBrush $(if ($warnCnt -gt 0) { "#FBBF24" } else { "#4ADE80" })
 
     # Show warnings first so actionable issues are immediately visible
     $ordered = @($items | Sort-Object @{ Expression = { switch ($_.Level) { "Warn" { 0 } "Info" { 1 } "Good" { 2 } default { 3 } } } })
@@ -25687,8 +27526,8 @@ function Refresh-PcHealthCheckTab {
             default { "#202026", "#3F3F46", "#A1A1AA" }
         }
         $card = New-Object System.Windows.Controls.Border
-        $card.Background = $bc.ConvertFromString("#1C1C21")
-        $card.BorderBrush = $bc.ConvertFromString($(if ($it.Level -eq "Warn") { "#854D0E" } else { "#2C2C33" }))
+        $card.Background = Get-CachedBrush "#1C1C21"
+        $card.BorderBrush = Get-CachedBrush $(if ($it.Level -eq "Warn") { "#854D0E" } else { "#2C2C33" })
         $card.BorderThickness = [System.Windows.Thickness]::new(1)
         $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
         $card.Padding = [System.Windows.Thickness]::new(14, 10, 14, 11)
@@ -25699,8 +27538,8 @@ function Refresh-PcHealthCheckTab {
 
         $hdr = New-Object System.Windows.Controls.DockPanel
         $pill = New-Object System.Windows.Controls.Border
-        $pill.Background = $bc.ConvertFromString($pillBg)
-        $pill.BorderBrush = $bc.ConvertFromString($pillBd)
+        $pill.Background = Get-CachedBrush $pillBg
+        $pill.BorderBrush = Get-CachedBrush $pillBd
         $pill.BorderThickness = [System.Windows.Thickness]::new(1)
         $pill.CornerRadius = [System.Windows.CornerRadius]::new(4)
         $pill.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
@@ -25709,7 +27548,7 @@ function Refresh-PcHealthCheckTab {
         $pTxt.Text = $it.Status
         $pTxt.FontSize = 11.5
         $pTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $pTxt.Foreground = $bc.ConvertFromString($pillFg)
+        $pTxt.Foreground = Get-CachedBrush $pillFg
         $pill.Child = $pTxt
         [void]$hdr.Children.Add($pill)
 
@@ -25717,7 +27556,7 @@ function Refresh-PcHealthCheckTab {
         $tTxt.Text = $it.Title
         $tTxt.FontSize = 13.5
         $tTxt.FontWeight = [System.Windows.FontWeights]::Bold
-        $tTxt.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $tTxt.Foreground = Get-CachedBrush "#FFFFFF"
         $tTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$hdr.Children.Add($tTxt)
         [void]$st.Children.Add($hdr)
@@ -25725,7 +27564,7 @@ function Refresh-PcHealthCheckTab {
         $sTxt = New-Object System.Windows.Controls.TextBlock
         $sTxt.Text = (Hide-Username $it.Summary)
         $sTxt.FontSize = 12
-        $sTxt.Foreground = $bc.ConvertFromString("#F4F4F5")
+        $sTxt.Foreground = Get-CachedBrush "#F4F4F5"
         $sTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $sTxt.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
         [void]$st.Children.Add($sTxt)
@@ -25734,7 +27573,7 @@ function Refresh-PcHealthCheckTab {
             $tipTxt = New-Object System.Windows.Controls.TextBlock
             $tipTxt.Text = $it.Tip
             $tipTxt.FontSize = 11.5
-            $tipTxt.Foreground = $bc.ConvertFromString("#A1A1AA")
+            $tipTxt.Foreground = Get-CachedBrush "#A1A1AA"
             $tipTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $tipTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
             [void]$st.Children.Add($tipTxt)
@@ -25757,6 +27596,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace ZeroHook.DpcBench
 {
@@ -26270,13 +28111,15 @@ function Stop-ActiveDpcTrace {
         } catch { }
         if ($ctx.SnapA) { try { $ctx.SnapA.Dispose() } catch { }; $ctx.SnapA = $null }
     }
+    $logmanExe = Join-Path ([Environment]::SystemDirectory) "logman.exe"
+    $wprExe = Join-Path ([Environment]::SystemDirectory) "wpr.exe"
     if ($ctx.TraceTool -eq "logman") {
-        try { [void](Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'stop "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 15000) } catch { }
+        try { [void](Invoke-HiddenProcess -FilePath $logmanExe -Arguments 'stop "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 15000) } catch { }
     } elseif ($ctx.TraceTool -eq "wpr") {
         if ($SaveEtl -and $ctx.EtlPath) {
-            try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-stop `"$($ctx.EtlPath)`" -skipPdbGen" -CaptureOutput -TimeoutMs 45000) } catch { }
+            try { [void](Invoke-HiddenProcess -FilePath $wprExe -Arguments "-stop `"$($ctx.EtlPath)`" -skipPdbGen" -CaptureOutput -TimeoutMs 45000) } catch { }
         } else {
-            try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-cancel" -CaptureOutput -TimeoutMs 15000) } catch { }
+            try { [void](Invoke-HiddenProcess -FilePath $wprExe -Arguments "-cancel" -CaptureOutput -TimeoutMs 15000) } catch { }
         }
     }
     $ctx.TraceTool = ""
@@ -26293,7 +28136,6 @@ function Stop-ActiveDpcTrace {
 function Complete-DpcLatencyCapture {
     if ($Script:DpcPollTimer) { $Script:DpcPollTimer.Stop() }
     $ctx = $Script:DpcCtx
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $snapB = $null
     try {
         $TxtDpcStatus.Text = "Stopping trace and analyzing drivers..."
@@ -26321,7 +28163,7 @@ function Complete-DpcLatencyCapture {
 
         if ($tRes -and $tRes.Count -gt 0) {
             $TxtDpcCardTimer.Text = ("{0:0} us / {1:0.00} ms" -f $tRes.P99ExtraUs, ($tRes.WorstExtraUs / 1000.0))
-            $TxtDpcCardTimer.Foreground = $bc.ConvertFromString($(if ($tRes.WorstExtraUs -ge 2000 -or $tRes.Over1000 -ge 5) { "#F87171" } elseif ($tRes.P99ExtraUs -ge 250 -or $tRes.Over500 -ge 3) { "#FBBF24" } else { "#4ADE80" }))
+            $TxtDpcCardTimer.Foreground = (Get-CachedBrush $(if ($tRes.WorstExtraUs -ge 2000 -or $tRes.Over1000 -ge 5) { "#F87171" } elseif ($tRes.P99ExtraUs -ge 250 -or $tRes.Over500 -ge 3) { "#FBBF24" } else { "#4ADE80" }))
             [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1.25 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
             $resPart = if ($tRes.TimerResMs -gt 0) { ("  |  System timer res: {0:0.000} ms" -f $tRes.TimerResMs) } else { "" }
             [void]$lines.Add(("   Samples: {0}{1}  |  Baseline median: {2:0.0} us" -f $tRes.Count, $resPart, $tRes.MedianUs))
@@ -26339,7 +28181,7 @@ function Complete-DpcLatencyCapture {
             }
             $share = if ($totIrq -gt 0) { [math]::Round(100.0 * $busiest.IrqPerSec / $totIrq, 0) } else { 0 }
             $TxtDpcCardCpu.Text = "CPU $($busiest.Cpu) ($share%)"
-            $TxtDpcCardCpu.Foreground = $bc.ConvertFromString($(if ($share -ge 65 -and $cpuRows.Length -ge 4) { "#FBBF24" } else { "#4ADE80" }))
+            $TxtDpcCardCpu.Foreground = (Get-CachedBrush $(if ($share -ge 65 -and $cpuRows.Length -ge 4) { "#FBBF24" } else { "#4ADE80" }))
             [void]$lines.Add("2. PER-CPU INTERRUPT & DPC LOAD")
             [void]$lines.Add(("   {0,-6} {1,7} {2,11} {3,12} {4,10} {5,11}" -f "CPU", "DPC %", "Interrupt %", "Int/s", "DPC/s", "Switches/s"))
             foreach ($cr in $cpuRows) {
@@ -26355,10 +28197,10 @@ function Complete-DpcLatencyCapture {
             if ($etlRes.WorstSpikes.Length -gt 0) {
                 $w = $etlRes.WorstSpikes[0]
                 $TxtDpcCardDriver.Text = ("{0} ({1:0} us {2})" -f $w.Driver, $w.Us, $w.Kind)
-                $TxtDpcCardDriver.Foreground = $bc.ConvertFromString($(if ($w.Us -ge 1000) { "#F87171" } elseif ($w.Us -ge 250) { "#FBBF24" } else { "#4ADE80" }))
+                $TxtDpcCardDriver.Foreground = (Get-CachedBrush $(if ($w.Us -ge 1000) { "#F87171" } elseif ($w.Us -ge 250) { "#FBBF24" } else { "#4ADE80" }))
             } else {
                 $TxtDpcCardDriver.Text = "Clean (< 100 us)"
-                $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#4ADE80")
+                $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#4ADE80")
             }
             [void]$lines.Add(("3. TOP DRIVERS BY DPC TIME (span {0:0.0} s, {1} kernel images, {2} events; limit: 100 us)" -f $etlRes.SpanSeconds, $etlRes.KernelImages, $etlRes.TotalEvents))
             if ($etlRes.TopDpc.Length -gt 0) {
@@ -26384,7 +28226,7 @@ function Complete-DpcLatencyCapture {
             }
         } else {
             $TxtDpcCardDriver.Text = "No kernel trace"
-            $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#FBBF24")
+            $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#FBBF24")
             [void]$lines.Add("3. PER-DRIVER DPC/ISR TRACE")
             [void]$lines.Add("   $(if ($etlRes -and $etlRes.Error) { $etlRes.Error } else { 'Kernel trace did not start (requires administrator and a free NT Kernel Logger or WPR session).' })")
         }
@@ -26395,12 +28237,12 @@ function Complete-DpcLatencyCapture {
         $BtnDpcSave.IsEnabled = $true
         if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
         $TxtDpcStatus.Text = "Done. Click 'Copy report' and paste it into any AI for an explanation."
-        $TxtDpcStatus.Foreground = $bc.ConvertFromString("#4ADE80")
-        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "DPC & Latency Check completed: duration=$($ctx.Seconds)s | trace=$(if ($ctx.TraceTool) { $ctx.TraceTool } else { 'none' }) | timer=$($TxtDpcCardTimer.Text) | worstDriver=$($TxtDpcCardDriver.Text) | busiestCpu=$($TxtDpcCardCpu.Text)"
+        $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
+        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "DPC & Latency Check completed: duration=$($ctx.Seconds)s | trace=$(if ($traceUsed) { $traceUsed } else { 'none' }) | timer=$($TxtDpcCardTimer.Text) | worstDriver=$($TxtDpcCardDriver.Text) | busiestCpu=$($TxtDpcCardCpu.Text)"
     } catch {
         [void](Write-DiagnosticError -Source "DIAG" -Context "Complete DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
         $TxtDpcStatus.Text = "Failed: $($_.Exception.Message)"
-        $TxtDpcStatus.Foreground = $bc.ConvertFromString("#F87171")
+        $TxtDpcStatus.Foreground = (Get-CachedBrush "#F87171")
         $TxtDpcOutput.Text = "DPC & Latency Check failed: $($_.Exception.Message)"
         if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
     } finally {
@@ -26426,15 +28268,19 @@ function Start-DpcLatencyMeasurement {
         try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
 
         $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
-        $ctx.EtlPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.etl"
-        $ctx.WprpPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.wprp"
+        $runId = [Guid]::NewGuid().ToString("N").Substring(0, 12)
+        $dpcTemp = Get-ProtectedTempDir
+        $ctx.EtlPath = Join-Path $dpcTemp "ZeroHook-DpcTrace-$stamp-$runId.etl"
+        $ctx.WprpPath = Join-Path $dpcTemp "ZeroHook-DpcTrace-$stamp-$runId.wprp"
         $ctx.TraceTool = ""
 
         # Try NT Kernel Logger via logman first; fall back to WPR if another profiler holds it
+        $logmanExe = Join-Path ([Environment]::SystemDirectory) "logman.exe"
+        $wprExe = Join-Path ([Environment]::SystemDirectory) "wpr.exe"
         try {
-            $q = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'query "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 5000
+            $q = Invoke-HiddenProcess -FilePath $logmanExe -Arguments 'query "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 5000
             if ($q.ExitCode -ne 0) {
-                $st = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments "start `"NT Kernel Logger`" -p `"Windows Kernel Trace`" `"(dpc,isr,img)`" -ct perf -bs 1024 -nb 64 512 -o `"$($ctx.EtlPath)`" -ets" -CaptureOutput -TimeoutMs 10000
+                $st = Invoke-HiddenProcess -FilePath $logmanExe -Arguments "start `"NT Kernel Logger`" -p `"Windows Kernel Trace`" `"(dpc,isr,img)`" -ct perf -bs 1024 -nb 64 512 -o `"$($ctx.EtlPath)`" -ets" -CaptureOutput -TimeoutMs 10000
                 if ($st.ExitCode -eq 0) { $ctx.TraceTool = "logman" }
             }
         } catch { }
@@ -26467,7 +28313,7 @@ function Start-DpcLatencyMeasurement {
 </WindowsPerformanceRecorder>
 "@
                 [System.IO.File]::WriteAllText($ctx.WprpPath, $wprXml, (New-Object System.Text.UTF8Encoding($false)))
-                $wst = Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-start `"$($ctx.WprpPath)!ZeroHookDpc`" -filemode" -CaptureOutput -TimeoutMs 10000
+                $wst = Invoke-HiddenProcess -FilePath $wprExe -Arguments "-start `"$($ctx.WprpPath)!ZeroHookDpc`" -filemode" -CaptureOutput -TimeoutMs 10000
                 if ($wst.ExitCode -eq 0) { $ctx.TraceTool = "wpr" }
             } catch { }
         }
@@ -26493,8 +28339,10 @@ function Start-DpcLatencyMeasurement {
     }
 }
 
+$Script:DpcTabInitialized = $false
 function Initialize-DpcLatencyTab {
-    if (-not $BtnDpcStart -or -not $CmbDpcSeconds) { return }
+    if ($Script:DpcTabInitialized -or -not $BtnDpcStart -or -not $CmbDpcSeconds) { return }
+    $Script:DpcTabInitialized = $true
     $Script:DpcDefaultStatusText = $TxtDpcStatus.Text
     $Script:DpcDefaultOutputText = $TxtDpcOutput.Text
 
@@ -26583,7 +28431,7 @@ function Initialize-DpcLatencyTab {
         try {
             [System.Windows.Clipboard]::SetText($ctx.ReportText)
             $TxtDpcStatus.Text = "Report copied to clipboard."
-            $TxtDpcStatus.Foreground = ([System.Windows.Media.BrushConverter]::new()).ConvertFromString("#4ADE80")
+            $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
         } catch { }
     })
 
@@ -26591,18 +28439,17 @@ function Initialize-DpcLatencyTab {
         $BtnDpcClear.Add_Click({
             $ctx = $Script:DpcCtx
             if ($ctx.Running) { return }
-            $bc = [System.Windows.Media.BrushConverter]::new()
             $ctx.ReportText = ""
             $TxtDpcOutput.Text = $Script:DpcDefaultOutputText
             $TxtDpcCardTimer.Text = "-"; $TxtDpcCardDriver.Text = "-"; $TxtDpcCardCpu.Text = "-"
-            $TxtDpcCardTimer.Foreground = $bc.ConvertFromString("#FFFFFF")
-            $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#FFFFFF")
-            $TxtDpcCardCpu.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $TxtDpcCardTimer.Foreground = (Get-CachedBrush "#FFFFFF")
+            $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#FFFFFF")
+            $TxtDpcCardCpu.Foreground = (Get-CachedBrush "#FFFFFF")
             $BtnDpcCopy.IsEnabled = $false
             $BtnDpcSave.IsEnabled = $false
             $BtnDpcClear.IsEnabled = $false
             $TxtDpcStatus.Text = $Script:DpcDefaultStatusText
-            $TxtDpcStatus.Foreground = $bc.ConvertFromString("#38BDF8")
+            $TxtDpcStatus.Foreground = (Get-CachedBrush "#38BDF8")
         })
     }
 
@@ -26618,7 +28465,7 @@ function Initialize-DpcLatencyTab {
             try {
                 [System.IO.File]::WriteAllText($dlg.FileName, $ctx.ReportText, (New-Object System.Text.UTF8Encoding($false)))
                 $TxtDpcStatus.Text = "Saved to $(Hide-Username $dlg.FileName)"
-                $TxtDpcStatus.Foreground = ([System.Windows.Media.BrushConverter]::new()).ConvertFromString("#4ADE80")
+                $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
             } catch {
                 [void](Show-ZeroHookMessage -Title "Save report" -Kind Error -Heading "Could not save file" -Text "$($_.Exception.Message)")
             }
@@ -26630,6 +28477,7 @@ function Initialize-DpcLatencyTab {
 # Inspects active PCI GPU, NIC, NVMe/Storage, USB host and Audio controllers under
 # HKLM:\SYSTEM\CurrentControlSet\Enum\PCI\*\*\Device Parameters\Interrupt Management. Never modifies registry.
 function Get-MsiInterruptDevices {
+    param($PresentIds = $null, [switch]$SkipCim)
     $classLabels = @{
         "{4d36e968-e325-11ce-bfc1-08002be10318}" = "GPU"
         "{4d36e972-e325-11ce-bfc1-08002be10318}" = "Network"
@@ -26648,76 +28496,111 @@ function Get-MsiInterruptDevices {
     }
     $prioNames = @{ 0 = "Undefined"; 1 = "Low"; 2 = "Normal"; 3 = "High" }
 
-    # Prefer present PCI devices via Win32_PnPEntity when CIM is reachable; otherwise fall back to all PCI enum keys
-    $presentIds = $null
-    try {
-        $pnp = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%' AND Status = 'OK'" -ErrorAction Stop)
-        if ($pnp.Count -gt 0) {
-            $presentIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            foreach ($p in $pnp) { if ($p.PNPDeviceID) { [void]$presentIds.Add([string]$p.PNPDeviceID) } }
-        }
-    } catch { }
-
-    $out = [System.Collections.Generic.List[object]]::new()
-    $pciRoot = "HKLM:\SYSTEM\CurrentControlSet\Enum\PCI"
-    if (-not (Test-Path -LiteralPath $pciRoot)) { return @() }
-    foreach ($venKey in @(Get-ChildItem -LiteralPath $pciRoot -ErrorAction SilentlyContinue)) {
-        foreach ($instKey in @(Get-ChildItem -LiteralPath $venKey.PSPath -ErrorAction SilentlyContinue)) {
-            $pnpId = "PCI\$($venKey.PSChildName)\$($instKey.PSChildName)"
-            if ($null -ne $presentIds -and -not $presentIds.Contains($pnpId)) { continue }
-            $clsGuid = "$($instKey.GetValue('ClassGUID'))".ToLowerInvariant()
-            if (-not $classLabels.ContainsKey($clsGuid)) { continue }
-            $cat = $classLabels[$clsGuid]
-            $rawName = "$($instKey.GetValue('FriendlyName'))"
-            if (-not $rawName) { $rawName = "$($instKey.GetValue('DeviceDesc'))" }
-            if ($rawName -match '^@[^;]+;(.+)$') { $rawName = $Matches[1] }
-            elseif ($rawName -match ';(.+)$' -and $rawName -notmatch ';\([^)]+\)$') { $rawName = $Matches[1] }
-            # Decode INF format-string descriptions like "%1 USB %2 eXtensible Host Controller - %3 (Microsoft);(AMD,3.10,1.20)"
-            if ($rawName -match '^(.+?);\(([^)]+)\)$') {
-                $tpl = $Matches[1]
-                $tplArgs = $Matches[2] -split ','
-                for ($ai = 0; $ai -lt $tplArgs.Count; $ai++) {
-                    $tpl = $tpl.Replace("%$($ai + 1)", $tplArgs[$ai].Trim())
-                }
-                $rawName = $tpl
-            }
-            $rawName = $rawName.Trim()
-            if (-not $rawName) { continue }
-            # Under USB class, keep host controllers only (skip hubs/composite devices which don't have PCI MSI)
-            if ($cat -eq "USB" -and $rawName -notmatch '(?i)Host Controller|xHCI|eHCI|oHCI|uHCI') { continue }
-
-            $irqRoot = "$($instKey.PSPath)\Device Parameters\Interrupt Management"
-            $msiPath = "$irqRoot\MessageSignaledInterruptProperties"
-            $affPath = "$irqRoot\Affinity Policy"
-            $msiSup = Get-RegistryValueFast -Path $msiPath -Name "MSISupported"
-            $msiLim = Get-RegistryValueFast -Path $msiPath -Name "MessageNumberLimit"
-            $msiOn = ($null -ne $msiSup -and [int]$msiSup -eq 1)
-            $msiText = if ($msiOn) {
-                if ($null -ne $msiLim -and [int]$msiLim -gt 0) { "MSI ON (limit $([int]$msiLim))" } else { "MSI ON" }
-            } elseif ($null -ne $msiSup) { "Line IRQ (MSI off)" } else { "Line IRQ (default)" }
-
-            $polVal = Get-RegistryValueFast -Path $affPath -Name "DevicePolicy"
-            $prioVal = Get-RegistryValueFast -Path $affPath -Name "DevicePriority"
-            $maskBytes = Get-RegistryValueFast -Path $affPath -Name "AssignmentSetOverride"
-            $polText = if ($null -ne $polVal -and $policyNames.ContainsKey([int]$polVal)) { $policyNames[[int]$polVal] } elseif ($null -ne $polVal) { "Policy $([int]$polVal)" } else { "Default (OS managed)" }
-            if ($maskBytes -is [byte[]] -and $maskBytes.Length -gt 0) {
-                $cores = [System.Collections.Generic.List[int]]::new()
-                for ($bi = 0; $bi -lt $maskBytes.Length; $bi++) {
-                    $bv = [int]$maskBytes[$bi]
-                    for ($bit = 0; $bit -lt 8; $bit++) {
-                        if (($bv -band (1 -shl $bit)) -ne 0) { [void]$cores.Add($bi * 8 + $bit) }
-                    }
-                }
-                if ($cores.Count -gt 0) { $polText += " [CPU $($cores -join ', ')]" }
-            }
-            if ($null -ne $prioVal -and $prioNames.ContainsKey([int]$prioVal) -and [int]$prioVal -ne 0) {
-                $polText += " ($($prioNames[[int]$prioVal]) prio)"
-            }
-            [void]$out.Add([PSCustomObject]@{
-                Category = $cat; Name = $rawName; MsiOn = $msiOn; MsiText = $msiText; PolicyText = $polText; PnpId = $pnpId
-            })
+    # Prefer present PCI devices via Win32_PnPEntity when CIM is reachable; otherwise fall back to all PCI enum keys.
+    # Always build a fresh OrdinalIgnoreCase HashSet here so callers passing string[] or unwrapped collections stay case-insensitive.
+    $presentSet = $null
+    if ($null -ne $PresentIds) {
+        $presentArr = @($PresentIds | Where-Object { $_ })
+        if ($presentArr.Count -gt 0) {
+            $presentSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($pidVal in $presentArr) { [void]$presentSet.Add([string]$pidVal) }
         }
     }
+    if (-not $SkipCim -and $null -eq $presentSet) {
+        try {
+            $pnp = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%' AND Status = 'OK'" -Property PNPDeviceID -ErrorAction Stop)
+            if ($pnp.Count -gt 0) {
+                $presentSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($p in $pnp) { if ($p.PNPDeviceID) { [void]$presentSet.Add([string]$p.PNPDeviceID) } }
+            }
+        } catch { }
+    }
+
+    $out = [System.Collections.Generic.List[object]]::new()
+    # Direct .NET registry walk (~13ms vs ~177ms with nested PowerShell Get-ChildItem)
+    $pciKey = $null
+    try {
+        $pciKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Enum\PCI")
+        if (-not $pciKey) { return @() }
+        foreach ($venName in $pciKey.GetSubKeyNames()) {
+            $venKey = $null
+            try {
+                $venKey = $pciKey.OpenSubKey($venName)
+                if (-not $venKey) { continue }
+                foreach ($instName in $venKey.GetSubKeyNames()) {
+                    $pnpId = "PCI\$venName\$instName"
+                    if ($null -ne $presentSet -and -not $presentSet.Contains($pnpId)) { continue }
+                    $instKey = $null
+                    try {
+                        $instKey = $venKey.OpenSubKey($instName)
+                        if (-not $instKey) { continue }
+                        $clsGuid = "$($instKey.GetValue('ClassGUID'))".ToLowerInvariant()
+                        if (-not $classLabels.ContainsKey($clsGuid)) { continue }
+                        $cat = $classLabels[$clsGuid]
+                        $rawName = "$($instKey.GetValue('FriendlyName'))"
+                        if (-not $rawName) { $rawName = "$($instKey.GetValue('DeviceDesc'))" }
+                        if ($rawName -match '^@[^;]+;(.+)$') { $rawName = $Matches[1] }
+                        elseif ($rawName -match ';(.+)$' -and $rawName -notmatch ';\([^)]+\)$') { $rawName = $Matches[1] }
+                        # Decode INF format-string descriptions like "%1 USB %2 eXtensible Host Controller - %3 (Microsoft);(AMD,3.10,1.20)"
+                        if ($rawName -match '^(.+?);\(([^)]+)\)$') {
+                            $tpl = $Matches[1]
+                            $tplArgs = $Matches[2] -split ','
+                            for ($ai = 0; $ai -lt $tplArgs.Count; $ai++) {
+                                $tpl = $tpl.Replace("%$($ai + 1)", $tplArgs[$ai].Trim())
+                            }
+                            $rawName = $tpl
+                        }
+                        $rawName = $rawName.Trim()
+                        if (-not $rawName) { continue }
+                        # Under USB class, keep host controllers only (skip hubs/composite devices which don't have PCI MSI)
+                        if ($cat -eq "USB" -and $rawName -notmatch '(?i)Host Controller|xHCI|eHCI|oHCI|uHCI') { continue }
+
+                        $msiSup = $null; $msiLim = $null
+                        $msiSub = $null
+                        try {
+                            $msiSub = $instKey.OpenSubKey("Device Parameters\Interrupt Management\MessageSignaledInterruptProperties")
+                            if ($msiSub) {
+                                $msiSup = $msiSub.GetValue("MSISupported")
+                                $msiLim = $msiSub.GetValue("MessageNumberLimit")
+                            }
+                        } catch { } finally { if ($msiSub) { $msiSub.Dispose() } }
+                        $msiOn = ($null -ne $msiSup -and [int]$msiSup -eq 1)
+                        $msiText = if ($msiOn) {
+                            if ($null -ne $msiLim -and [int]$msiLim -gt 0) { "MSI ON (limit $([int]$msiLim))" } else { "MSI ON" }
+                        } elseif ($null -ne $msiSup) { "Line IRQ (MSI off)" } else { "Line IRQ (default)" }
+
+                        $polVal = $null; $prioVal = $null; $maskBytes = $null
+                        $affSub = $null
+                        try {
+                            $affSub = $instKey.OpenSubKey("Device Parameters\Interrupt Management\Affinity Policy")
+                            if ($affSub) {
+                                $polVal = $affSub.GetValue("DevicePolicy")
+                                $prioVal = $affSub.GetValue("DevicePriority")
+                                $maskBytes = $affSub.GetValue("AssignmentSetOverride")
+                            }
+                        } catch { } finally { if ($affSub) { $affSub.Dispose() } }
+                        $polText = if ($null -ne $polVal -and $policyNames.ContainsKey([int]$polVal)) { $policyNames[[int]$polVal] } elseif ($null -ne $polVal) { "Policy $([int]$polVal)" } else { "Default (OS managed)" }
+                        if ($maskBytes -is [byte[]] -and $maskBytes.Length -gt 0) {
+                            $cores = [System.Collections.Generic.List[int]]::new()
+                            for ($bi = 0; $bi -lt $maskBytes.Length; $bi++) {
+                                $bv = [int]$maskBytes[$bi]
+                                for ($bit = 0; $bit -lt 8; $bit++) {
+                                    if (($bv -band (1 -shl $bit)) -ne 0) { [void]$cores.Add($bi * 8 + $bit) }
+                                }
+                            }
+                            if ($cores.Count -gt 0) { $polText += " [CPU $($cores -join ', ')]" }
+                        }
+                        if ($null -ne $prioVal -and $prioNames.ContainsKey([int]$prioVal) -and [int]$prioVal -ne 0) {
+                            $polText += " ($($prioNames[[int]$prioVal]) prio)"
+                        }
+                        [void]$out.Add([PSCustomObject]@{
+                            Category = $cat; Name = $rawName; MsiOn = $msiOn; MsiText = $msiText; PolicyText = $polText; PnpId = $pnpId
+                        })
+                    } catch { } finally { if ($instKey) { $instKey.Dispose() } }
+                }
+            } catch { } finally { if ($venKey) { $venKey.Dispose() } }
+        }
+    } catch { } finally { if ($pciKey) { $pciKey.Dispose() } }
     $catOrder = @{ "GPU" = 0; "Network" = 1; "Storage" = 2; "USB" = 3; "Audio" = 4 }
     return @($out.ToArray() | Sort-Object @{ Expression = { $catOrder[$_.Category] } }, Name)
 }
@@ -26734,29 +28617,51 @@ function Format-MsiInterruptText {
 }
 
 function Refresh-MsiAffinityTab {
+    param($PreloadedPresentIds = $null, [int]$PreloadMs = -1)
     if (-not $MsiPanel -or -not $TxtMsiSummary) { return }
-    $bc = [System.Windows.Media.BrushConverter]::new()
-    $MsiPanel.Children.Clear()
-    if ($TxtMsiNote) { $TxtMsiNote.Text = "" }
-    $TxtMsiSummary.Text = "Reading PCI devices..."
-    $TxtMsiSummary.Foreground = $bc.ConvertFromString("#E4E4E7")
-    try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+    if (-not $PSBoundParameters.ContainsKey('PreloadedPresentIds')) {
+        $MsiPanel.Children.Clear()
+        if ($TxtMsiNote) { $TxtMsiNote.Text = "" }
+        $TxtMsiSummary.Text = "Reading PCI devices..."
+        $TxtMsiSummary.Foreground = Get-CachedBrush "#E4E4E7"
+        $Script:MsiTabLoaded = $true
+        $msiState = [PSCustomObject]@{ Sw = [System.Diagnostics.Stopwatch]::StartNew() }
+        Start-UiAsyncJob -Slot "Msi" -State $msiState -TimeoutMs 20000 -Work {
+            $ids = @()
+            try {
+                $pnp = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%' AND Status = 'OK'" -Property PNPDeviceID -ErrorAction Stop)
+                $ids = @($pnp | Where-Object { $_.PNPDeviceID } | ForEach-Object { [string]$_.PNPDeviceID })
+            } catch { }
+            [PSCustomObject]@{ PresentIds = $ids }
+        } -OnComplete {
+            param($out, $st)
+            $idsObj = if ($out.Count -gt 0 -and $out[0] -and @($out[0].PresentIds).Count -gt 0) { @($out[0].PresentIds) } else { $null }
+            $elapsed = if ($st -and $st.Sw) { [int]$st.Sw.ElapsedMilliseconds } else { -1 }
+            Refresh-MsiAffinityTab -PreloadedPresentIds $idsObj -PreloadMs $elapsed
+        } -OnError {
+            param($err, $st)
+            Refresh-MsiAffinityTab -PreloadedPresentIds $null -PreloadMs -1
+        }
+        return
+    }
 
+    $MsiPanel.Children.Clear()
     $msiSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $devs = @(Get-MsiInterruptDevices)
+    $devs = @(Get-MsiInterruptDevices -PresentIds $PreloadedPresentIds -SkipCim)
     $msiSw.Stop()
+    $totalMs = if ($PreloadMs -ge 0) { $PreloadMs + [int]$msiSw.ElapsedMilliseconds } else { [int]$msiSw.ElapsedMilliseconds }
     $Script:MsiDevices = $devs
     $Script:MsiTabLoaded = $true
     $msiOnCnt = @($devs | Where-Object { $_.MsiOn }).Count
     $irqCnt = $devs.Count - $msiOnCnt
-    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "MSI Mode check completed in $($msiSw.ElapsedMilliseconds)ms: $($devs.Count) PCI devices ($msiOnCnt MSI, $irqCnt legacy Line IRQ)."
+    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "MSI Mode check completed in ${totalMs}ms: $($devs.Count) PCI devices ($msiOnCnt MSI, $irqCnt legacy Line IRQ)."
     $TxtMsiSummary.Text = "$($devs.Count) PCI devices   |   $msiOnCnt using MSI   |   $irqCnt using legacy Line IRQ"
-    $TxtMsiSummary.Foreground = $bc.ConvertFromString($(if ($irqCnt -gt 0) { "#FBBF24" } else { "#4ADE80" }))
+    $TxtMsiSummary.Foreground = Get-CachedBrush $(if ($irqCnt -gt 0) { "#FBBF24" } else { "#4ADE80" })
 
     if ($devs.Count -eq 0) {
         $empty = New-Object System.Windows.Controls.TextBlock
         $empty.Text = "No PCI GPU, network, storage, USB or audio controllers could be enumerated."
-        $empty.Foreground = $bc.ConvertFromString("#A1A1AA")
+        $empty.Foreground = Get-CachedBrush "#A1A1AA"
         $empty.Margin = [System.Windows.Thickness]::new(4, 8, 4, 8)
         [void]$MsiPanel.Children.Add($empty)
         return
@@ -26775,7 +28680,7 @@ function Refresh-MsiAffinityTab {
         $ht = New-Object System.Windows.Controls.TextBlock
         $ht.Text = $hdrLabels[$hi]
         $ht.FontSize = 10.5; $ht.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $ht.Foreground = $bc.ConvertFromString("#71717A")
+        $ht.Foreground = Get-CachedBrush "#71717A"
         if ($hi -eq 0) { $ht.MinWidth = 72; $ht.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0) }
         elseif ($hi -eq 1) { $ht.Margin = [System.Windows.Thickness]::new(0, 0, 28, 0) }
         elseif ($hi -eq 2) { $ht.MinWidth = 148; $ht.Margin = [System.Windows.Thickness]::new(0, 0, 20, 0) }
@@ -26786,8 +28691,8 @@ function Refresh-MsiAffinityTab {
 
     foreach ($d in $devs) {
         $card = New-Object System.Windows.Controls.Border
-        $card.Background = $bc.ConvertFromString("#1C1C21")
-        $card.BorderBrush = $bc.ConvertFromString($(if (-not $d.MsiOn) { "#854D0E" } else { "#2C2C33" }))
+        $card.Background = Get-CachedBrush "#1C1C21"
+        $card.BorderBrush = Get-CachedBrush $(if (-not $d.MsiOn) { "#854D0E" } else { "#2C2C33" })
         $card.BorderThickness = [System.Windows.Thickness]::new(1)
         $card.CornerRadius = [System.Windows.CornerRadius]::new(6)
         $card.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
@@ -26803,7 +28708,7 @@ function Refresh-MsiAffinityTab {
         $catTxt = New-Object System.Windows.Controls.TextBlock
         $catTxt.Text = $d.Category
         $catTxt.FontSize = 11.5; $catTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $catTxt.Foreground = $bc.ConvertFromString("#38BDF8")
+        $catTxt.Foreground = Get-CachedBrush "#38BDF8"
         $catTxt.MinWidth = 72
         $catTxt.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
         $catTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -26813,7 +28718,7 @@ function Refresh-MsiAffinityTab {
         $nameTxt = New-Object System.Windows.Controls.TextBlock
         $nameTxt.Text = $d.Name
         $nameTxt.FontSize = 12.5; $nameTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $nameTxt.Foreground = $bc.ConvertFromString("#F4F4F5")
+        $nameTxt.Foreground = Get-CachedBrush "#F4F4F5"
         $nameTxt.MaxWidth = 520
         $nameTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $nameTxt.Margin = [System.Windows.Thickness]::new(0, 0, 28, 0)
@@ -26822,8 +28727,8 @@ function Refresh-MsiAffinityTab {
         [void]$g.Children.Add($nameTxt)
 
         $msiPill = New-Object System.Windows.Controls.Border
-        $msiPill.Background = $bc.ConvertFromString($(if ($d.MsiOn) { "#102A1E" } else { "#2A2410" }))
-        $msiPill.BorderBrush = $bc.ConvertFromString($(if ($d.MsiOn) { "#166534" } else { "#854D0E" }))
+        $msiPill.Background = Get-CachedBrush $(if ($d.MsiOn) { "#102A1E" } else { "#2A2410" })
+        $msiPill.BorderBrush = Get-CachedBrush $(if ($d.MsiOn) { "#166534" } else { "#854D0E" })
         $msiPill.BorderThickness = [System.Windows.Thickness]::new(1)
         $msiPill.CornerRadius = [System.Windows.CornerRadius]::new(4)
         $msiPill.Padding = [System.Windows.Thickness]::new(7, 2, 7, 2)
@@ -26832,14 +28737,14 @@ function Refresh-MsiAffinityTab {
         $msiPill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $msiTxt = New-Object System.Windows.Controls.TextBlock
         $msiTxt.Text = $d.MsiText; $msiTxt.FontSize = 11; $msiTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $msiTxt.Foreground = $bc.ConvertFromString($(if ($d.MsiOn) { "#4ADE80" } else { "#FBBF24" }))
+        $msiTxt.Foreground = Get-CachedBrush $(if ($d.MsiOn) { "#4ADE80" } else { "#FBBF24" })
         $msiPill.Child = $msiTxt
         [System.Windows.Controls.Grid]::SetColumn($msiPill, 2)
         [void]$g.Children.Add($msiPill)
 
         $polTxt = New-Object System.Windows.Controls.TextBlock
         $polTxt.Text = $d.PolicyText
-        $polTxt.FontSize = 11.5; $polTxt.Foreground = $bc.ConvertFromString("#D4D4D8")
+        $polTxt.FontSize = 11.5; $polTxt.Foreground = Get-CachedBrush "#D4D4D8"
         $polTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $polTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [System.Windows.Controls.Grid]::SetColumn($polTxt, 3)
@@ -26853,7 +28758,6 @@ function Refresh-MsiAffinityTab {
 function Switch-PcDiagSubTab {
     param([string]$SubTab, [switch]$NoLoad)
     $Script:PcDiagActiveSubTab = $SubTab
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $map = @{
         "Health" = @{ Btn = $BtnDiagTabHealth; Panel = $PnlDiagHealth; Accent = "#4ADE80" }
         "Dpc"    = @{ Btn = $BtnDiagTabDpc;    Panel = $PnlDiagDpc;    Accent = "#38BDF8" }
@@ -26865,9 +28769,9 @@ function Switch-PcDiagSubTab {
         $p = $map[$k].Panel
         if ($p) { $p.Visibility = if ($isAct) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
         if ($b) {
-            $b.Background  = $bc.ConvertFromString($(if ($isAct) { "#26262C" } else { "Transparent" }))
-            $b.BorderBrush = $bc.ConvertFromString($(if ($isAct) { $map[$k].Accent } else { "Transparent" }))
-            $b.Foreground  = $bc.ConvertFromString($(if ($isAct) { $map[$k].Accent } else { "#9CA3AF" }))
+            $b.Background  = Get-CachedBrush $(if ($isAct) { "#26262C" } else { "Transparent" })
+            $b.BorderBrush = Get-CachedBrush $(if ($isAct) { $map[$k].Accent } else { "Transparent" })
+            $b.Foreground  = Get-CachedBrush $(if ($isAct) { $map[$k].Accent } else { "#9CA3AF" })
         }
     }
     if ($NoLoad) { return }
@@ -27173,16 +29077,15 @@ $ThemeResources
     $countText    = $picker.FindName("TxtPickCount")
     $btnConfirm   = $picker.FindName("BtnConfirm")
     $btnConfirm.Content = $ConfirmLabel
-    $btnConfirm.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString($ConfirmColor)
+    $btnConfirm.Background = (Get-CachedBrush $ConfirmColor)
 
     $entries = [System.Collections.Generic.List[object]]::new()
     $groups  = [System.Collections.Generic.List[object]]::new()
     $blockedTotal = @($Candidates | Where-Object { $_.IsBlocked }).Count
-    $pickerBc = [System.Windows.Media.BrushConverter]::new()
-    $brushActiveBg = $pickerBc.ConvertFromString("#3A1D1D"); $brushActiveBg.Freeze()
-    $brushItemName = $pickerBc.ConvertFromString("#E4E4E7"); $brushItemName.Freeze()
-    $brushItemSub  = $pickerBc.ConvertFromString("#7C7C86"); $brushItemSub.Freeze()
-    $brushSepBg    = $pickerBc.ConvertFromString("#2C2C33"); $brushSepBg.Freeze()
+    $brushActiveBg = (Get-CachedBrush "#3A1D1D"); $brushActiveBg.Freeze()
+    $brushItemName = (Get-CachedBrush "#E4E4E7"); $brushItemName.Freeze()
+    $brushItemSub  = (Get-CachedBrush "#7C7C86"); $brushItemSub.Freeze()
+    $brushSepBg    = (Get-CachedBrush "#2C2C33"); $brushSepBg.Freeze()
 
     $updateState = {
         $checked = 0
@@ -28623,10 +30526,13 @@ function Update-Dashboard {
     )
     $steps = [System.Collections.Generic.List[string]]::new()
     $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
-    # Launch: the progress bar moves one step per part of the scan and names the next part
-    $scanNext = @{ Store = "Reading scheduled tasks"; ReadTasks = "Checking Auto-Run"; AutoRunTask = "Checking overlay DLLs"
-                   DLLs = "Checking Vulkan layers"; Vulkan = "Checking services"; Services = "Checking startup apps"
-                   Startup = "Checking apps running in the background"; Launchers = "Checking Windows settings"; WindowsPolicies = "Building the log" }
+    # Launch: the progress bar moves one step per part of the scan and names the next part.
+    # DLLs/Vulkan/Services/Launchers/WindowsPolicies run before ReadTasks so the parallel background
+    # Get-ScheduledTask prewarm finishes while they run (cutting ~550ms from Window ready).
+    $scanNext = @{ Store = "Checking overlay DLLs"; DLLs = "Checking Vulkan layers"; Vulkan = "Checking services"
+                   Services = "Checking apps running in the background"; Launchers = "Checking Windows settings"
+                   WindowsPolicies = "Reading scheduled tasks"; ReadTasks = "Checking Auto-Run"
+                   AutoRunTask = "Checking startup apps"; Startup = "Building the log" }
     $scanStoreFirst = ($RefreshStore -or (-not $Script:StoreScanCompleted))
     $hasScan = ($null -ne $Script:ScanData -and $Script:ScanData.Count -gt 0)
     $partial = $PSBoundParameters.ContainsKey('RefreshKinds') -and (-not $Progressive) -and (-not $RefreshStore) -and $hasScan
@@ -28638,7 +30544,7 @@ function Update-Dashboard {
     # A hashtable, because & $step runs in its own scope and a plain counter would be reset each time
     $scanState = @{ Done = 0 }
     if ($Progressive) {
-        $firstText = if ($scanStoreFirst) { "Finding your installed games" } else { "Reading scheduled tasks" }
+        $firstText = if ($scanStoreFirst) { "Finding your installed games" } else { "Checking overlay DLLs" }
         Start-UiProgress -Text "Scanning: $firstText..." -Total ($(if ($scanStoreFirst) { 9 } else { 8 }))
     }
     $step = {
@@ -28660,24 +30566,6 @@ function Update-Dashboard {
     }
 
     $scanSw = [System.Diagnostics.Stopwatch]::StartNew()
-    # One read of all scheduled tasks serves both the Auto-Run card and the startup card.
-    # Get-ScheduledTask -TaskName lists every task internally too, so asking twice cost ~0.4 s.
-    $canReuseTasks = ($hasScan -and $Script:ScanData.ContainsKey("AllTasks") -and $null -ne $Script:ScanData.AllTasks)
-    $scanTasks = if ($partial) { (-not $canReuseTasks) -or $rkSet.Contains("TASK") } else { (-not $ReuseTasks) -or (-not $canReuseTasks) }
-    if ($scanTasks) {
-        $AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue)
-    } else {
-        $AllTasks = @($Script:ScanData.AllTasks)
-    }
-    & $step "ReadTasks"
-    # Every account that uses ZeroHook has its own Auto-Run task (see AUTO-RUN TASKS): the card and the button show
-    # the one of the account ZeroHook works for
-    $AutoRunTasks = @(Get-AutoRunTasks -AllTasks $AllTasks)
-    $Task = Get-AccountAutoRunTask -Tasks $AutoRunTasks
-    Update-AutoRunToggleButton -ExistingTask $Task -Known
-    if ($Task) { $TxtCardTaskStatus.Text = "ENABLED ($($Task.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
-    else { $TxtCardTaskStatus.Text = "NOT SET"; $TxtCardTaskStatus.Foreground = $BrushYellow }
-    & $step "AutoRunTask"
 
     # Items the user kept on purpose (Exclusions List) are not counted as "still active": the cards count only
     # what ZeroHook should block, and the subtitle notes how many were kept
@@ -28741,7 +30629,7 @@ function Update-Dashboard {
 
     $scanSvcs = (-not $partial) -or $rkSet.Contains("SVC") -or (-not $Script:ScanData.ContainsKey("Services"))
     if ($scanSvcs) {
-        $AllServices = @(Get-Service -ErrorAction SilentlyContinue)
+        $AllServices = @(Get-AllServicesFast)
         # AI assistant services are listed even with their setting off; the card only counts them while it is on
         $Services = @(Get-UtilityServices -AllServices $AllServices -IncludeOptional)
     } else {
@@ -28788,6 +30676,40 @@ function Update-Dashboard {
     & $setSub $TxtCardSvcSub "MSI, ASUS, Corsair, Razer, Claude, ChatGPT..." $KeptSvcs
     & $step "Services"
 
+    $RunningProcs = @(Get-RunningLaunchers)
+    $runCounts = Set-RunningCardText -RunningProcs $RunningProcs -Dlls $Dlls
+    $RunCount = $runCounts.Processes
+    $RunApps = $runCounts.Apps
+    & $step "Launchers"
+
+    $scanReg = (-not $partial) -or $rkSet.Contains("REG") -or (-not $Script:ScanData.ContainsKey("WindowsPolicies"))
+    if ($scanReg) { $WindowsPolicies = @(Get-WindowsPolicyItems) } else { $WindowsPolicies = @($Script:ScanData.WindowsPolicies) }
+    & $step "WindowsPolicies"
+
+    # One read of all scheduled tasks serves both the Auto-Run card and the startup card.
+    # At launch this consumes the parallel background Get-ScheduledTask prewarm started right after first paint.
+    $canReuseTasks = ($hasScan -and $Script:ScanData.ContainsKey("AllTasks") -and $null -ne $Script:ScanData.AllTasks)
+    $scanTasks = if ($partial) { (-not $canReuseTasks) -or $rkSet.Contains("TASK") } else { (-not $ReuseTasks) -or (-not $canReuseTasks) }
+    if ($scanTasks) {
+        $preTasks = Complete-LaunchTasksPrewarm
+        if ($null -ne $preTasks) {
+            $AllTasks = @($preTasks)
+        } else {
+            $AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue)
+        }
+    } else {
+        $AllTasks = @($Script:ScanData.AllTasks)
+    }
+    & $step "ReadTasks"
+    # Every account that uses ZeroHook has its own Auto-Run task (see AUTO-RUN TASKS): the card and the button show
+    # the one of the account ZeroHook works for
+    $AutoRunTasks = @(Get-AutoRunTasks -AllTasks $AllTasks)
+    $Task = Get-AccountAutoRunTask -Tasks $AutoRunTasks
+    Update-AutoRunToggleButton -ExistingTask $Task -Known
+    if ($Task) { $TxtCardTaskStatus.Text = "ENABLED ($($Task.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
+    else { $TxtCardTaskStatus.Text = "NOT SET"; $TxtCardTaskStatus.Foreground = $BrushYellow }
+    & $step "AutoRunTask"
+
     if (-not $scanTasks -and $hasScan -and $Script:ScanData.ContainsKey("VendorTasks")) {
         $VendorTasks = @($Script:ScanData.VendorTasks)
     } else {
@@ -28824,16 +30746,6 @@ function Update-Dashboard {
     & $setSub $TxtCardStartupSub "Run keys, shortcuts and tasks" $KeptStartup
     & $step "Startup"
 
-    $RunningProcs = @(Get-RunningLaunchers)
-    $runCounts = Set-RunningCardText -RunningProcs $RunningProcs -Dlls $Dlls
-    $RunCount = $runCounts.Processes
-    $RunApps = $runCounts.Apps
-    & $step "Launchers"
-
-    $scanReg = (-not $partial) -or $rkSet.Contains("REG") -or (-not $Script:ScanData.ContainsKey("WindowsPolicies"))
-    if ($scanReg) { $WindowsPolicies = @(Get-WindowsPolicyItems) } else { $WindowsPolicies = @($Script:ScanData.WindowsPolicies) }
-    & $step "WindowsPolicies"
-
     # Settings card (Card 6) + Total line above the cards.
     # In its own try/catch: a problem with the total must never stop the scan.
     $PolBlocked = 0; $PolActive = 0; $PolKept = 0; $PolCounted = 0
@@ -28865,6 +30777,12 @@ function Update-Dashboard {
 
     # A new scan replaces the Live tab's cached Steam Fossilize block state
     $Script:FossilizeBlockCache = $null
+    $activeUnblocked = [Math]::Max(0, $TotalDlls - $BlockedDlls) +
+                       [Math]::Max(0, $TotalLayers - $DisabledLayers) +
+                       [Math]::Max(0, $TotalSvcs - $ManualSvcs) +
+                       [Math]::Max(0, $TotalStartup - $TotalDisabledStartup) +
+                       [Math]::Max(0, $PolCounted - $PolBlocked) +
+                       $(if (-not $GameBarOff -and -not $GameBarKept) { 1 } else { 0 })
     # Preserve the full-scan timestamp on partial refreshes so untouched kinds do not stay "fresh" past the 60s TTL
     $scanTime = if ($partial -and $Script:ScanData.Time) { $Script:ScanData.Time } else { [DateTime]::UtcNow }
     $Script:ScanData = @{
@@ -28873,6 +30791,7 @@ function Update-Dashboard {
         VendorTasks = $VendorTasks; RunningProcs = $RunningProcs
         WindowsPolicies = $WindowsPolicies
         StoreGamesCount = @($Script:DetectedStoreGames).Count
+        ActiveUnblockedCount = $activeUnblocked
         Time = $scanTime
     }
 
@@ -29007,7 +30926,6 @@ $ThemeResources
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $panel = $win.FindName("FzPanel")
     # Not named $bullet: PowerShell names are not case-sensitive, so the -Bullet switch below would hide it
     $dotChar = [string][char]0x2022
@@ -29016,15 +30934,15 @@ $ThemeResources
     $blocked = [bool](Get-BlockSteamFossilize)
     $pill = $win.FindName("FzPill"); $pillText = $win.FindName("FzPillText")
     $pillText.Text = if ($blocked) { "BLOCKED" } else { "ALLOWED" }
-    $pillText.Foreground = $bc.ConvertFromString($(if ($blocked) { "#4ADE80" } else { "#FBBF24" }))
-    $pill.BorderBrush = $bc.ConvertFromString($(if ($blocked) { "#166534" } else { "#854D0E" }))
-    $pill.Background = $bc.ConvertFromString($(if ($blocked) { "#0F2A1A" } else { "#2A2110" }))
+    $pillText.Foreground = (Get-CachedBrush $(if ($blocked) { "#4ADE80" } else { "#FBBF24" }))
+    $pill.BorderBrush = (Get-CachedBrush $(if ($blocked) { "#166534" } else { "#854D0E" }))
+    $pill.Background = (Get-CachedBrush $(if ($blocked) { "#0F2A1A" } else { "#2A2110" }))
 
     $addHeading = {
         param([string]$Text, [string]$Color)
         $t = New-Object System.Windows.Controls.TextBlock
         $t.Text = $Text; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $t.Foreground = $bc.ConvertFromString($Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
+        $t.Foreground = (Get-CachedBrush $Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
         [void]$panel.Children.Add($t)
     }
     $addText = {
@@ -29032,7 +30950,7 @@ $ThemeResources
         $t = New-Object System.Windows.Controls.TextBlock
         $t.Text = if ($Bullet) { "$dotChar  $Text" } else { $Text }
         $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.FontSize = 13; $t.LineHeight = 19
-        $t.Foreground = $bc.ConvertFromString("#D4D4D8")
+        $t.Foreground = (Get-CachedBrush "#D4D4D8")
         $t.Margin = if ($Bullet) { [System.Windows.Thickness]::new(6, 2, 0, 4) } else { [System.Windows.Thickness]::new(0, 0, 0, 6) }
         [void]$panel.Children.Add($t)
     }
@@ -29048,7 +30966,7 @@ $ThemeResources
 
     # The measured cost, as a highlighted box
     $box = New-Object System.Windows.Controls.Border
-    $box.Background = $bc.ConvertFromString("#1C1C21"); $box.BorderBrush = $bc.ConvertFromString("#3F3F46")
+    $box.Background = (Get-CachedBrush "#1C1C21"); $box.BorderBrush = (Get-CachedBrush "#3F3F46")
     $box.BorderThickness = [System.Windows.Thickness]::new(1); $box.CornerRadius = [System.Windows.CornerRadius]::new(8)
     $box.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10); $box.Margin = [System.Windows.Thickness]::new(0, 6, 0, 4)
     $grid = New-Object System.Windows.Controls.Primitives.UniformGrid
@@ -29061,10 +30979,10 @@ $ThemeResources
         $sp.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
         $big = New-Object System.Windows.Controls.TextBlock
         $big.Text = $stat[0]; $big.FontSize = 17; $big.FontWeight = [System.Windows.FontWeights]::Bold
-        $big.Foreground = $bc.ConvertFromString("#F87171")
+        $big.Foreground = (Get-CachedBrush "#F87171")
         $small = New-Object System.Windows.Controls.TextBlock
         $small.Text = $stat[1]; $small.FontSize = 11.5; $small.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $small.Foreground = $bc.ConvertFromString("#9CA3AF"); $small.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+        $small.Foreground = (Get-CachedBrush "#9CA3AF"); $small.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
         [void]$sp.Children.Add($big); [void]$sp.Children.Add($small)
         [void]$grid.Children.Add($sp)
     }
@@ -29073,7 +30991,7 @@ $ThemeResources
     $note = New-Object System.Windows.Controls.TextBlock
     $note.Text = "Measured by testing Valve's own Fossilize code on a small test machine. Gaming PCs with more cores should see less, but the pattern is the same."
     $note.FontSize = 11.5; $note.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $note.Foreground = $bc.ConvertFromString("#6B7280"); $note.Margin = [System.Windows.Thickness]::new(0, 2, 0, 4)
+    $note.Foreground = (Get-CachedBrush "#6B7280"); $note.Margin = [System.Windows.Thickness]::new(0, 2, 0, 4)
     [void]$panel.Children.Add($note)
 
     & $addHeading "WHAT HAPPENS IF I BLOCK IT?" "#4ADE80"
@@ -29179,7 +31097,6 @@ $ThemeResources
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $panel = $win.FindName("GmListPanel")
     $txtSearch = $win.FindName("TxtGmSearch")
     $txtHint = $win.FindName("TxtGmSearchHint")
@@ -29203,7 +31120,7 @@ $ThemeResources
     $setStatus = {
         param([string]$Text, [string]$Color = "#4ADE80")
         $txtStatus.Text = $Text
-        $txtStatus.Foreground = $bc.ConvertFromString($Color)
+        $txtStatus.Foreground = (Get-CachedBrush $Color)
         $txtStatus.Visibility = if ($Text) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
     }
 
@@ -29346,7 +31263,7 @@ $ThemeResources
                 [System.Windows.Controls.DockPanel]::SetDock($btn, [System.Windows.Controls.Dock]::Right)
                 if ($r.Group -eq 1) {
                     $btn.Content = "Add"
-                    $btn.Foreground = $bc.ConvertFromString("#4ADE80")
+                    $btn.Foreground = (Get-CachedBrush "#4ADE80")
                     $btn.ToolTip = "Put this game on Windows' game list. ZeroHook shows the program first and asks."
                     $btn.Add_Click({
                         param($clicked)
@@ -29354,7 +31271,7 @@ $ThemeResources
                     })
                 } else {
                     $btn.Content = "Remove"
-                    $btn.Foreground = $bc.ConvertFromString("#F87171")
+                    $btn.Foreground = (Get-CachedBrush "#F87171")
                     $btn.ToolTip = if ($r.Group -eq 0) { "Take the program ZeroHook added off Windows' game list again" } else { "Take this program off Windows' game list. ZeroHook didn't add it, so it asks first." }
                     $btn.Add_Click({
                         param($clicked)
@@ -29412,7 +31329,7 @@ $ThemeResources
             $nameTb.Text = $r.Name
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($nameTb)
             [void]$info.Children.Add($top)
@@ -29423,7 +31340,7 @@ $ThemeResources
             $lineText = if ($lineEntry) { [string]$lineEntry.ExePath } else { [string]$r.Folder }
             $pathTb = New-Object System.Windows.Controls.TextBlock
             $pathTb.FontSize = 11
-            $pathTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
             $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
             Set-UserNameText -TextBlock $pathTb -Text $lineText -WithToolTip
@@ -29867,7 +31784,6 @@ $ThemeResources
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $panel = $win.FindName("GlPanel")
     $selected = @(Get-BlockedGameLaunchers)
     $targets = @(Get-BlockTargets -Kinds @("RUN", "SHORTCUT") -ExcludedIds @(Get-SavedExclusions) -IncludeOptional)
@@ -29898,22 +31814,22 @@ $ThemeResources
         # doesn't start. It matters for unticking: that switches a switched-off entry back on (not a Store app's task
         # that was never on or that a policy turned off) and changes nothing when there is no entry.
         if (@($live | Where-Object { $_.IsExcluded -and -not $_.IsBlocked }).Count) {
-            $info.Text = "On your Exclusions List, so it keeps starting with Windows"; $info.Foreground = $bc.ConvertFromString("#FBBF24")
+            $info.Text = "On your Exclusions List, so it keeps starting with Windows"; $info.Foreground = (Get-CachedBrush "#FBBF24")
         } elseif (@($live | Where-Object { -not $_.IsBlocked }).Count) {
-            $info.Text = "Starts with Windows now"; $info.Foreground = $bc.ConvertFromString("#F87171")
+            $info.Text = "Starts with Windows now"; $info.Foreground = (Get-CachedBrush "#F87171")
         } elseif (@($store | Where-Object { $_.State -eq 4 }).Count) {
             # A Store app's startup task that a policy keeps on is not a block target (see Get-PackagedStartupItems)
-            $info.Text = "Starts with Windows: a policy keeps it on"; $info.Foreground = $bc.ConvertFromString("#FBBF24")
+            $info.Text = "Starts with Windows: a policy keeps it on"; $info.Foreground = (Get-CachedBrush "#FBBF24")
         } elseif ($live.Count -gt 0 -or @($store | Where-Object { $_.State -in @(0, 1, 3) }).Count) {
             # Switched off in Windows' startup list (by ZeroHook, in Task Manager or in Settings > Apps > Startup),
             # a Store app's startup task that is off, or a shortcut ZeroHook moved out of the Startup folder
-            $info.Text = "Doesn't start with Windows (startup entry switched off)"; $info.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $info.Text = "Doesn't start with Windows (startup entry switched off)"; $info.Foreground = (Get-CachedBrush "#9CA3AF")
         } elseif ($mine.Count -gt 0) {
             # Only an entry with no program in it
-            $info.Text = "Doesn't start with Windows (empty startup entry)"; $info.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $info.Text = "Doesn't start with Windows (empty startup entry)"; $info.Foreground = (Get-CachedBrush "#9CA3AF")
         } else {
             # The launcher is not installed, or its own 'start with Windows' setting is off
-            $info.Text = "Doesn't start with Windows (no startup entry)"; $info.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $info.Text = "Doesn't start with Windows (no startup entry)"; $info.Foreground = (Get-CachedBrush "#9CA3AF")
         }
         [System.Windows.Controls.Grid]::SetColumn($chk, 0); [System.Windows.Controls.Grid]::SetColumn($info, 1)
         [void]$g.Children.Add($chk); [void]$g.Children.Add($info)
@@ -30929,7 +32845,6 @@ $ThemeResources
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $panel = $win.FindName("WtPanel")
     $txtWtRestartNotice = $win.FindName("TxtWtRestartNotice")
     $restartKeys = @("FTH", "MMCSS", "NICPOWER", "LONGPATHS")
@@ -30951,8 +32866,8 @@ $ThemeResources
         $mine = @($targets | Where-Object { (Get-OptionalCategoryKey -Kind $_.Kind -Item $_.RawObject) -eq $catKey })
 
         $card = New-Object System.Windows.Controls.Border
-        $card.Background = $bc.ConvertFromString("#1C1C21")
-        $card.BorderBrush = $bc.ConvertFromString("#2C2C33")
+        $card.Background = (Get-CachedBrush "#1C1C21")
+        $card.BorderBrush = (Get-CachedBrush "#2C2C33")
         $card.BorderThickness = [System.Windows.Thickness]::new(1)
         $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
         $card.Padding = [System.Windows.Thickness]::new(12, 9, 12, 10)
@@ -31007,14 +32922,14 @@ $ThemeResources
         $stBlock.Text = $stateText
         $stBlock.FontSize = 11.5
         $stBlock.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $stBlock.Foreground = $bc.ConvertFromString($stateColor)
+        $stBlock.Foreground = (Get-CachedBrush $stateColor)
         $stBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $stBlock.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
         [System.Windows.Controls.DockPanel]::SetDock($stBlock, [System.Windows.Controls.Dock]::Right)
 
         $tagBlock = New-Object System.Windows.Controls.TextBlock
         $tagBlock.FontSize = 11.5
-        $tagBlock.Foreground = $bc.ConvertFromString("#9CA3AF")
+        $tagBlock.Foreground = (Get-CachedBrush "#9CA3AF")
         $tagBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $tagBlock.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
         $shortNote = [string]$prof.ShortNote
@@ -31022,7 +32937,7 @@ $ThemeResources
         if ($nrMatch.Success) {
             $rPre = New-Object System.Windows.Documents.Run ("(" + $shortNote.Substring(0, $nrMatch.Index))
             $rMid = New-Object System.Windows.Documents.Run $nrMatch.Value
-            $rMid.Foreground = $bc.ConvertFromString("#FBBF24")
+            $rMid.Foreground = (Get-CachedBrush "#FBBF24")
             $rPost = New-Object System.Windows.Documents.Run ($shortNote.Substring($nrMatch.Index + $nrMatch.Length) + ")")
             [void]$tagBlock.Inlines.Add($rPre)
             [void]$tagBlock.Inlines.Add($rMid)
@@ -31048,7 +32963,7 @@ $ThemeResources
         $desc = New-Object System.Windows.Controls.TextBlock
         $desc.Text = $prof.Description
         $desc.FontSize = 12
-        $desc.Foreground = $bc.ConvertFromString("#D4D4D8")
+        $desc.Foreground = (Get-CachedBrush "#D4D4D8")
         $desc.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $desc.Margin = [System.Windows.Thickness]::new(24, 5, 0, 0)
         [void]$stack.Children.Add($desc)
@@ -31058,7 +32973,7 @@ $ThemeResources
             $names = @($fthInfo.Entries | Select-Object -First 5 | ForEach-Object { $_.ExeName }) -join ", "
             $extra.Text = "Currently tracked by FTH on this PC ($(@($fthInfo.Entries).Count)): $names"
             $extra.FontSize = 11.5
-            $extra.Foreground = $bc.ConvertFromString("#FBBF24")
+            $extra.Foreground = (Get-CachedBrush "#FBBF24")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $extra.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
             [void]$stack.Children.Add($extra)
@@ -31066,7 +32981,7 @@ $ThemeResources
             $extra = New-Object System.Windows.Controls.TextBlock
             $extra.Text = "Detected on this PC: " + ((@($mine | ForEach-Object { $_.LogName })) -join " | ")
             $extra.FontSize = 11.5
-            $extra.Foreground = $bc.ConvertFromString("#93C5FD")
+            $extra.Foreground = (Get-CachedBrush "#93C5FD")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $extra.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
             [void]$stack.Children.Add($extra)
@@ -31092,7 +33007,7 @@ $ThemeResources
             $extra = New-Object System.Windows.Controls.TextBlock
             $extra.Text = "Active plan: $($pObj.SchemeName)  |  $curText"
             $extra.FontSize = 11.5
-            $extra.Foreground = $bc.ConvertFromString("#93C5FD")
+            $extra.Foreground = (Get-CachedBrush "#93C5FD")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $extra.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
             [void]$stack.Children.Add($extra)
@@ -31103,7 +33018,7 @@ $ThemeResources
             $extra = New-Object System.Windows.Controls.TextBlock
             $extra.Text = $fsDetail
             $extra.FontSize = 11.5
-            $extra.Foreground = $bc.ConvertFromString("#93C5FD")
+            $extra.Foreground = (Get-CachedBrush "#93C5FD")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $extra.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
             [void]$stack.Children.Add($extra)
@@ -31417,14 +33332,13 @@ $ThemeResources
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $panel = $win.FindName("RgbPanel")
     $status = $win.FindName("TxtRgbStatus")
     $dotChar = [string][char]0x2022
 
     # On/off switch, applied straight away like the other options
     $onBox = New-Object System.Windows.Controls.Border
-    $onBox.Background = $bc.ConvertFromString("#1C1C21"); $onBox.BorderBrush = $bc.ConvertFromString("#3F3F46")
+    $onBox.Background = (Get-CachedBrush "#1C1C21"); $onBox.BorderBrush = (Get-CachedBrush "#3F3F46")
     $onBox.BorderThickness = [System.Windows.Thickness]::new(1); $onBox.CornerRadius = [System.Windows.CornerRadius]::new(8)
     $onBox.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10)
     $onStack = New-Object System.Windows.Controls.StackPanel
@@ -31437,10 +33351,10 @@ $ThemeResources
         $hasTask = [bool](Get-AccountAutoRunTask)
         if ($chkOn.IsChecked -and -not $hasTask) {
             $onNote.Text = "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well."
-            $onNote.Foreground = $bc.ConvertFromString("#FBBF24")
+            $onNote.Foreground = (Get-CachedBrush "#FBBF24")
         } else {
             $onNote.Text = if ($chkOn.IsChecked) { "On: the apps ticked below are started at sign-in." } else { "Off: your RGB apps stay blocked and are not started at sign-in." }
-            $onNote.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $onNote.Foreground = (Get-CachedBrush "#9CA3AF")
         }
     }
     & $setOnNote
@@ -31458,7 +33372,7 @@ $ThemeResources
         param([string]$Text, [string]$Color)
         $t = New-Object System.Windows.Controls.TextBlock
         $t.Text = $Text; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $t.Foreground = $bc.ConvertFromString($Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
+        $t.Foreground = (Get-CachedBrush $Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
         [void]$panel.Children.Add($t)
     }
     $addText = {
@@ -31466,7 +33380,7 @@ $ThemeResources
         $t = New-Object System.Windows.Controls.TextBlock
         $t.Text = "$dotChar  $Text"
         $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.FontSize = 13; $t.LineHeight = 19
-        $t.Foreground = $bc.ConvertFromString("#D4D4D8"); $t.Margin = [System.Windows.Thickness]::new(6, 2, 0, 4)
+        $t.Foreground = (Get-CachedBrush "#D4D4D8"); $t.Margin = [System.Windows.Thickness]::new(6, 2, 0, 4)
         [void]$panel.Children.Add($t)
     }
 
@@ -31489,7 +33403,7 @@ $ThemeResources
     # Yellow note when two ticked apps fight over the same devices (shown under the list)
     $conflictNote = New-Object System.Windows.Controls.TextBlock
     $conflictNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $conflictNote.FontSize = 12; $conflictNote.LineHeight = 17
-    $conflictNote.Foreground = $bc.ConvertFromString("#FBBF24"); $conflictNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
+    $conflictNote.Foreground = (Get-CachedBrush "#FBBF24"); $conflictNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
     # Keys to save: what is ticked, plus apps that aren't installed keep their earlier choice (for when they are installed later)
     $tickedKeys = { $rows | Where-Object { ($_.Installed -and $_.Check.IsChecked) -or (-not $_.Installed -and $_.WasSelected) } | ForEach-Object { $_.Key } }
     $updateConflict = {
@@ -31511,7 +33425,7 @@ $ThemeResources
     $setRowInfo = {
         param($Row, $App)
         $Row.Info.Inlines.Clear()
-        $Row.Info.Foreground = $bc.ConvertFromString($(if (-not $App.Installed) { "#6B7280" } elseif ($App.Excluded -or (Test-RgbAppNeedsAdminForAccount $App)) { "#FBBF24" } else { "#4ADE80" }))
+        $Row.Info.Foreground = (Get-CachedBrush $(if (-not $App.Installed) { "#6B7280" } elseif ($App.Excluded -or (Test-RgbAppNeedsAdminForAccount $App)) { "#FBBF24" } else { "#4ADE80" }))
         if ($App.Installed -and $App.Excluded) {
             [void]$Row.Info.Inlines.Add((New-Object System.Windows.Documents.Run((Get-RgbProtectorAppStatus $App))))
             [void]$Row.Info.Inlines.Add((New-Object System.Windows.Documents.Run("  ")))
@@ -31531,7 +33445,7 @@ $ThemeResources
                     $res = Invoke-MoveRgbAppToProtector -Key $targetRow.Key
                     if ($res.Reason) {
                         $status.Text = $res.Reason
-                        $status.Foreground = $bc.ConvertFromString("#FBBF24")
+                        $status.Foreground = (Get-CachedBrush "#FBBF24")
                         return
                     }
                     if (-not $res.Changed) { return }
@@ -31551,7 +33465,7 @@ $ThemeResources
                                  else { "$($targetRow.Name) moved to RGB protector and ticked. Turn on RGB protector at the top to use it at sign-in." }
                     if ($res.StillRunning) { $statusMsg += " Close it before clicking Test now." }
                     $status.Text = $statusMsg
-                    $status.Foreground = $bc.ConvertFromString("#4ADE80")
+                    $status.Foreground = (Get-CachedBrush "#4ADE80")
                 }
             })
             [void]$Row.Info.Inlines.Add($moveLink)
@@ -31592,13 +33506,13 @@ $ThemeResources
         $right.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $right.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
         $lbl = New-Object System.Windows.Controls.TextBlock
         $lbl.Text = "Close after"; $lbl.FontSize = 12; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $lbl.Foreground = $bc.ConvertFromString("#9CA3AF"); $lbl.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+        $lbl.Foreground = (Get-CachedBrush "#9CA3AF"); $lbl.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
         $box = New-Object System.Windows.Controls.TextBox
         $box.Text = "$($a.Wait)"; $box.Width = 48; $box.IsEnabled = $a.Installed; $box.TextAlignment = [System.Windows.TextAlignment]::Center
         $box.ToolTip = "Seconds the app gets to set your lighting ($RgbProtectorMinWait to $RgbProtectorMaxWait). Raise it if your lights are not set in time."
         $sec = New-Object System.Windows.Controls.TextBlock
         $sec.Text = "s"; $sec.FontSize = 12; $sec.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $sec.Foreground = $bc.ConvertFromString("#9CA3AF"); $sec.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
+        $sec.Foreground = (Get-CachedBrush "#9CA3AF"); $sec.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
         [void]$right.Children.Add($lbl); [void]$right.Children.Add($box); [void]$right.Children.Add($sec)
         [System.Windows.Controls.Grid]::SetColumn($left, 0); [System.Windows.Controls.Grid]::SetColumn($right, 1)
         [void]$g.Children.Add($left); [void]$g.Children.Add($right)
@@ -31615,7 +33529,7 @@ $ThemeResources
                 Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "RGB protector apps: $(if ($keys.Count) { $keys -join ', ' } else { 'none' })."
                 $shown = @($rows | Where-Object { $_.Installed -and $_.Check.IsChecked } | ForEach-Object { $_.Name })
                 $status.Text = "Saved: $(if ($shown.Count) { $shown -join ', ' } else { 'no apps ticked' })."
-                $status.Foreground = $bc.ConvertFromString("#4ADE80")
+                $status.Foreground = (Get-CachedBrush "#4ADE80")
             }
         })
     }
@@ -31628,14 +33542,14 @@ $ThemeResources
         $noAdminNote = New-Object System.Windows.Controls.TextBlock
         $noAdminNote.Text = "This Windows account has no admin rights. An RGB app whose program needs them can't be started for it, so ZeroHook skips that app and its lighting isn't set.$(if ($noAdminApps.Count) { " Here that is $($noAdminApps -join ', ')." }) Test now shows what was skipped."
         $noAdminNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $noAdminNote.FontSize = 12; $noAdminNote.LineHeight = 17
-        $noAdminNote.Foreground = $bc.ConvertFromString("#FBBF24"); $noAdminNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
+        $noAdminNote.Foreground = (Get-CachedBrush "#FBBF24"); $noAdminNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
         [void]$panel.Children.Add($noAdminNote)
     }
     if (@($allApps | Where-Object { $_.Key -eq "MSI" -and $_.Installed -and -not (Test-RgbAppNeedsAdminForAccount $_) }).Count) {
         $msiNote = New-Object System.Windows.Controls.TextBlock
         $msiNote.Text = $RgbMsiNote
         $msiNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $msiNote.FontSize = 12; $msiNote.LineHeight = 17
-        $msiNote.Foreground = $bc.ConvertFromString("#9CA3AF"); $msiNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
+        $msiNote.Foreground = (Get-CachedBrush "#9CA3AF"); $msiNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
         [void]$panel.Children.Add($msiNote)
     }
 
@@ -31644,7 +33558,7 @@ $ThemeResources
     $infoIntro = New-Object System.Windows.Controls.TextBlock
     $infoIntro.Text = "RGB protector doesn't start these. Here's why, and what to do instead."
     $infoIntro.TextWrapping = [System.Windows.TextWrapping]::Wrap; $infoIntro.FontSize = 12.5
-    $infoIntro.Foreground = $bc.ConvertFromString("#D4D4D8"); $infoIntro.Margin = [System.Windows.Thickness]::new(6, 0, 0, 6)
+    $infoIntro.Foreground = (Get-CachedBrush "#D4D4D8"); $infoIntro.Margin = [System.Windows.Thickness]::new(6, 0, 0, 6)
     [void]$panel.Children.Add($infoIntro)
     $kindColors = @{
         "NOT NEEDED"   = @{ Bg = "#0C4A6E"; Fg = "#38BDF8"; Tip = "The hardware keeps your lighting without the app, so blocking it is all that's needed." }
@@ -31664,7 +33578,7 @@ $ThemeResources
         $infoHead.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $nm = New-Object System.Windows.Controls.TextBlock
         $nm.Text = $ia.Name; $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $nm.Foreground = $bc.ConvertFromString($(if ($ir.Found) { "#E4E4E7" } else { "#9CA3AF" })); $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $nm.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#E4E4E7" } else { "#9CA3AF" })); $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$infoHead.Children.Add($nm)
         $kc = $kindColors[$ia.Kind]
         $kp = New-UiPill -Text $ia.Kind -Background $kc.Bg -Foreground $kc.Fg -Width 96
@@ -31673,12 +33587,12 @@ $ThemeResources
         $fd = New-Object System.Windows.Controls.TextBlock
         $fd.Text = if ($ir.Found) { "Found on this PC" } else { "Not found on this PC" }
         $fd.FontSize = 11.5; $fd.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0); $fd.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $fd.Foreground = $bc.ConvertFromString($(if ($ir.Found) { "#4ADE80" } else { "#6B7280" }))
+        $fd.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#4ADE80" } else { "#6B7280" }))
         [void]$infoHead.Children.Add($fd)
         [void]$infoBox.Children.Add($infoHead)
         $why = New-Object System.Windows.Controls.TextBlock
         $why.Text = $ia.Text; $why.TextWrapping = [System.Windows.TextWrapping]::Wrap; $why.FontSize = 12; $why.LineHeight = 17
-        $why.Foreground = $bc.ConvertFromString($(if ($ir.Found) { "#A1A1AA" } else { "#71717A" })); $why.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+        $why.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#A1A1AA" } else { "#71717A" })); $why.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
         [void]$infoBox.Children.Add($why)
         # Opt-in block for an app ZeroHook leaves alone by default (NZXT CAM)
         if ($ia.OptKey -and $ir.Found) {
@@ -31706,7 +33620,7 @@ $ThemeResources
                     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
                     Update-Dashboard -Filter "NONE" -RefreshKinds @(Get-OptionalCategoryKinds -Key $key)
                     $status.Text = "Saved: $($OptionalBlockCategories[$key].Label) $(if ($on) { 'on' } else { 'off' })."
-                    $status.Foreground = $bc.ConvertFromString("#4ADE80")
+                    $status.Foreground = (Get-CachedBrush "#4ADE80")
                 }
             })
             [void]$infoBox.Children.Add($optChk)
@@ -31732,7 +33646,7 @@ $ThemeResources
         Invoke-UiAction "Save RGB protector apps" {
             & $save
             $status.Text = "Saved."
-            $status.Foreground = $bc.ConvertFromString("#4ADE80")
+            $status.Foreground = (Get-CachedBrush "#4ADE80")
         }
     })
     $btnTest = $win.FindName("BtnRgbTest")
@@ -31741,14 +33655,15 @@ $ThemeResources
             # One test at a time: one started before this window was closed and opened again may still be running
             if ($Script:RgbTestProc -and -not $Script:RgbTestProc.HasExited) {
                 $status.Text = "A test is still running. Wait until it has closed the apps, then try again."
-                $status.Foreground = $bc.ConvertFromString("#FBBF24")
+                $status.Foreground = (Get-CachedBrush "#FBBF24")
                 return
             }
             & $save
             $chosen = @(Get-RgbProtectorApps | Where-Object { $_.Selected -and $_.Installed -and -not $_.Excluded })
-            if ($chosen.Count -eq 0) { $status.Text = "Tick an app that was found on this PC first."; $status.Foreground = $bc.ConvertFromString("#FBBF24"); return }
+            if ($chosen.Count -eq 0) { $status.Text = "Tick an app that was found on this PC first."; $status.Foreground = (Get-CachedBrush "#FBBF24"); return }
             $maxWait = ($chosen | Measure-Object -Property Wait -Maximum).Maximum
-            Remove-Item -LiteralPath $RgbTestResultFile -Force -ErrorAction SilentlyContinue
+            $rgbResultPath = Join-Path (Get-ProtectedTempDir) "ZeroHook-RgbTest.json"
+            Remove-Item -LiteralPath $rgbResultPath -Force -ErrorAction SilentlyContinue
             $hostInfo = Get-HostRuntimeInfo
             if ($hostInfo.IsPortableExe) {
                 $proc = Start-Process -FilePath $hostInfo.ExePath -ArgumentList "-RgbTest" -WindowStyle Hidden -PassThru -ErrorAction Stop
@@ -31759,7 +33674,7 @@ $ThemeResources
             }
             $btnTest.IsEnabled = $false
             $status.Text = "Testing: watch your lights. ZeroHook closes the apps after up to $maxWait s."
-            $status.Foreground = $bc.ConvertFromString("#C084FC")
+            $status.Foreground = (Get-CachedBrush "#C084FC")
             Clear-Log "ACTIVITY LOG - RGB PROTECTOR TEST"
             Add-Log -Badge "[TEST] " -Message "Starting $(@($chosen | ForEach-Object { $_.Name }) -join ', '). They are closed again after up to $maxWait s." -BadgeColor "Purple"
             $Script:RgbTestProc = $proc
@@ -31772,9 +33687,11 @@ $ThemeResources
                     if (-not $Script:RgbTestProc.HasExited) { return }
                     $Script:RgbTestTimer.Stop()
                     $results = @()
-                    if (Test-Path -LiteralPath $RgbTestResultFile) {
-                        $json = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($RgbTestResultFile))
+                    $rgbResultPath = Join-Path (Get-ProtectedTempDir) "ZeroHook-RgbTest.json"
+                    if ((Test-Path -LiteralPath $rgbResultPath) -and -not (Test-IsReparsePoint -Path $rgbResultPath)) {
+                        $json = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($rgbResultPath))
                         foreach ($r in $json) { $results += $r }
+                        Remove-Item -LiteralPath $rgbResultPath -Force -ErrorAction SilentlyContinue
                     } else {
                         $results = @([PSCustomObject]@{ Name = "RGB protector"; Status = "FAILED"; Detail = "the test ended without a result (see Diagnostics > Open Logs)" })
                     }
@@ -31801,7 +33718,7 @@ $ThemeResources
                         if ($failed) { $statusText = "Test finished with $failed problem(s). See the activity log."; $statusColor = "#F87171" }
                         elseif ($appliedCount -eq 0) { $statusText = "Nothing was tested. See the activity log."; $statusColor = "#FBBF24" }
                         $status.Text = $statusText
-                        $status.Foreground = $bc.ConvertFromString($statusColor)
+                        $status.Foreground = (Get-CachedBrush $statusColor)
                         $btnTest.IsEnabled = $true
                     } catch { }
                 }
@@ -32126,7 +34043,6 @@ $ThemeResources
     $folderExcludedBy = if ($state.PathLookup.Contains($gameFolder)) { $gameFolder } else { Test-DefenderPathCoveredByParent -TargetPath $gameFolder -ExcludedPaths $excludedPathsArr }
     if ($folderExcludedBy) { $win.FindName("TxtExeFolderNote").Visibility = [System.Windows.Visibility]::Visible }
     $rows = [System.Collections.Generic.List[object]]::new()
-    $bc = [System.Windows.Media.BrushConverter]::new()
 
     if ($exes.Count -eq 0) {
         $empty = New-UiText -Text "No game executables (.exe) were found in this folder. Click Browse .exe... below to choose one yourself." -Color "#9CA3AF" -Size 12.5 -Margin "8,10,8,8"
@@ -32157,11 +34073,11 @@ $ThemeResources
             $nameLine.Text = "$($exe.Name)  ($($exe.SizeMB) MB)"
             $nameLine.FontSize = 13
             $nameLine.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameLine.Foreground = $bc.ConvertFromString("#F4F4F5")
+            $nameLine.Foreground = (Get-CachedBrush "#F4F4F5")
             $relLine = New-Object System.Windows.Controls.TextBlock
             $relLine.Text = $exe.RelativePath
             $relLine.FontSize = 11
-            $relLine.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $relLine.Foreground = (Get-CachedBrush "#9CA3AF")
             $relLine.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             $relLine.ToolTip = (Get-UserNameDisplayText $exe.FullPath)
             [void]$lblStack.Children.Add($nameLine)
@@ -32354,7 +34270,6 @@ $ThemeResources
     $txtCount    = $win.FindName("TxtGexCount")
     $chkAlsoFile = $win.FindName("ChkGexAlsoFile")
     $chkAlsoFile.IsChecked = [bool]$ChkDefAlsoExcludeFile.IsChecked
-    $bc = [System.Windows.Media.BrushConverter]::new()
     # Only the games that can be ticked get a row object
     $rows = [System.Collections.Generic.List[object]]::new()
     $chosen = [PSCustomObject]@{ Items = @(); AlsoFile = $false }
@@ -32388,14 +34303,14 @@ $ThemeResources
             $nameTb.Text = $entry.Name
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$pills.Children.Add($nameTb)
             [void]$info.Children.Add($pills)
 
             $lineTb = New-Object System.Windows.Controls.TextBlock
             $lineTb.FontSize = 11
-            $lineTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $lineTb.Foreground = (Get-CachedBrush "#9CA3AF")
             $lineTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             $lineTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
             if ($null -ne $entry.Exe) {
@@ -32744,7 +34659,6 @@ $ThemeResources
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
 
     $panel = $win.FindName("PickProcPanel")
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $chosen = [PSCustomObject]@{ Item = $null }
 
     foreach ($it in $sorted) {
@@ -32756,7 +34670,7 @@ $ThemeResources
         $btn.Height = 26
         $btn.Padding = New-Object System.Windows.Thickness(12, 0, 12, 0)
         $btn.FontSize = 11.5
-        $btn.Foreground = $bc.ConvertFromString("#4ADE80")
+        $btn.Foreground = (Get-CachedBrush "#4ADE80")
         $btn.Tag = $it
         [System.Windows.Controls.DockPanel]::SetDock($btn, [System.Windows.Controls.Dock]::Right)
         $btn.Add_Click({
@@ -32778,7 +34692,7 @@ $ThemeResources
         $nameTb.Text = "$($it.Name) (PID $($it.Id))$titleSuffix"
         $nameTb.FontSize = 12.5
         $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $nameTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
         $nameTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
         [void]$topLine.Children.Add($nameTb)
         [void]$info.Children.Add($topLine)
@@ -32786,7 +34700,7 @@ $ThemeResources
         $pathTb = New-Object System.Windows.Controls.TextBlock
         $pathTb.Text = (Get-UserNameDisplayText $it.Path)
         $pathTb.FontSize = 11
-        $pathTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+        $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
         $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
         $pathTb.ToolTip = (Get-UserNameDisplayText $it.Path)
         $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
@@ -32808,7 +34722,6 @@ function Render-DefenderGamesPanel {
     if (-not $DefGamesPanel) { return }
     $DefGamesPanel.Children.Clear()
 
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $state = $Script:DefenderState
     $canModify = ($state -and $state.Available)
     $excludedPathsArr = if ($canModify) { @($state.Paths | ForEach-Object { $_.Normalized }) } else { @() }
@@ -32861,7 +34774,7 @@ function Render-DefenderGamesPanel {
             $btnAllLibs.Height = 24
             $btnAllLibs.FontSize = 11
             $btnAllLibs.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-            $btnAllLibs.Foreground = $bc.ConvertFromString("#4ADE80")
+            $btnAllLibs.Foreground = (Get-CachedBrush "#4ADE80")
             $btnAllLibs.Tag = $unexcludedLibs
             [System.Windows.Controls.DockPanel]::SetDock($btnAllLibs, [System.Windows.Controls.Dock]::Right)
             $btnAllLibs.Add_Click({
@@ -32939,7 +34852,7 @@ function Render-DefenderGamesPanel {
                 $btn.Content = "Unavailable"; $btn.IsEnabled = $false
             } elseif ($isDirect) {
                 $isManaged = @($state.Paths | Where-Object { $_.Normalized.Equals($lib.Path, [System.StringComparison]::OrdinalIgnoreCase) -and $_.ManagedByZeroHook }).Count -gt 0
-                $btn.Content = "Remove"; $btn.Foreground = $bc.ConvertFromString("#F87171")
+                $btn.Content = "Remove"; $btn.Foreground = (Get-CachedBrush "#F87171")
                 $btn.Tag = [PSCustomObject]@{ Path = $lib.Path; Managed = $isManaged }
                 $btn.Add_Click({
                     param($clicked)
@@ -32951,7 +34864,7 @@ function Render-DefenderGamesPanel {
                 $btn.Content = "Excluded"; $btn.IsEnabled = $false; $btn.ToolTip = "Already excluded: it is inside $(Get-UserNameDisplayText $coveredBy)"
                 [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($btn, $true)
             } else {
-                $btn.Content = "+ Exclude Folder"; $btn.Foreground = $bc.ConvertFromString("#4ADE80")
+                $btn.Content = "+ Exclude Folder"; $btn.Foreground = (Get-CachedBrush "#4ADE80")
                 $btn.Tag = $lib
                 $btn.Add_Click({
                     param($clicked)
@@ -32971,13 +34884,13 @@ function Render-DefenderGamesPanel {
             $titleTb = New-Object System.Windows.Controls.TextBlock
             $gameWord = if ($lib.GameCount -eq 1) { "1 game" } else { "$($lib.GameCount) games" }
             $titleTb.Text = "$($lib.Name)  ($gameWord)"
-            $titleTb.FontSize = 12.5; $titleTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $titleTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $titleTb.FontSize = 12.5; $titleTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $titleTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $titleTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($titleTb)
             [void]$info.Children.Add($top)
 
             $pathTb = New-Object System.Windows.Controls.TextBlock
-            $pathTb.FontSize = 11; $pathTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $pathTb.FontSize = 11; $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
             $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             Set-UserNameText -TextBlock $pathTb -Text $lib.Path -WithToolTip
             $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
@@ -33049,7 +34962,7 @@ function Render-DefenderGamesPanel {
             $btnAllExes.Height = 24
             $btnAllExes.FontSize = 11
             $btnAllExes.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-            $btnAllExes.Foreground = $bc.ConvertFromString("#38BDF8")
+            $btnAllExes.Foreground = (Get-CachedBrush "#38BDF8")
             $btnAllExes.ToolTip = "Lists these games with their most likely .exe, for you to tick the ones to exclude"
             $btnAllExes.Tag = $shownGames.ToArray()
             [System.Windows.Controls.DockPanel]::SetDock($btnAllExes, [System.Windows.Controls.Dock]::Right)
@@ -33090,7 +35003,7 @@ function Render-DefenderGamesPanel {
             $btnExes.Content = if ($exeCount -gt 0) { "Executables ($exeCount)" } else { "Executables" }
             $btnExes.Height = 26; $btnExes.FontSize = 11; $btnExes.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
             $btnExes.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
-            $btnExes.Foreground = $bc.ConvertFromString($(if ($exeCount -gt 0) { "#FACC15" } else { "#38BDF8" }))
+            $btnExes.Foreground = (Get-CachedBrush $(if ($exeCount -gt 0) { "#FACC15" } else { "#38BDF8" }))
             $btnExes.IsEnabled = $canModify
             $btnExes.ToolTip = "Choose which of this game's .exe files to exclude"
             $btnExes.Tag = [PSCustomObject]@{ Name = $g.Name; Path = $gp }
@@ -33108,7 +35021,7 @@ function Render-DefenderGamesPanel {
                 $btnFolder.Content = "Unavailable"; $btnFolder.IsEnabled = $false
             } elseif ($isDirect) {
                 $isManaged = @($state.Paths | Where-Object { $_.Normalized.Equals($gp, [System.StringComparison]::OrdinalIgnoreCase) -and $_.ManagedByZeroHook }).Count -gt 0
-                $btnFolder.Content = "Remove"; $btnFolder.Foreground = $bc.ConvertFromString("#F87171")
+                $btnFolder.Content = "Remove"; $btnFolder.Foreground = (Get-CachedBrush "#F87171")
                 $btnFolder.Tag = [PSCustomObject]@{ Path = $gp; Managed = $isManaged }
                 $btnFolder.Add_Click({
                     param($clicked)
@@ -33120,7 +35033,7 @@ function Render-DefenderGamesPanel {
                 $btnFolder.Content = "Excluded"; $btnFolder.IsEnabled = $false; $btnFolder.ToolTip = "Already excluded: it is inside $(Get-UserNameDisplayText $coveredBy)"
                 [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($btnFolder, $true)
             } else {
-                $btnFolder.Content = "+ Folder"; $btnFolder.Foreground = $bc.ConvertFromString("#4ADE80")
+                $btnFolder.Content = "+ Folder"; $btnFolder.Foreground = (Get-CachedBrush "#4ADE80")
                 $btnFolder.ToolTip = "Exclude this game's install folder in Windows Defender"
                 $btnFolder.Tag = [PSCustomObject]@{ Name = $g.Name; Path = $gp }
                 $btnFolder.Add_Click({
@@ -33143,13 +35056,13 @@ function Render-DefenderGamesPanel {
 
             $nameTb = New-Object System.Windows.Controls.TextBlock
             $nameTb.Text = $g.Name
-            $nameTb.FontSize = 12.5; $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $nameTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $nameTb.FontSize = 12.5; $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($nameTb)
             [void]$info.Children.Add($top)
 
             $pathTb = New-Object System.Windows.Controls.TextBlock
-            $pathTb.FontSize = 11; $pathTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $pathTb.FontSize = 11; $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
             $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             Set-UserNameText -TextBlock $pathTb -Text $gp -WithToolTip
             $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
@@ -33175,7 +35088,6 @@ function Render-DefenderActivePanel {
     if (-not $DefActivePanel) { return }
     $DefActivePanel.Children.Clear()
 
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $state = $Script:DefenderState
     if (-not $state -or -not $state.Available) {
         $err = if ($state -and $state.ErrorMessage) { $state.ErrorMessage } else { "Windows Defender is not available on this PC." }
@@ -33227,7 +35139,7 @@ function Render-DefenderActivePanel {
         $btnRem = New-Object System.Windows.Controls.Button
         $btnRem.Content = "Remove"
         $btnRem.Height = 26; $btnRem.FontSize = 11; $btnRem.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-        $btnRem.Foreground = $bc.ConvertFromString("#F87171")
+        $btnRem.Foreground = (Get-CachedBrush "#F87171")
         $btnRem.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $btnRem.Tag = $item
         [System.Windows.Controls.DockPanel]::SetDock($btnRem, [System.Windows.Controls.Dock]::Right)
@@ -33260,14 +35172,14 @@ function Render-DefenderActivePanel {
         if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = $item.Normalized }
         $primaryTb = New-Object System.Windows.Controls.TextBlock
         $primaryTb.Text = (Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)
-        $primaryTb.FontSize = 12.5; $primaryTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $primaryTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $primaryTb.FontSize = 12.5; $primaryTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $primaryTb.Foreground = (Get-CachedBrush "#FFFFFF")
         $primaryTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$pills.Children.Add($primaryTb)
         [void]$info.Children.Add($pills)
 
         if ($item.Normalized -ne $leaf) {
             $subTb = New-Object System.Windows.Controls.TextBlock
-            $subTb.FontSize = 11; $subTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+            $subTb.FontSize = 11; $subTb.Foreground = (Get-CachedBrush "#9CA3AF")
             $subTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             Set-UserNameText -TextBlock $subTb -Text $item.Normalized -WithToolTip
             $subTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
@@ -33293,14 +35205,13 @@ function Refresh-DefenderExclusionsTab {
     $Script:DefenderState = $state
     $Script:DefenderLibraries = @(Get-DetectedGameLibraryFolders -Games $Script:DetectedStoreGames)
 
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $statusColorHex = switch ($state.StatusColor) {
         "Green"  { "#4ADE80" }
         "Yellow" { "#FACC15" }
         default  { "#F87171" }
     }
     $TxtDefStatus.Text = $state.StatusLabel
-    $TxtDefStatus.Foreground = $bc.ConvertFromString($statusColorHex)
+    $TxtDefStatus.Foreground = (Get-CachedBrush $statusColorHex)
     $TxtDefStatusSub.Text = $state.StatusDetail
     $TxtDefStatusSub.ToolTip = $state.StatusDetail
 
@@ -33398,7 +35309,6 @@ $ThemeResources
     $presetPanel = $win.FindName("RemPresetPanel")
     $btnApply    = $win.FindName("BtnRemApply")
     $txtCount    = $win.FindName("TxtRemCount")
-    $bc = [System.Windows.Media.BrushConverter]::new()
     $rows = [System.Collections.Generic.List[object]]::new()
     $chosen = [PSCustomObject]@{ Items = @() }
 
@@ -33437,7 +35347,7 @@ $ThemeResources
             $nameTb.Text = (Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameTb.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$pills.Children.Add($nameTb)
             [void]$info.Children.Add($pills)
@@ -33445,7 +35355,7 @@ $ThemeResources
                 $pathTb = New-Object System.Windows.Controls.TextBlock
                 $pathTb.Text = (Get-UserNameDisplayText $item.Normalized)
                 $pathTb.FontSize = 11
-                $pathTb.Foreground = $bc.ConvertFromString("#9CA3AF")
+                $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
                 $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
                 $pathTb.ToolTip = (Get-UserNameDisplayText $item.Normalized)
                 $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
@@ -34243,7 +36153,6 @@ $ThemeResources
     try { $win.MaxHeight = [Math]::Max(420, [System.Windows.SystemParameters]::WorkArea.Height - 40) } catch { }
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = New-Object System.Windows.Media.BrushConverter
     $panel = $win.FindName("WelcomePanel")
     $sections = @(
         @{ Head = "RECOMMENDED FIRST STEP"; Color = "#4ADE80"
@@ -34262,10 +36171,10 @@ $ThemeResources
     foreach ($s in $sections) {
         $h = New-Object System.Windows.Controls.TextBlock
         $h.Text = $s.Head; $h.FontSize = 11.5; $h.FontWeight = [System.Windows.FontWeights]::Bold
-        $h.Foreground = $bc.ConvertFromString($s.Color); $h.Margin = [System.Windows.Thickness]::new(0, 10, 0, 3)
+        $h.Foreground = (Get-CachedBrush $s.Color); $h.Margin = [System.Windows.Thickness]::new(0, 10, 0, 3)
         $b = New-Object System.Windows.Controls.TextBlock
         $b.Text = $s.Text; $b.FontSize = 13.5; $b.LineHeight = 20; $b.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $b.Foreground = $bc.ConvertFromString("#D4D4D8")
+        $b.Foreground = (Get-CachedBrush "#D4D4D8")
         [void]$panel.Children.Add($h); [void]$panel.Children.Add($b)
     }
     $win.FindName("BtnWelcomeOk").Add_Click({ $win.Close() })
@@ -34431,7 +36340,6 @@ $ThemeResources
     })
     [void](Enable-DarkTitleBar $win)
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $bc = New-Object System.Windows.Media.BrushConverter
     $panel = $win.FindName("KeepPanel")
     foreach ($g in $groups) {
         $box = New-Object System.Windows.Controls.StackPanel
@@ -34442,17 +36350,17 @@ $ThemeResources
         $body = New-Object System.Windows.Controls.StackPanel
         $head = New-Object System.Windows.Controls.TextBlock
         $head.FontSize = 14; $head.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $head.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $head.Foreground = (Get-CachedBrush "#FFFFFF")
         $head.Inlines.Add([System.Windows.Documents.Run]::new($g.Label))
         $countText = if ($g.Items.Count) { "   $($g.Items.Count) item$(if ($g.Items.Count -ne 1) { 's' })" } else { "   not on this PC" }
         $count = [System.Windows.Documents.Run]::new($countText)
         $count.FontSize = 12; $count.FontWeight = [System.Windows.FontWeights]::Normal
-        $count.Foreground = $bc.ConvertFromString("#71717A")
+        $count.Foreground = (Get-CachedBrush "#71717A")
         $head.Inlines.Add($count)
         $desc = New-Object System.Windows.Controls.TextBlock
         $desc.Text = $g.Text; $desc.FontSize = 12; $desc.LineHeight = 17
         $desc.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $desc.Foreground = $bc.ConvertFromString("#A1A1AA"); $desc.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+        $desc.Foreground = (Get-CachedBrush "#A1A1AA"); $desc.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
         [void]$body.Children.Add($head); [void]$body.Children.Add($desc)
         $chk.Content = $body
         [void]$box.Children.Add($chk)
@@ -34466,7 +36374,7 @@ $ThemeResources
             $hint = New-Object System.Windows.Controls.TextBlock
             $hint.Text = "Keep:"
             $hint.FontSize = 12
-            $hint.Foreground = $bc.ConvertFromString("#A1A1AA")
+            $hint.Foreground = (Get-CachedBrush "#A1A1AA")
             $hint.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $hint.Margin = [System.Windows.Thickness]::new(0, 3, 10, 0)
             [void]$appBox.Children.Add($hint)
@@ -34477,10 +36385,10 @@ $ThemeResources
                 $appChk.Tag = $g
                 $appText = New-Object System.Windows.Controls.TextBlock
                 $appText.FontSize = 12
-                $appText.Foreground = $bc.ConvertFromString("#E4E4E7")
+                $appText.Foreground = (Get-CachedBrush "#E4E4E7")
                 $appText.Inlines.Add([System.Windows.Documents.Run]::new($a.Label))
                 $appCount = [System.Windows.Documents.Run]::new($(if (@($a.Items).Count) { "  $(@($a.Items).Count)" } else { "  not on this PC" }))
-                $appCount.Foreground = $bc.ConvertFromString("#71717A")
+                $appCount.Foreground = (Get-CachedBrush "#71717A")
                 $appText.Inlines.Add($appCount)
                 $appChk.Content = $appText
                 $appChk.Add_Unchecked({
@@ -35520,8 +37428,26 @@ function Repair-AutoBlockTaskTarget {
     if (-not $reason -and $legacySystemReason) { $reason = $legacySystemReason; $refreshOnly = $false }
     if (-not $reason -and $accountReason) { $reason = $accountReason; $refreshOnly = $false }
     if (-not $reason -and $hiddenReason) { $reason = $hiddenReason; $refreshOnly = $false }
+    if ($refreshOnly -and ($hiddenReason -or $legacySystemReason -or $accountReason)) { $refreshOnly = $false }
     if (-not $reason) {
         try { Repair-LauncherReapplyTask -TargetPath $taskTarget -DataFolder $(if ($taskInfo.DataDir) { $taskInfo.DataDir } else { $UserConfigDir }) -AllTasks $AllTasks -SkipAuditCheck:$DeferLauncherAudit } catch { Write-DiagnosticSkip -Source "TASK" -Context "Check launcher relaunch task" -Target $LauncherReapplyTaskName -ErrorRecord $_ }
+        return
+    }
+    if ($refreshOnly) {
+        # Both scheduled task definitions are already right; only the protected exe copy in ProgramData needs refreshing.
+        [void](Save-LocalScriptCopy)
+        $replaced = $false
+        try {
+            if ((New-Object System.IO.FileInfo($LocalExePath)).Length -eq (New-Object System.IO.FileInfo($hostInfo.ExePath)).Length) {
+                $replaced = (Get-FileSha256Hex -Path $LocalExePath) -eq (Get-FileSha256Hex -Path $hostInfo.ExePath)
+            }
+        } catch { $replaced = $false }
+        try { Repair-LauncherReapplyTask -TargetPath $LocalExePath -DataFolder $(if ($taskInfo.DataDir) { $taskInfo.DataDir } else { $UserConfigDir }) -AllTasks $AllTasks -SkipAuditCheck:$DeferLauncherAudit } catch { Write-DiagnosticSkip -Source "TASK" -Context "Check launcher relaunch task" -Target $LauncherReapplyTaskName -ErrorRecord $_ }
+        if ($replaced) {
+            Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Refreshed Auto-Run's copy $(Hide-Username $LocalExePath) ($reason)." -ForceTrim
+            $copyDir = Hide-Username ([IO.Path]::GetDirectoryName($LocalExePath))
+            Add-Log -Badge "[AUTO-RUN UPDATED] " -Message "Auto-Run's copy of ZeroHook in $copyDir now matches this version." -BadgeColor "Green" -NoScroll -NoDiag
+        }
         return
     }
     $newTarget = if ($mode -eq "ForUser") { Register-AutoBlockTask -Mode ForUser -Sid $taskInfo.ForUser -DataFolder $taskInfo.DataDir -TargetIsAdmin:$taskInfo.UserIsAdmin -Tasks $Tasks } else { Register-AutoBlockTask -Mode $mode -Tasks $Tasks }
@@ -35818,9 +37744,9 @@ $ChkCheckUpdates.IsChecked = [bool](Get-CheckForUpdates)
 $ChkCheckUpdates.Add_Click({ Invoke-UiAction "Toggle update check on start" { Invoke-ToggleCheckForUpdates } })
 Update-AutoUpdateCheckboxState
 # Available in both ZeroHook.exe and ZeroHook.ps1: starts the protected copy in C:\ProgramData\ZeroHook
+# Keep Visible before ShowDialog so the footer never shifts; the COM shortcut check runs right after first paint.
 if ($StartMenuShortcutPath) {
     $ChkStartMenu.Visibility = "Visible"
-    $ChkStartMenu.IsChecked = [bool](Test-StartMenuShortcut)
 }
 $ChkStartMenu.Add_Click({
     Invoke-UiAction "Toggle Start menu shortcut" { Invoke-ToggleStartMenuShortcut }
@@ -35849,9 +37775,7 @@ $BtnMsiCopy.Add_Click({
         $TxtMsiNote.Text = "Copied to clipboard."
     } catch { $TxtMsiNote.Text = "Could not copy." }
 })
-Initialize-DpcLatencyTab
 Switch-PcDiagSubTab -SubTab "Health" -NoLoad
-Initialize-WindowsErrorsTab
 $BtnRunningApps.Add_Click({ Invoke-UiAction "Show running apps" { Show-DashboardCategory -Filter "LAUNCHERS" } })
 $BtnOverlayStatus.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-OverlayStatusWindow } })
 $BtnRefresh.Add_Click({
@@ -35993,6 +37917,8 @@ $BtnReloadProcs.Add_Click({
 
 $CmbHookProcess.Add_SelectionChanged({
     if ($Script:SuppressHookProcessSelection) { return }
+    Cancel-UiAsyncSlot -Slot "LiveHook"
+    $Script:LiveHookAsyncBusy = $false
     $target = Get-SelectedHookTarget
     if ($target) {
         $Script:LiveHookTarget = $target
@@ -36067,7 +37993,7 @@ $LockCountdownTimer.Add_Tick({
         $Script:SuppressHookProcessSelection = $false
 
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [LOCKED] " -Message "Locked onto $($targetObj.Name) (PID $($targetObj.Id))." -BadgeColor "Green"
-        Invoke-HookMonitorStep -ForceLogSnapshot
+        Start-HookMonitorStepAsync -ForceLogSnapshot
     } catch {
         $errCtx = Write-DiagnosticError -Source "LIVEHOOK" -Context "Lock foreground process" -Target "ForegroundWindow" -ErrorRecord $_
         $TxtLiveHookStatus.Text = "LOCK ERROR - Could not inspect foreground process"
@@ -36106,9 +38032,11 @@ $CmbPollInterval.Add_SelectionChanged({
 $BtnToggleLiveMonitor.Add_Click({
     if ($HookTimer.IsEnabled) {
         $HookTimer.Stop()
+        Cancel-UiAsyncSlot -Slot "LiveHook"
+        $Script:LiveHookAsyncBusy = $false
         $BtnToggleLiveMonitor.Content = "Start watching"
-        $BtnToggleLiveMonitor.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#15803D")
-        $BtnToggleLiveMonitor.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#16A34A")
+        $BtnToggleLiveMonitor.Background = Get-CachedBrush "#15803D"
+        $BtnToggleLiveMonitor.BorderBrush = Get-CachedBrush "#16A34A"
         if ($Script:LiveHookTarget) {
             $TxtLiveHookStatus.Text = "PAUSED: $($Script:LiveHookTarget.Name) (PID $($Script:LiveHookTarget.Id))"
             $TxtLiveHookStatus.Foreground = $BrushYellow
@@ -36135,10 +38063,10 @@ $BtnToggleLiveMonitor.Add_Click({
         }
         $HookTimer.Start()
         $BtnToggleLiveMonitor.Content = "Stop watching"
-        $BtnToggleLiveMonitor.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#DC2626")
-        $BtnToggleLiveMonitor.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#EF4444")
+        $BtnToggleLiveMonitor.Background = Get-CachedBrush "#DC2626"
+        $BtnToggleLiveMonitor.BorderBrush = Get-CachedBrush "#EF4444"
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [WATCH] " -Message "Started real-time hook monitoring on $($target.Name) (PID $($target.Id))." -BadgeColor "Green"
-        Invoke-HookMonitorStep -ForceLogSnapshot
+        Start-HookMonitorStepAsync -ForceLogSnapshot
     }
 })
 
@@ -36155,7 +38083,7 @@ $BtnScanNowHooks.Add_Click({ Invoke-UiAction "Scan snapshot" {
         $Script:SeenModuleKeys.Clear(); $Script:HookTimeline.Clear()
         $Script:PendingHookDetections.Clear()
     }
-    Invoke-HookMonitorStep -ForceLogSnapshot
+    Start-HookMonitorStepAsync -ForceLogSnapshot
 } })
 
 $AutoAttachTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -36327,12 +38255,14 @@ $CmbDefActiveFilter.Add_SelectionChanged({
 })
 
 $Window.Add_Closed({
+    $Script:WindowClosed = $true
     try { $HookTimer.Stop() } catch {}
     try { $LockCountdownTimer.Stop() } catch {}
     try { $AutoAttachTimer.Stop() } catch {}
-    try { if ($Script:UpdateCheckTimer) { $Script:UpdateCheckTimer.Stop() } } catch {}
-    try { if ($Script:IdleLauncherAuditTimer) { $Script:IdleLauncherAuditTimer.Stop() } } catch {}
+    try { if ($Script:UpdateCheckDeferTimer) { $Script:UpdateCheckDeferTimer.Stop() } } catch {}
+    try { Stop-LaunchIdleTimers } catch {}
     try { $DefSearchTimer.Stop() } catch {}
+    try { Close-BgRunspacePool } catch {}
     try { Unregister-ModuleLoadEvents } catch {}
     try { if ("ZeroHook.PowerModeNative" -as [type]) { [ZeroHook.PowerModeNative]::Stop() } } catch {}
     # A button pinned in this session gets 'Run as administrator', and PowerShell's entries leave the button's menu
@@ -36394,12 +38324,17 @@ function Start-IdleLauncherAuditCheck {
 }
 
 # Game Mode's state goes to the log once per session, a few seconds after launch when the window is idle, so it
-# doesn't make launch slower
+# doesn't make launch slower. Also trims the diagnostic log once on idle instead of synchronously during startup.
 function Start-IdleGameModeLog {
     $Script:IdleGameModeTimer = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
     $Script:IdleGameModeTimer.Interval = [TimeSpan]::FromSeconds(3)
     $Script:IdleGameModeTimer.Add_Tick({
         $Script:IdleGameModeTimer.Stop()
+        try {
+            $hi = Get-HostRuntimeInfo
+            Clear-ZeroHookUpdateLeftovers -CurrentExe $(if ($hi.IsPortableExe) { $hi.ExePath } else { "" })
+        } catch {}
+        try { Trim-DiagnosticLogFile -Path $DiagLogFile } catch {}
         try {
             $gmSw = [System.Diagnostics.Stopwatch]::StartNew()
             $gmText = Get-GameModeStateText
@@ -36444,12 +38379,14 @@ $MainTabs.Add_SelectionChanged({
             try { Refresh-DefenderExclusionsTab } finally { Stop-UiProgress }
         }
     } elseif ($MainTabs.SelectedIndex -eq 3) {
+        Initialize-DpcLatencyTab
         if ($Script:PcDiagActiveSubTab -eq "Health" -and -not $Script:PcHealthTabLoaded) {
             Invoke-UiAction "Load PC Health Check" -Quiet { Refresh-PcHealthCheckTab }
         } elseif ($Script:PcDiagActiveSubTab -eq "Msi" -and -not $Script:MsiTabLoaded) {
             Invoke-UiAction "Load MSI Mode & Interrupts" -Quiet { Refresh-MsiAffinityTab }
         }
     } elseif ($MainTabs.SelectedIndex -eq 4 -and -not $Script:EvTabLoaded) {
+        Initialize-WindowsErrorsTab
         Invoke-UiAction "Load Windows Errors" -Quiet { Refresh-WindowsErrorsTab }
     }
 })
@@ -36512,8 +38449,9 @@ function Save-MainWindowBounds {
 
 try { Initialize-MainWindowBounds } catch { Write-DiagnosticSkip -Source "UI" -Context "Set window size" -Target "Window" -ErrorRecord $_ }
 $Window.Add_Closing({
-    # Closing halfway through a Block/Restore action would leave it half done; it only takes a few seconds
-    if ($Script:UiBusy -and -not $Script:LaunchScanRunning) {
+    # Closing halfway through a Block/Restore action would leave it half done; it only takes a few seconds.
+    # During an async update download (before file swap), closing is allowed and cancels the download cleanly.
+    if ($Script:UiBusy -and -not $Script:LaunchScanRunning -and -not $Script:UpdateDownloadOnly) {
         $_.Cancel = $true
         try { Add-Log -Badge "[WAIT] " -Message "ZeroHook closes when the current action is finished (the bar above the log)." -BadgeColor "Yellow" -NoDiag } catch {}
         return
@@ -36533,6 +38471,7 @@ $Window.Add_SourceInitialized({
 $Window.Add_ContentRendered({
     if ($Script:InitialScanDone) { return }
     $Script:InitialScanDone = $true
+    try { if ("ZeroHook.LauncherSplash" -as [type]) { [ZeroHook.LauncherSplash]::Close() } } catch {}
     try {
         if ($Window.WindowState -eq [System.Windows.WindowState]::Minimized) { $Window.WindowState = [System.Windows.WindowState]::Normal }
         [void]$Window.Activate()
@@ -36540,9 +38479,19 @@ $Window.Add_ContentRendered({
         [void]$Window.Focus()
     } catch { Write-DiagnosticSkip -Source "APP" -Context "Bring window to front" -Target "Window" -ErrorRecord $_ }
     $launchSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $Script:LaunchScanRunning = $true
+    $Script:StartupNoticesPending = $true
+    try { Start-LaunchPrewarm } catch { }
+    # Kick off the startup update check immediately in parallel with prewarm + scan; completion waits until notices finish.
+    try { Invoke-StartupUpdateCheck } catch { }
+    try {
+        if ($StartMenuShortcutPath) { $ChkStartMenu.IsChecked = [bool](Test-StartMenuShortcut) }
+    } catch { Write-DiagnosticSkip -Source "TASKBAR" -Context "Check Start menu shortcut" -Target $StartMenuShortcutPath -ErrorRecord $_ }
+    try { Initialize-DpcLatencyTab } catch { Write-DiagnosticSkip -Source "DIAG" -Context "Initialize DPC Latency tab" -Target "DpcLatency" -ErrorRecord $_ }
+    try { Initialize-WindowsErrorsTab } catch { Write-DiagnosticSkip -Source "ERRORS" -Context "Initialize Windows Errors tab" -Target "WindowsErrors" -ErrorRecord $_ }
+    try { Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Options: $(Get-OptionsSnapshotText)" } catch {}
     $firstLaunch = $false
     try { $firstLaunch = Test-ZeroHookFirstLaunch } catch { Write-DiagnosticSkip -Source "APP" -Context "First launch check" -Target "Settings" -ErrorRecord $_ }
-    $Script:LaunchScanRunning = $true
     try {
         try {
             if ((Repair-NvTelemetryBlocks) -gt 0) {
@@ -36606,14 +38555,16 @@ $Window.Add_ContentRendered({
             try { Save-ZeroHookSetting -Name "WelcomeShown" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save welcome flag" -Target $SettingsFile -ErrorRecord $_ }
             Show-WelcomeWindow
         }
+        Show-PostUpdateNotice -FirstLaunch:$firstLaunch -AlreadyBlocked:$alreadyBlocked -HadAutoRun:$launchHadAutoRun
         Show-NvAppTelemetryNoticeOnce
-        Invoke-StartupUpdateCheck
+        $Script:StartupNoticesPending = $false
+        Complete-PendingUpdateCheck
     } catch {
         $Script:LaunchScanRunning = $false
+        $Script:StartupNoticesPending = $false
         $errCtx = Write-DiagnosticError -Source "APP" -Context "Initial scan" -Target "Dashboard" -ErrorRecord $_ -ForceTrim
         Add-Log -Badge "[ERROR] " -Message "Initial scan failed: $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoDiag
     }
 })
 
-Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Options: $(Get-OptionsSnapshotText)"
 [void]$Window.ShowDialog()

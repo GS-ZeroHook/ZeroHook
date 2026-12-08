@@ -16,10 +16,17 @@ using System.IO;
 using System.Management.Automation;
 using System.Management.Automation.Host;
 using System.Management.Automation.Runspaces;
+using System.Reflection;
 using System.Resources;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace ZeroHook
 {
@@ -43,21 +50,31 @@ namespace ZeroHook
             "UserIsAdmin"
         };
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetDllDirectory(string lpPathName);
+
         [STAThread]
         private static int Main(string[] args)
         {
+            HardenProcessEnvironment();
             bool headless = IsHeadlessArgs(args);
+            if (!headless)
+            {
+                LauncherSplash.Start(GetDisplayVersion());
+            }
             try
             {
                 string scriptText = Properties.Resources.MainScript;
                 if (string.IsNullOrEmpty(scriptText))
                 {
+                    LauncherSplash.Close();
                     ReportFatal("ZeroHook could not load its script resource.", headless);
                     return 1;
                 }
 
                 var host = new ZeroHookHost();
-                InitialSessionState iss = InitialSessionState.CreateDefault();
+                InitialSessionState iss = InitialSessionState.CreateDefault2();
                 using (Runspace runspace = RunspaceFactory.CreateRunspace(host, iss))
                 {
                     runspace.ApartmentState = ApartmentState.STA;
@@ -87,10 +104,38 @@ namespace ZeroHook
             }
             catch (Exception ex)
             {
+                LauncherSplash.Close();
                 WriteHostErrorLog(ex.ToString());
                 ReportFatal("ZeroHook failed to start: " + ex.Message, headless);
                 return 1;
             }
+            finally
+            {
+                LauncherSplash.Close();
+            }
+        }
+
+        private static string GetDisplayVersion()
+        {
+            try
+            {
+                Assembly asm = typeof(Program).Assembly;
+                object[] attrs = asm.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+                if (attrs != null && attrs.Length > 0)
+                {
+                    var info = attrs[0] as AssemblyInformationalVersionAttribute;
+                    if (info != null && !string.IsNullOrEmpty(info.InformationalVersion))
+                    {
+                        return info.InformationalVersion;
+                    }
+                }
+                Version v = asm.GetName().Version;
+                if (v != null) return v.Major + "." + v.Minor + "." + v.Build;
+            }
+            catch
+            {
+            }
+            return string.Empty;
         }
 
         private static bool IsHeadlessArgs(string[] args)
@@ -157,15 +202,59 @@ namespace ZeroHook
             }
         }
 
+        private static void HardenProcessEnvironment()
+        {
+            // Remove the current working directory from Win32 native DLL search order.
+            try { SetDllDirectory(string.Empty); } catch { }
+
+            // Restrict PowerShell 5.1 module auto-loading to trusted system module roots.
+            try
+            {
+                var moduleDirs = new List<string>();
+                string sysMods = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules");
+                if (Directory.Exists(sysMods)) moduleDirs.Add(sysMods);
+                string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                if (!string.IsNullOrEmpty(pf))
+                {
+                    string pfMods = Path.Combine(pf, @"WindowsPowerShell\Modules");
+                    if (Directory.Exists(pfMods)) moduleDirs.Add(pfMods);
+                }
+                if (moduleDirs.Count > 0)
+                {
+                    Environment.SetEnvironmentVariable("PSModulePath", string.Join(";", moduleDirs));
+                }
+            }
+            catch { }
+        }
+
+        private static bool IsReparsePoint(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         private static void WriteHostErrorLog(string text)
         {
             try
             {
-                string dir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "ZeroHook", "Logs");
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(localAppData) || IsReparsePoint(localAppData)) return;
+                string rootDir = Path.Combine(localAppData, "ZeroHook");
+                if (IsReparsePoint(rootDir)) return;
+                string dir = Path.Combine(rootDir, "Logs");
+                if (IsReparsePoint(dir)) return;
                 Directory.CreateDirectory(dir);
+                if (IsReparsePoint(dir)) return;
                 string path = Path.Combine(dir, "zerohook-launcher-error.log");
+                if (IsReparsePoint(path)) return;
                 using (var sw = new StreamWriter(path, true, Encoding.UTF8))
                 {
                     sw.WriteLine("[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "]");
@@ -217,6 +306,258 @@ namespace ZeroHook
             internal static string MainScript
             {
                 get { return ResourceManager.GetString("MainScript", CultureInfo.InvariantCulture); }
+            }
+
+            internal static byte[] AppIcon
+            {
+                get { return ResourceManager.GetObject("AppIcon", CultureInfo.InvariantCulture) as byte[]; }
+            }
+        }
+    }
+
+    public static class LauncherSplash
+    {
+        private static readonly object _sync = new object();
+        private static Dispatcher _dispatcher;
+        private static Window _window;
+        private static bool _closed;
+
+        public static byte[] GetIconBytes()
+        {
+            try { return Properties.Resources.AppIcon; }
+            catch { return null; }
+        }
+
+        internal static void Start(string versionText)
+        {
+            lock (_sync)
+            {
+                _closed = false;
+            }
+            try
+            {
+                var thread = new Thread(new ParameterizedThreadStart(RunSplash));
+                thread.Name = "ZeroHookSplash";
+                thread.IsBackground = true;
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start(versionText ?? string.Empty);
+            }
+            catch
+            {
+            }
+        }
+
+        public static void Close()
+        {
+            Dispatcher disp;
+            Window win;
+            lock (_sync)
+            {
+                _closed = true;
+                disp = _dispatcher;
+                win = _window;
+                _dispatcher = null;
+                _window = null;
+            }
+            if (disp == null) return;
+            try
+            {
+                disp.BeginInvoke(DispatcherPriority.Send, new Action(delegate
+                {
+                    try { if (win != null) win.Close(); } catch { }
+                    try { disp.InvokeShutdown(); } catch { }
+                }));
+            }
+            catch
+            {
+            }
+        }
+
+        private static SolidColorBrush FrozenBrush(byte r, byte g, byte b)
+        {
+            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static BitmapSource DecodeSplashLogo()
+        {
+            try
+            {
+                byte[] iconBytes = Properties.Resources.AppIcon;
+                if (iconBytes == null || iconBytes.Length == 0) return null;
+                using (var ms = new MemoryStream(iconBytes, false))
+                {
+                    BitmapDecoder decoder = BitmapDecoder.Create(
+                        ms,
+                        BitmapCreateOptions.None,
+                        BitmapCacheOption.OnLoad);
+                    if (decoder == null || decoder.Frames == null || decoder.Frames.Count == 0) return null;
+
+                    BitmapFrame best = decoder.Frames[0];
+                    for (int i = 1; i < decoder.Frames.Count; i++)
+                    {
+                        if (decoder.Frames[i].PixelWidth > best.PixelWidth)
+                        {
+                            best = decoder.Frames[i];
+                        }
+                    }
+                    return best;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void RunSplash(object state)
+        {
+            try
+            {
+                lock (_sync) { if (_closed) return; }
+
+                BitmapSource splashLogo = DecodeSplashLogo();
+
+                lock (_sync) { if (_closed) return; }
+
+                string versionText = state as string;
+                var bgBrush = FrozenBrush(0x18, 0x18, 0x1B);
+                var borderBrush = FrozenBrush(0x3F, 0x3F, 0x46);
+                var greenAccent = FrozenBrush(0x16, 0xA3, 0x4A);
+                var barTrack = FrozenBrush(0x27, 0x27, 0x2A);
+                var barFill = FrozenBrush(0x22, 0xC5, 0x5E);
+                var textPrimary = FrozenBrush(0xFF, 0xFF, 0xFF);
+                var textMuted = FrozenBrush(0xA1, 0xA1, 0xAA);
+                var textVersion = FrozenBrush(0x71, 0x71, 0x7A);
+                var uiFont = new FontFamily("Segoe UI");
+
+                var root = new Grid();
+                root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2) });
+                root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                var accentBar = new Border { Background = greenAccent };
+                Grid.SetRow(accentBar, 0);
+                root.Children.Add(accentBar);
+
+                var body = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(18, 12, 18, 8)
+                };
+                Grid.SetRow(body, 1);
+
+                if (splashLogo != null)
+                {
+                    var img = new Image
+                    {
+                        Source = splashLogo,
+                        Width = 38,
+                        Height = 38,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 14, 0)
+                    };
+                    RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                    body.Children.Add(img);
+                }
+
+                var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = "ZeroHook",
+                    FontFamily = uiFont,
+                    FontSize = 17,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = textPrimary
+                });
+                if (!string.IsNullOrEmpty(versionText))
+                {
+                    titleRow.Children.Add(new TextBlock
+                    {
+                        Text = "v" + versionText,
+                        FontFamily = uiFont,
+                        FontSize = 11.5,
+                        Foreground = textVersion,
+                        VerticalAlignment = VerticalAlignment.Bottom,
+                        Margin = new Thickness(7, 0, 0, 2)
+                    });
+                }
+                textCol.Children.Add(titleRow);
+                textCol.Children.Add(new TextBlock
+                {
+                    Text = "Starting...",
+                    FontFamily = uiFont,
+                    FontSize = 12,
+                    Foreground = textMuted,
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+                body.Children.Add(textCol);
+                root.Children.Add(body);
+
+                var progress = new ProgressBar
+                {
+                    IsIndeterminate = true,
+                    Height = 3,
+                    Background = barTrack,
+                    Foreground = barFill,
+                    BorderThickness = new Thickness(0),
+                    Margin = new Thickness(18, 0, 18, 14)
+                };
+                Grid.SetRow(progress, 2);
+                root.Children.Add(progress);
+
+                var outer = new Border
+                {
+                    Background = bgBrush,
+                    BorderBrush = borderBrush,
+                    BorderThickness = new Thickness(1),
+                    Child = root
+                };
+
+                var win = new Window
+                {
+                    Title = "ZeroHook",
+                    Width = 344,
+                    Height = 104,
+                    WindowStyle = WindowStyle.None,
+                    ResizeMode = ResizeMode.NoResize,
+                    AllowsTransparency = false,
+                    WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                    ShowInTaskbar = false,
+                    Topmost = true,
+                    Background = bgBrush,
+                    Content = outer
+                };
+
+                Dispatcher disp = Dispatcher.CurrentDispatcher;
+                var safetyTimer = new DispatcherTimer(DispatcherPriority.Normal, disp);
+                safetyTimer.Interval = TimeSpan.FromSeconds(20);
+                safetyTimer.Tick += delegate
+                {
+                    safetyTimer.Stop();
+                    Close();
+                };
+                win.Closed += delegate
+                {
+                    safetyTimer.Stop();
+                };
+
+                lock (_sync)
+                {
+                    if (_closed) return;
+                    _dispatcher = disp;
+                    _window = win;
+                }
+
+                safetyTimer.Start();
+                win.Show();
+                Dispatcher.Run();
+            }
+            catch
+            {
             }
         }
     }
@@ -291,22 +632,22 @@ namespace ZeroHook
 
     internal sealed class ZeroHookRawUI : PSHostRawUserInterface
     {
-        private Size _bufferSize = new Size(120, 3000);
-        private Size _windowSize = new Size(120, 40);
+        private System.Management.Automation.Host.Size _bufferSize = new System.Management.Automation.Host.Size(120, 3000);
+        private System.Management.Automation.Host.Size _windowSize = new System.Management.Automation.Host.Size(120, 40);
         private Coordinates _cursorPosition = new Coordinates(0, 0);
         private Coordinates _windowPosition = new Coordinates(0, 0);
         private string _windowTitle = "ZeroHook";
 
         public override ConsoleColor BackgroundColor { get { return ConsoleColor.Black; } set { } }
-        public override Size BufferSize { get { return _bufferSize; } set { _bufferSize = value; } }
+        public override System.Management.Automation.Host.Size BufferSize { get { return _bufferSize; } set { _bufferSize = value; } }
         public override Coordinates CursorPosition { get { return _cursorPosition; } set { _cursorPosition = value; } }
         public override int CursorSize { get { return 25; } set { } }
         public override ConsoleColor ForegroundColor { get { return ConsoleColor.Gray; } set { } }
         public override bool KeyAvailable { get { return false; } }
-        public override Size MaxPhysicalWindowSize { get { return _windowSize; } }
-        public override Size MaxWindowSize { get { return _windowSize; } }
+        public override System.Management.Automation.Host.Size MaxPhysicalWindowSize { get { return _windowSize; } }
+        public override System.Management.Automation.Host.Size MaxWindowSize { get { return _windowSize; } }
         public override Coordinates WindowPosition { get { return _windowPosition; } set { _windowPosition = value; } }
-        public override Size WindowSize { get { return _windowSize; } set { _windowSize = value; } }
+        public override System.Management.Automation.Host.Size WindowSize { get { return _windowSize; } set { _windowSize = value; } }
         public override string WindowTitle { get { return _windowTitle; } set { _windowTitle = value; } }
 
         public override void FlushInputBuffer() { }

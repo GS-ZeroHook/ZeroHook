@@ -12,18 +12,23 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Check out the tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Check the tag matches the version in ZeroHook.ps1
         if: startsWith(github.ref, 'refs/tags/')
+        env:
+          REF_NAME: ${{ github.ref_name }}
         shell: powershell
         run: |
           $c = Get-Content -LiteralPath ZeroHook.ps1 -Raw
@@ -31,8 +36,8 @@ jobs:
           $version = $Matches[1]
           $pre = if ($c -match '\$AppPreRelease\s*=\s*"([^"]*)"') { $Matches[1] } else { "" }
           $expected = "v$version" + $(if ($pre) { "-$pre" } else { "" })
-          if ('${{ github.ref_name }}' -ne $expected) {
-            throw "Tag ${{ github.ref_name }} does not match ZeroHook.ps1 (expected tag $expected). Fix the version or the tag."
+          if ($env:REF_NAME -ne $expected) {
+            throw "Tag $($env:REF_NAME) does not match ZeroHook.ps1 (expected tag $expected). Fix the version or the tag."
           }
           Write-Host "Building ZeroHook $expected"
 
@@ -44,14 +49,14 @@ jobs:
 
       - name: Upload the unsigned exe
         id: upload-unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ZeroHook-unsigned
           path: out/ZeroHook.exe
 
       - name: Sign with SignPath
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@ced31329c0317e779dad2eec2a7c3bb46ea1343e # v1.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -70,18 +75,21 @@ jobs:
           Copy-Item -LiteralPath 'ZeroHook.ps1' -Destination 'release\ZeroHook.ps1'
           $sig = Get-AuthenticodeSignature -LiteralPath 'release\ZeroHook.exe'
           Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
-          Get-FileHash -LiteralPath 'release\ZeroHook.exe', 'release\ZeroHook.ps1' -Algorithm SHA256 | Format-Table -AutoSize | Out-String | Write-Host
+          $hashes = Get-FileHash -LiteralPath 'release\ZeroHook.exe', 'release\ZeroHook.ps1' -Algorithm SHA256
+          $hashes | Format-Table -AutoSize | Out-String | Write-Host
+          $sumLines = $hashes | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'release\SHA256SUMS.txt'), ($sumLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
       - name: Upload the release files (manual runs)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ZeroHook-build
           path: release/
 
       - name: Create a draft release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
           draft: true
@@ -97,3 +105,4 @@ jobs:
           files: |
             release/ZeroHook.exe
             release/ZeroHook.ps1
+            release/SHA256SUMS.txt
