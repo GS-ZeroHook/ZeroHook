@@ -75,7 +75,7 @@ ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that fi
 
 - **Smoother frame pacing and better 1% and 0.1% lows:** no overlay hooks interfering with your game's presentation thread, no RGB or motherboard app polling sensors, and no random background CPU spikes while you play — so frame pacing and lows can still improve even in GPU-bound games, and steadier frame times can also help reduce VRR flicker on OLED and VA monitors. In the [benchmarks](#benchmarks) below, 1% lows went up 4–8%, 0.1% lows 7–16% and average FPS 1–8%, and freeing up to 1.3 GB of VRAM can stop constant stuttering in games hitting a card's VRAM limit.
 - **More free RAM:** about 2 to 7 GB more at idle on PCs with 16 to 64 GB of RAM (6.8 GB median / 7.2 GB at 5 minutes on a 64 GB desktop). How much you get depends on what's installed (RGB suites, motherboard software, launchers, Widgets, Copilot); see the [benchmarks](#benchmarks).
-- **Less background work for the CPU and GPU:** fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game, and far fewer background wake-ups interrupting your CPU. In the 5-minute idle [time-lapse](BENCHMARKS.md#windows-at-idle-ryzen-7-9800x3d-64-gb), Vanilla kept spiking to 11–24% CPU (8% median, 5.37 GHz boost) and 228 processes, while ZeroHook stayed flat at 0% CPU, 101 processes and less than half the threads and handles.
+- **Less background work for the CPU and GPU:** fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game, and far fewer background wake-ups interrupting your CPU. In the 5-minute idle [time-lapse](#benchmarks), Vanilla kept spiking to 11–24% CPU (8% median, 5.37 GHz boost) and 228 processes, while ZeroHook stayed flat at 0% CPU, 101 processes and less than half the threads and handles.
 - **Faster startup:** with fewer services, startup apps and tasks starting with Windows, Windows can start noticeably faster, up to twice as fast. How much depends on what's installed.
 - **Overlays stay out, even the ones that are "off":** Steam, Discord, NVIDIA and other overlays that load into games while switched off in their own settings are blocked at the file level, and Auto-Run blocks again whatever an update puts back. The NVIDIA telemetry that DLSS brings along can be blocked too.
 - **Easy to undo:** no file is deleted or edited, and Restore Everything puts every change back the way it was.
@@ -107,7 +107,7 @@ Every one of them is listed in [What ZeroHook Blocks](#what-zerohook-blocks), wi
 ## First Run
 
 1. Tick every option in the **Block** row under the buttons, then click **Block Everything** *(recommended)*. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover. The first time, it asks which overlays and apps you want to keep (the Steam and Discord overlays, the NVIDIA app, RivaTuner (RTSS), RGB software and more; in a group with several apps, just the ones you use) — click **FPS cost** in that window or in **Exclusions List...** (or **Overlay & app FPS cost** at the bottom-left of the main window) to see the typical FPS, frame-time and memory cost across **Overlays & hooks** and **Motherboard & background**. On the very first launch, ZeroHook suggests this in a short welcome window, and after your first Block Everything finishes it offers a polite **Restart later / Restart now** prompt. **NVIDIA telemetry** is fine to tick as long as you don't need to open the NVIDIA app: while it's ticked, the app shows an error instead of opening. Untick it in ZeroHook to open the app again.
-2. **Auto-Run** turns on with it, so your blocks are re-applied automatically after every sign-in; when Steam, Epic Games / Epic Online Services, GOG Galaxy or Discord is installed, it also registers a single companion task that re-applies their overlay and Vulkan layer blocks 20 seconds after they start. **Block Everything** and **Block Overlay Hooks Only** turn it on, unless you've turned it off yourself with the **Auto-Run** button. It re-applies the one you used last, so after **Block Overlay Hooks Only** it blocks only the overlay hooks again.
+2. **Auto-Run** turns on with it, so your blocks are re-applied automatically after every sign-in; when Steam, Epic Games / Epic Online Services, GOG Galaxy, EA app, Ubisoft Connect or Discord is installed, it also registers a single companion task that re-applies their overlay and Vulkan layer blocks 20 seconds after they start. **Block Everything** and **Block Overlay Hooks Only** turn it on, unless you've turned it off yourself with the **Auto-Run** button. It re-applies the one you used last, so after **Block Overlay Hooks Only** it blocks only the overlay hooks again.
 3. **Restart Windows** and check that everything still works: RGB lighting, mouse and keyboard software, controllers.
 4. Something stopped working? Open **Restore Selected...** to bring back just that item, and add it to the **Exclusions List** so it stays unblocked. Or click **Restore Everything** to undo it all. Nothing is deleted, so trying costs you nothing.
 
@@ -125,31 +125,219 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 
 ![Windows at idle over time chart: Vanilla vs ZeroHook across 16 snapshots](assets/benchmarks/windows-idle-9800x3d-64gb-timeline.png)
 
-*Windows at idle over time across 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime, Ryzen 7 9800X3D, 64 GB RAM). Click any benchmark below to open its full screenshots and tables in [BENCHMARKS.md](BENCHMARKS.md).*
+*Windows at idle over time across 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime, Ryzen 7 9800X3D, 64 GB RAM). Click any benchmark below to see its full Vanilla (left) vs ZeroHook (right) screenshots and table.*
 
 ### My benchmarks
 
-| Benchmark | With ZeroHook |
-|:--|:--|
-| [Windows at idle (Ryzen 7 9800X3D, 64 GB)](BENCHMARKS.md#windows-at-idle-ryzen-7-9800x3d-64-gb) | 7.2 GB less memory in use (-62.6%), 127 fewer processes (6.8 GB / 125 median across 16 shots) |
-| [Assassin's Creed Valhalla (4K, RTX 5080)](BENCHMARKS.md#assassins-creed-valhalla-4k-rtx-5080) | +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows |
-| [Shadow of the Tomb Raider (1080p, RTX 5080)](BENCHMARKS.md#shadow-of-the-tomb-raider-1080p-rtx-5080) | +7.8% average FPS, +9.5% GPU 95% FPS, +3.9% CPU Game 95% FPS |
-| [Shadow of the Tomb Raider (4K, RTX 5080)](BENCHMARKS.md#shadow-of-the-tomb-raider-4k-rtx-5080) | +5.6% average FPS, +4.5% GPU 95% FPS |
-| [Avowed (4K, RTX 5080, CapFrameX capture)](BENCHMARKS.md#avowed-4k-rtx-5080-capframex-capture) | +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows |
-| [Black Myth: Wukong (4K Full RT, RTX 5080)](BENCHMARKS.md#black-myth-wukong-4k-full-rt-rtx-5080) | 1.3 GB less VRAM used (-11.6%), same 70 FPS average (GPU-limited) |
-| [Windows at idle (16 GB laptop)](BENCHMARKS.md#windows-at-idle-16-gb-laptop) | 2.4 GB less memory in use (-23.8%) |
+<details>
+<summary><b>Windows at idle (Ryzen 7 9800X3D, 64 GB)</b> — 7.2 GB less memory in use (-62.6%), 127 fewer processes (6.8 GB / 125 median across 16 shots)</summary>
 
-**[See all 7 of my benchmarks: full screenshots, time-lapse GIF and tables →](BENCHMARKS.md#my-benchmarks)**
+![Vanilla vs ZeroHook time-lapse: Windows at idle from 1:30 to ~4:50 uptime](assets/benchmarks/windows-idle-9800x3d-64gb-timelapse.gif)
+
+1:30 to ~4:50 uptime time-lapse (11 uptime-matched pairs from a 16-snapshot run): Vanilla briefly settles around 3:54 (`0%` CPU, `10.8 GB`) before background tasks wake back up at 4:04–4:56 (`11–24%` CPU, `31%` disk, `248` processes); ZeroHook drops to `0%` CPU and `101` processes and stays flat.
+
+![Vanilla vs ZeroHook: Windows at idle (Task Manager), Ryzen 7 9800X3D + NVIDIA GeForce RTX, 64 GB of RAM](assets/benchmarks/windows-idle-9800x3d-64gb.jpg)
+
+Task Manager's CPU page at ~5 minutes after Windows started (the final shot of the 16-snapshot run, full resolution).
+
+|                                           |  Vanilla | ZeroHook |       Difference |
+|:------------------------------------------|---------:|---------:|-----------------:|
+| Memory in use (of 63.4 GB)                |  11.5 GB |   4.3 GB | -7.2 GB (-62.6%) |
+| Processes                                 |      228 |      101 |    -127 (-55.7%) |
+| Threads                                   |    4,276 |    1,722 |  -2,554 (-59.7%) |
+| Handles                                   |  118,028 |   53,029 | -64,999 (-55.1%) |
+| CPU use (at the moment of the screenshot) |      19% |       0% |       -19 points |
+| CPU clock speed (at idle)                 | 5.38 GHz | 4.95 GHz |        -0.43 GHz |
+| Up time                                   |  0:04:56 |  0:04:41 |   about the same |
+
+**16-snapshot median & range (`0:01:29`–`0:04:56` uptime):** median and (min–max) range across all 16 unmodified Task Manager snapshots per run:
+
+| Metric (16 snapshots each) |     Vanilla median (range) |     ZeroHook median (range) |       Difference |
+|:---------------------------|---------------------------:|----------------------------:|-----------------:|
+| Memory in use (of 63.4 GB) |        11.2 GB (10.8–11.5) |          4.4 GB (4.3–4.7)   | -6.8 GB (-60.7%) |
+| Processes                  |              229 (219–248) |               104 (101–112) |    -125 (-54.6%) |
+| Threads                    |        4,579 (4,087–5,454) |         1,931 (1,717–2,676) |  -2,648 (-57.8%) |
+| Handles                    | 118,769 (113,504–125,422)  |      55,230 (53,029–63,614) | -63,539 (-53.5%) |
+| CPU use                    |     8% (0–24%, avg 9.1%)   |       0% (0–4%, avg 0.7%)   |        -8 points |
+| CPU clock speed (at idle)  |      5.37 GHz (5.06–5.41)  |       4.94 GHz (4.88–5.43)  |        -0.43 GHz |
+
+</details>
+
+<details>
+<summary><b>Assassin's Creed Valhalla (4K, RTX 5080)</b> — +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows</summary>
+
+![Vanilla vs ZeroHook: Assassin's Creed Valhalla, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/assassins-creed-valhalla-9800x3d-rtx5080-2160p.jpg)
+
+3840x2160, Ultra High, borderless, VSync off. The shader cache was cleared before each run, so both runs compiled their shaders fresh. Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11. Apps in the background: Ubisoft Connect, NVIDIA App, Discord.
+
+|                                  |       Vanilla |      ZeroHook |  Difference |
+|:---------------------------------|--------------:|--------------:|------------:|
+| Average FPS                      |           125 |           134 |  +9 (+7.2%) |
+| 1% low FPS                       |            97 |           105 |  +8 (+8.2%) |
+| 0.1% low FPS                     |            83 |            89 |  +6 (+7.2%) |
+| Min FPS                          |            65 |            69 |  +4 (+6.2%) |
+| Max FPS                          |           345 |           329 | -16 (-4.6%) |
+| CPU frame time (avg / min / max) | 8 / 3 / 15 ms | 8 / 3 / 15 ms |        same |
+| GPU frame time (avg / min / max) | 8 / 7 / 10 ms | 7 / 7 / 10 ms |   avg -1 ms |
+| VRAM used                        |      6,684 MB |      6,684 MB |        same |
+
+</details>
+
+<details>
+<summary><b>Shadow of the Tomb Raider (1080p, RTX 5080)</b> — +7.8% average FPS, +9.5% GPU 95% FPS, +3.9% CPU Game 95% FPS</summary>
+
+![Vanilla vs ZeroHook: Shadow of the Tomb Raider, Ryzen 7 9800X3D + RTX 5080, 1080p](assets/benchmarks/shadow-of-the-tomb-raider-9800x3d-rtx5080-1080p.jpg)
+
+1920x1080, DirectX 12, Custom preset, DLSS Quality, borderless fullscreen, VSync off, HDR on. The shader cache was cleared before each run, so every run compiled its shaders fresh. Median of 3 runs each (middle run shown). Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11. Apps in the background: Steam, NVIDIA App, Discord.
+
+|                                        |               Vanilla |              ZeroHook |                                                        Difference |
+|:---------------------------------------|----------------------:|----------------------:|------------------------------------------------------------------:|
+| Average FPS                            |                   281 |                   303 |                                                       +22 (+7.8%) |
+| GPU 95% FPS                            |                   242 |                   265 |                                                       +23 (+9.5%) |
+| GPU Min FPS                            |                   233 |                   254 |                                                       +21 (+9.0%) |
+| GPU Max FPS                            |                   485 |                   534 |                                                      +49 (+10.1%) |
+| GPU Average FPS                        |                   293 |                   322 |                                                       +29 (+9.9%) |
+| CPU Game FPS (avg / 95% / min / max)   | 412 / 306 / 290 / 580 | 425 / 318 / 303 / 606 | avg +13 (+3.2%), 95% +12 (+3.9%), min +13 (+4.5%), max +26 (+4.5%) |
+| CPU Render FPS (avg / 95% / min / max) | 371 / 234 / 216 / 782 | 386 / 238 / 214 / 841 | avg +15 (+4.0%), 95% +4 (+1.7%), min -2 (-0.9%), max +59 (+7.5%)  |
+| Frames rendered                        |                43,094 |                46,531 |                                                    +3,437 (+8.0%) |
+| GPU Bound                              |                   86% |                   79% |                                                               -7% |
+
+</details>
+
+<details>
+<summary><b>Shadow of the Tomb Raider (4K, RTX 5080)</b> — +5.6% average FPS, +4.5% GPU 95% FPS</summary>
+
+![Vanilla vs ZeroHook: Shadow of the Tomb Raider, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/shadow-of-the-tomb-raider-9800x3d-rtx5080-2160p.jpg)
+
+3840x2160, DirectX 12, Custom preset, DLSS Quality, borderless fullscreen, VSync off, HDR on. The shader cache was cleared before each run, so every run compiled its shaders fresh. Median of 3 runs each (middle run shown). Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11. Apps in the background: Steam, NVIDIA App, Discord.
+
+|                                        |               Vanilla |              ZeroHook |                                                         Difference |
+|:---------------------------------------|----------------------:|----------------------:|-------------------------------------------------------------------:|
+| Average FPS                            |                   125 |                   132 |                                                         +7 (+5.6%) |
+| GPU 95% FPS                            |                   110 |                   115 |                                                         +5 (+4.5%) |
+| GPU Min FPS                            |                   108 |                   113 |                                                         +5 (+4.6%) |
+| GPU Max FPS                            |                   175 |                   190 |                                                        +15 (+8.6%) |
+| GPU Average FPS                        |                   126 |                   133 |                                                         +7 (+5.6%) |
+| CPU Game FPS (avg / 95% / min / max)   | 401 / 290 / 275 / 548 | 409 / 301 / 290 / 552 |   avg +8 (+2.0%), 95% +11 (+3.8%), min +15 (+5.5%), max +4 (+0.7%) |
+| CPU Render FPS (avg / 95% / min / max) | 345 / 229 / 215 / 647 | 353 / 219 / 200 / 723 | avg +8 (+2.3%), 95% -10 (-4.4%), min -15 (-7.0%), max +76 (+11.7%) |
+| Frames rendered                        |                19,471 |                20,742 |                                                     +1,271 (+6.5%) |
+| GPU Bound                              |                  100% |                  100% |                                                               same |
+
+</details>
+
+<details>
+<summary><b>Avowed (4K, RTX 5080, CapFrameX capture)</b> — +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows</summary>
+
+![Vanilla vs ZeroHook: Avowed, Ryzen 7 9800X3D + RTX 5080, 4K, CapFrameX capture](assets/benchmarks/avowed.jpg)
+
+3840x2160, maxed-out settings, DLSS Performance, Frame Generation 3x. Captured with CapFrameX, 60 seconds each, on a Ryzen 7 9800X3D, RTX 5080 and 64 GB of RAM (2x32 GB, 6000 MT/s). Resizable BAR, Windows Game Mode and HAGS on in both runs. The shaders were compiled beforehand with [SCSKiller](https://github.com/BlueHeisenberg/SCSKiller), so both runs used a warm shader cache. Both runs also used [ReLimiter](https://github.com/RankFTW/ReLimiter), a frame pacing and FPS limiter add-on for ReShade.
+
+|                            |  Vanilla | ZeroHook |       Difference |
+|:---------------------------|---------:|---------:|-----------------:|
+| Average FPS                |    168.4 |    176.2 |     +7.8 (+4.6%) |
+| 1% low average FPS         |    133.1 |    144.2 |    +11.1 (+8.3%) |
+| 0.1% low average FPS       |     99.9 |    115.5 |   +15.6 (+15.6%) |
+| P1 FPS (1% percentile)     |    146.5 |    155.1 |     +8.6 (+5.9%) |
+| P0.1 FPS (0.1% percentile) |    116.9 |    131.6 |   +14.7 (+12.6%) |
+| Stuttering                 |      0 s |      0 s |             same |
+| PC latency                 |  43.7 ms |  41.6 ms |  -2.1 ms (-4.8%) |
+| VRAM used (average)        | 11.35 GB | 10.78 GB | -0.57 GB (-5.0%) |
+
+</details>
+
+<details>
+<summary><b>Black Myth: Wukong (4K Full RT, RTX 5080)</b> — 1.3 GB less VRAM used (-11.6%), same 70 FPS average (GPU-limited)</summary>
+
+![Vanilla vs ZeroHook: Black Myth: Wukong, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/black-myth-wukong-9800x3d-rtx5080-2160p.jpg)
+
+3840x2160, Cinematic preset, Full Ray Tracing High, DLSS 50, frame generation off, DirectX 12, borderless, using the [Ultra+ mod](https://theultraplace.com/). Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11. Apps in the background: Steam, NVIDIA App, Discord. Heavily GPU-limited at 4K Full Ray Tracing, so FPS stays the same while blocking overlays and background GPU apps frees 1.3 GB of VRAM.
+
+|                 | Vanilla | ZeroHook |        Difference |
+|:----------------|--------:|---------:|------------------:|
+| Average FPS     |      70 |       70 |              same |
+| Low 5th FPS     |      58 |       58 |              same |
+| Minimum FPS     |      54 |       55 |        +1 (+1.9%) |
+| Maximum FPS     |      82 |       83 |        +1 (+1.2%) |
+| Total VRAM used | 11.2 GB |   9.9 GB | -1.3 GB (-11.6%)  |
+
+</details>
+
+<details>
+<summary><b>Windows at idle (16 GB laptop)</b> — 2.4 GB less memory in use (-23.8%)</summary>
+
+![Vanilla vs ZeroHook: Windows at idle (Task Manager), Laptop, 16 GB DDR4-3200, AMD Radeon graphics](assets/benchmarks/windows-idle-laptop-16gb.jpg)
+
+Task Manager's Memory page (16 GB DDR4-3200, AMD Radeon graphics). Cached memory fills up the longer Windows runs, so it depends on when each screenshot was taken.
+
+|                                           | Vanilla | ZeroHook |        Difference |
+|:------------------------------------------|--------:|---------:|------------------:|
+| Memory in use (of 15.3 GB)                | 10.1 GB |   7.7 GB |  -2.4 GB (-23.8%) |
+| Available                                 |  5.3 GB |   7.7 GB |  +2.4 GB (+45.3%) |
+| Committed                                 | 12.0 GB |   8.7 GB |  -3.3 GB (-27.5%) |
+| Paged pool                                |  453 MB |   364 MB |   -89 MB (-19.6%) |
+| Non-paged pool                            |  437 MB |   401 MB |    -36 MB (-8.2%) |
+| Cached                                    |  2.1 GB |   332 MB | depends on uptime |
+| CPU use (at the moment of the screenshot) |     10% |       3% |         -7 points |
+
+</details>
 
 ### User benchmarks
 
-| Benchmark | With ZeroHook | By |
-|:--|:--|:--|
-| [Assassin's Creed Shadows (4K, RTX 4090)](BENCHMARKS.md#assassins-creed-shadows-4k-rtx-4090) | +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows | Reknok |
-| [Assassin's Creed Shadows (1440p, RTX 4080)](BENCHMARKS.md#assassins-creed-shadows-1440p-rtx-4080) ($\textcolor{#D97706}{\textsf{only a few blocks on}}$) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo |
-| [Windows at idle (32 GB PC)](BENCHMARKS.md#windows-at-idle-32-gb-pc) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
+<details>
+<summary><b>Assassin's Creed Shadows (4K, RTX 4090)</b> — +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows <i>(by Reknok)</i></summary>
 
-**[See all 3 user benchmarks: full screenshots and tables →](BENCHMARKS.md#user-benchmarks)**
+![Vanilla vs ZeroHook: Assassin's Creed Shadows, Ryzen 7 9800X3D + RTX 4090, 4K](assets/benchmarks/assassins-creed-shadows-9800x3d-rtx4090-2160p.jpg)
+
+Benchmark by Reknok. 3840x2160, Ultra High preset, DLSS Quality, borderless window, VSync off. Ryzen 7 9800X3D, RTX 4090 (driver 621.47), Windows 11.
+
+|                                  |         Vanilla |        ZeroHook |                      Difference |
+|:---------------------------------|----------------:|----------------:|--------------------------------:|
+| Average FPS                      |              96 |             104 |                      +8 (+8.3%) |
+| 1% low FPS                       |              86 |              93 |                      +7 (+8.1%) |
+| 0.1% low FPS                     |              82 |              88 |                      +6 (+7.3%) |
+| Min FPS                          |              78 |              82 |                      +4 (+5.1%) |
+| Max FPS                          |             109 |             116 |                      +7 (+6.4%) |
+| Stutter count                    |               0 |               0 |                            same |
+| CPU frame time (avg / min / max) | 20 / 18 / 25 ms | 19 / 17 / 24 ms | avg -1 ms, min -1 ms, max -1 ms |
+| GPU frame time (avg / min / max) | 18 / 15 / 23 ms | 17 / 15 / 26 ms |            avg -1 ms, max +3 ms |
+| VRAM budget                      |        7,743 MB |        7,743 MB |                            same |
+
+</details>
+
+<details>
+<summary><b>Assassin's Creed Shadows (1440p, RTX 4080, $\textcolor{#D97706}{\textsf{only a few blocks on}}$)</b> — +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows <i>(by bubthebozo)</i></summary>
+
+![Vanilla vs ZeroHook: Assassin's Creed Shadows, with only a few of ZeroHook's blocks on, Ryzen 7 5800X3D + RTX 4080, 1440p](assets/benchmarks/assassins-creed-shadows-5800x3d-rtx4080-1440p.jpg)
+
+Benchmark by bubthebozo, who had only a few of ZeroHook's blocks on. 2560x1440, custom preset, DLSS Performance, frame generation off, borderless, VSync off. Ryzen 7 5800X3D, RTX 4080 (driver 621.01), Windows 11. In the ZeroHook screenshot, the brown graph is the game's own overlay of the Vanilla run.
+
+|                                  |       Vanilla |      ZeroHook |      Difference |
+|:---------------------------------|--------------:|--------------:|----------------:|
+| Average FPS                      |           119 |           120 |      +1 (+0.8%) |
+| 1% low FPS                       |            73 |            76 |      +3 (+4.1%) |
+| 0.1% low FPS                     |            63 |            68 |      +5 (+7.9%) |
+| Min FPS                          |            54 |            60 |     +6 (+11.1%) |
+| Max FPS                          |           161 |           157 |      -4 (-2.5%) |
+| Stutter count                    |             0 |             0 |            same |
+| CPU frame time (avg / min / max) | 8 / 6 / 18 ms | 8 / 6 / 16 ms |       max -2 ms |
+| GPU frame time (avg / min / max) | 7 / 6 / 15 ms | 7 / 6 / 15 ms |            same |
+| VRAM used                        |      7,246 MB |      6,705 MB | -541 MB (-7.5%) |
+
+</details>
+
+<details>
+<summary><b>Windows at idle (32 GB PC)</b> — 5.2 GB less memory in use (-44.8%) <i>(by a ZeroHook user)</i></summary>
+
+![Vanilla vs ZeroHook: Windows at idle (Task Manager), PC with 32 GB of RAM](assets/benchmarks/windows-idle-32gb.jpg)
+
+Benchmark by a ZeroHook user. Task Manager's CPU and Memory readings.
+
+|                                           | Vanilla | ZeroHook |       Difference |
+|:------------------------------------------|--------:|---------:|-----------------:|
+| Memory in use (of 31.6 GB)                | 11.6 GB |   6.4 GB | -5.2 GB (-44.8%) |
+| CPU use (at the moment of the screenshot) |      7% |       1% |        -6 points |
+
+</details>
 
 ---
 
@@ -195,7 +383,7 @@ VRR brightness flicker on OLED and VA panels happens when frame times swing shar
 
 ### Set it once, forget it
 - **Nothing left running:** ZeroHook doesn't sit in the tray using CPU or RAM while you play.
-- **Survives updates:** launcher updates can replace overlay files, and Steam, Epic / EOS, GOG Galaxy and Discord can re-enable their Vulkan layers or drop fresh overlay DLLs when they start or self-update. The **Auto-Run** task (turned on by Block Everything and Block Overlay Hooks Only) re-applies your blocks 60 seconds after each sign-in and skips everything on your Exclusions List. It re-applies the one of the two buttons you used last: after Block Overlay Hooks Only, only the overlay hooks. When Steam, Epic Games / Epic Online Services, GOG Galaxy or Discord is installed, Auto-Run also registers a single lightweight companion task (`ZeroHook_LauncherReapply`, triggered by Windows' Process Creation event for `steam.exe`, `EpicGamesLauncher.exe`, `EpicOnlineServicesHost.exe`, `GalaxyClient.exe` and Discord's `Update.exe`) that re-applies their overlay/Fossilize DLLs and Vulkan layers 20 seconds after they start, so restarting a launcher mid-session, EOS or Discord self-updating, or not starting Steam with Windows no longer leaves their overlays or Vulkan layers on. Turning Auto-Run off or running Restore Everything removes it and puts Windows' Process Creation audit policy back the way it was before. To turn the Vulkan layers off again right away, click **Reapply** on the Vulkan Layers card.
+- **Survives updates:** launcher updates can replace overlay files, and Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect and Discord can re-enable their Vulkan layers or drop fresh overlay DLLs when they start or self-update. The **Auto-Run** task (turned on by Block Everything and Block Overlay Hooks Only) re-applies your blocks 60 seconds after each sign-in and skips everything on your Exclusions List. It re-applies the one of the two buttons you used last: after Block Overlay Hooks Only, only the overlay hooks. When Steam, Epic Games / Epic Online Services, GOG Galaxy, EA app, Ubisoft Connect or Discord is installed, Auto-Run also registers a single lightweight companion task (`ZeroHook_LauncherReapply`, triggered by Windows' Process Creation event for `steam.exe`, `EpicGamesLauncher.exe`, `EpicOnlineServicesHost.exe`, `GalaxyClient.exe`, EA app's `EADesktop.exe`, Ubisoft Connect's `upc.exe` and Discord's `Update.exe`) that re-applies their overlay/Fossilize DLLs, Vulkan layers and Ubisoft Connect's background update task (when Updaters is ticked) 20 seconds after they start (and self-syncs its triggers when EA app updates to a new versioned folder), so restarting a launcher mid-session, self-updates, or not starting Steam with Windows no longer leaves their overlays or Vulkan layers on. Turning Auto-Run off or running Restore Everything removes it and puts Windows' Process Creation audit policy back the way it was before. To turn the Vulkan layers off again right away, click **Reapply** on the Vulkan Layers card.
 
 ---
 
@@ -238,7 +426,7 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. A blocked service, scheduled task or startup entry that an app switches back on or starts meanwhile (ASUS Armoury Crate and GIGABYTE Control Center do) is blocked again once the apps are closed. Works with MSI Mystic Light, SignalRGB, ASUS Armoury Crate / Aura and OpenRGB (all four marked `TESTED`), plus Corsair iCUE and Gigabyte RGB Fusion / Control Center (`SHOULD WORK`), with a **Test now** button. An RGB app that is on your Exclusions List shows **[Move to RGB protector]** next to it to take it off the list, block it and tick it there in one step. The window also explains why other RGB apps aren't started: ASRock Polychrome Sync, Logitech G HUB (On-Board Memory Mode), Kingston FURY CTRL and G.SKILL Trident Z Lighting Control don't need it, Razer Synapse and SteelSeries GG devices only show custom lighting while their app runs, and Lian Li L-Connect 3 and NZXT CAM also control fans (ZeroHook leaves both running; tick **Block NZXT CAM** in the RGB protector window if you only use CAM for lighting). The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. MSI's LEDKeeper2 is handled the same way: Block Everything turns off its sign-in task, and RGB protector starts and closes it. None of MSI Center's other services or startup entries need to run (or stay on your Exclusions List) for RGB protector to set your Mystic Light lighting. |
 | **Windows tweaks** *(button)* | None | Fourteen optional, 100% reversible Windows tweaks with plain-English explanations: **Fault Tolerant Heap (FTH) off** (x64; clears existing FTH entries and prevents new ones after restart), **Sleep Study & Power Efficiency Diagnostics off** (best for desktops; leave off on laptops/handhelds if you use `powercfg /sleepstudy`), **MMCSS background CPU reserve (`20% -> 10%`)** (Microsoft's documented floor; needs restart), **Windows Dynamic Lighting off** (Windows 11 23H2+; leave off if you use Windows Dynamic Lighting instead of vendor RGB apps), **Network adapter (NIC) power-saving off** (turns off driver-exposed Ethernet power-saving such as EEE, Green Ethernet, DMA Coalescing and SIPS; records exact original values per adapter for Restore without resetting networking), **USB power-saving off: Selective Suspend & USB 3 LPM (AC power)** (desktops only; stops Windows putting USB mice, keyboards, headsets, DACs and USB 3 links to sleep between inputs; exact original AC values saved for Restore), **PCIe Link State Power Management (ASPM) off (AC power)** (desktops only; turns off PCIe link sleep on AC power; exact original AC value saved for Restore), **Windows Fast Startup off** (keeps normal Hibernate while making Shut down do a clean cold driver boot), **File Explorer background preloading off** (Windows 11; saves ~35-70 MB RAM without locking Folder Options), **Win32 Long Paths enabled** (removes the 260-character path limit for long-path-aware apps like modded games; needs restart), **Taskbar 'End task' button** (Windows 11 23H2+; adds *End task* to taskbar right-click menus without enabling Developer Mode), **Startup app delay off (Explorer Serialize)** (best on SSDs; sign-in speed only, no FPS effect; removes Explorer's post-sign-in idle wait and 10 s startup throttle; takes effect after sign-out or restart), **Snipping Tool background running off** (Windows 11; stops Snipping Tool lingering in the background after screenshots while keeping `Win+Shift+S` and Print Screen working), and **SysMain (SuperFetch) service off** (SSDs only; leave off on HDDs; mostly for 8-16 GB RAM PCs with background disk spikes). |
 | **Game Mode list** *(button)* | Nothing added | Windows turns Game Mode on only for the games on its own list, so a game it doesn't recognise never gets it. The window shows which of your detected games are on Windows' list, and **Add** puts one on it the same way as *Remember this is a game* in Game Bar: it takes the game's program that is running, otherwise its most likely .exe (a launcher only when the game's folder has nothing else), and shows it before anything is added. A game with only its launcher on Windows' list, such as an Unreal Engine game's starter, shows NOT ON THE LIST and LAUNCHER LISTED: Windows turns Game Mode on per program, so **Add** puts the game's own program on it. **Add all** does the same for every game that isn't listed, and shows all the programs first. **Add a program (.exe)...** is for any other game, **Remove** takes a game off again, **Remove all added** every game ZeroHook added, and **Remove not installed** every program marked NOT INSTALLED: still on Windows' list but no longer on your PC, because Windows keeps a game on its list after it is uninstalled. A game Windows knows gets on the list by itself the first time you play it, so adding matters for the games it doesn't recognise; adding the others too gives them Game Mode the same way. **When it helps:** worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D): AMD's driver keeps a game on one CCD only while Game Mode is on for it, so add all your games. On other CPUs the gain is small: steadier 1% lows when Discord or a browser runs beside the game, and no driver installs or restart prompts mid-game. A few CPU-heavy games lose a little with it, so remove one that feels slower. Add games only, not tools or launchers: Game Mode follows the window in front. Windows keeps this list per account, and ZeroHook changes the one of the account that is signed in. Game Mode's own switch in Windows Settings isn't changed. |
-| **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Steam, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar Games Launcher, Xbox app, Playnite, Discord. Each shows whether it starts with Windows now, and if it doesn't, whether it has no startup entry or one that is switched off. **Save** also switches off a ticked launcher that started with Windows again. Games still open their launcher when needed, and with Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start. |
+| **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Steam, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar Games Launcher, Xbox app, Playnite, Discord. Each shows whether it starts with Windows now, and if it doesn't, whether it has no startup entry or one that is switched off. **Save** also switches off a ticked launcher that started with Windows again. Games still open their launcher when needed, and with Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start. |
 | **Controllers** *(button)* | Helper | Shows connected game controllers right now (Xbox / XInput, PlayStation, Nintendo Switch, Valve Steam Controller and other wired or Bluetooth / 2.4 GHz HID gamepads), confirms that Windows' controller services (`XboxGipSvc` and `GameInputSvc`) are healthy and never modified by ZeroHook (warning if another tool disabled one or if Microsoft GameInput is installed twice), toggles Steam Input support with one click (defaults to keeping only Steam's 2 `GameOverlayRenderer` DLLs so Vulkan games keep `SteamOverlayVulkanLayer` blocked, with an opt-in checkbox to also keep the 4 Steam Vulkan overlay hooks for in-game `Shift+Tab` / Steam Input menus in Vulkan games while keeping Steam Fossilize separate), toggles the controller's Xbox button opening Game Bar independently from Game DVR recording (`UseNexusForGameBarEnabled`), detects installed controller companion apps and virtual gamepad drivers (PlayStation Accessories, Xbox Accessories, DualSenseX, DS4Windows, Flydigi Space Station, GameSir Connect, 8BitDo Ultimate Software, reWASD, ViGEmBus, HidHide — confirming when ZeroHook leaves them untouched, with a 1-click toggle if blockable DualSense hooks/services are present), and checks live desktop USB power-saving status for USB dock or 2.4 GHz dongle troubleshooting. |
 | **OC / UV & GPU tools** *(button)* | Off | Dedicated window for GPU/CPU overclocking, undervolting and monitoring tools (same layout as **RGB protector**). Offers opt-in passive sign-in auto-close during Auto-Run (~60 s after sign-in, configurable min wait, default 15 s) for **MSI Afterburner** (with live `Power %` status, a 1-click **Disable / Restore GPU Power percent polling** button, and a warning when `SwAutoFanControl=1` software fan curve is on), **ASUS GPU Tweak III** (closes `GPU Tweak III.exe` and its helpers in `GPUTweakIII` — with an explicit Power Detector+ per-pin alert & custom fan curve warning for supported ASUS GPUs; if kept open for pin safety, turn OSD off inside GPU Tweak III so `GTIII-OSD64.dll` stays out of games), **EVGA Precision X1** (`PrecisionX_x64.exe`; its overlay hook is already blocked separately), and **NV-UV Play** (`NV-UV-Play.exe`; for static undervolt curves — warns that closing disables UV Pilot per-game switching, DCC, Stabilizer, custom fan curves and overlay). Never touches their Windows startup entries and never closes manual launches or during Block Everything. Also lists live status and guidance for **mVolt+** (built-in *Apply startup profile, then exit*, switching `Fan Curve Editor > Controller` from `mVolt` to `GPU` for custom fan curves), **AMD Ryzen Master** (doesn't start with Windows), **Intel XTU** (`XTU3SERVICE` kept), **FanControl / Argus Monitor** and **ThrottleStop** (kept running), and **HWiNFO / HWMonitor / GPU-Z / AIDA64**, and warns when 2+ GPU/hardware monitors are running together. |
 
@@ -628,7 +816,7 @@ CAM also runs fan and pump curves, so it is only blocked when you tick it.
 | Playnite | `Playnite.lnk` in the Startup folder |
 | Discord | `Discord`, `DiscordPTB`, `DiscordCanary`, `*\SquirrelMachineInstalls\Discord.exe*` |
 
-Games still open their launcher when you start them, and with Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start.
+Games still open their launcher when you start them, and with Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start.
 
 </details>
 
