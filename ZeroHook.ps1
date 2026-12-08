@@ -16,7 +16,7 @@ param(
     [switch]$DebugLog,
     # Started by 'Test now' in the RGB protector window: applies the RGB apps once, writes the result, exits
     [switch]$RgbTest,
-    # Started by ZeroHook_LauncherReapply 20s after Steam, Epic, GOG Galaxy or Discord starts: re-applies their overlay/Vulkan blocks, then exits
+    # Started by ZeroHook_LauncherReapply 20s after Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect or Discord starts: re-applies their overlay/Vulkan blocks, then exits
     [switch]$ReapplyLaunchers,
     # Testing only: shows the first-launch welcome window even if ZeroHook was used before
     [switch]$ShowWelcome,
@@ -301,7 +301,7 @@ if (($AutoBlock -or $ReapplyLaunchers) -and $DataDir) {
 $TaskName = "ZeroHook_AutoBlock"
 $LauncherReapplyTaskName = "ZeroHook_LauncherReapply"
 $LegacySteamReapplyTaskName = "ZeroHook_SteamReapply"
-$LauncherReapplyTaskDescription = "ZeroHook Auto-Run: re-applies Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks 20 seconds after they start."
+$LauncherReapplyTaskDescription = "ZeroHook Auto-Run: re-applies Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks 20 seconds after they start."
 # Process Creation audit subcategory GUID (language-independent; emits Security Event ID 4688 for launcher starts)
 $ProcessCreationAuditGuid = "{0CCE922B-69AE-11D9-BED3-505054503030}"
 
@@ -1606,7 +1606,7 @@ $PackagedStartupApps = @(
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
 # The user picks which launchers may not start with Windows ('Game launchers' button). Games open their
 # launcher when needed, so nothing breaks. With Auto-Run on, ZeroHook_LauncherReapply turns Steam, Epic,
-# GOG Galaxy and Discord overlay and Vulkan layers off again 20s after they start, so Steam no longer needs to
+# GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layers off again 20s after they start, so Steam no longer needs to
 # start with Windows. Keys from $GameLauncherProfiles blocked by default (none).
 $DefaultBlockedGameLaunchers = @()
 
@@ -2554,7 +2554,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.7"
+$AppVersion             = "1.3.8"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2581,6 +2581,17 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.8"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "Auto-Run launcher relaunch re-apply (ZeroHook_LauncherReapply) now also covers EA app and Ubisoft Connect alongside Steam, Epic / EOS, GOG Galaxy and Discord (all 6 overlay-injecting launchers): watches EA app's resolved versioned EADesktop.exe (re-blocking IGO32.dll and IGO64.dll 20 seconds after launch or self-update, and automatically syncing its Event ID 4688 trigger whenever EA app updates to a new versioned folder without reopening ZeroHook) and Ubisoft Connect's upc.exe (re-blocking overlay.dll, overlay32.dll and overlay64.dll, plus re-disabling \Ubisoft\Ubisoft Connect Background Update when Updaters is ticked, respecting Exclusions List and Block Overlay Hooks Only scope). Existing tasks upgrade automatically the next time you open ZeroHook.",
+                "Startup Auto-Block task status: displays overlapping launcher-reapply trigger skips (2147946720 / 0x800710E0) cleanly as 'Skipped overlap (already running)' instead of a raw error number.",
+                "README.md: replaced the separate benchmarks page with individual 1-click expandable rows right inside README.md so you can open any benchmark directly without leaving the main page."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.7"
         Date     = "December 2026"
@@ -16914,8 +16925,8 @@ function Exit-AutoRunLock {
     $Script:AutoRunLockStream = $null
 }
 
-# --- LAUNCHER RELAUNCH RE-APPLY (STEAM, EPIC / EOS, GOG GALAXY) ---
-# Steam, Epic / EOS and GOG Galaxy can re-enable their Vulkan implicit layers or replace overlay DLLs when they
+# --- LAUNCHER RELAUNCH RE-APPLY (STEAM, EPIC / EOS, GOG GALAXY, EA APP, UBISOFT CONNECT, DISCORD) ---
+# Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect and Discord can re-enable their Vulkan implicit layers or replace overlay DLLs when they
 # start or self-update. When Auto-Run is on and any of them are installed, ZeroHook registers a single companion
 # task (ZeroHook_LauncherReapply) with one Security Event ID 4688 trigger per installed executable (20s delay),
 # re-applying only their overlay/Fossilize DLLs and Vulkan layers with zero background ZeroHook process.
@@ -16993,7 +17004,7 @@ function Find-SteamExePath {
     return ""
 }
 
-# Discovers installed Steam, Epic Games / Epic Online Services, GOG Galaxy and Discord executables (for Event 4688
+# Discovers installed Steam, Epic Games / Epic Online Services, GOG Galaxy, EA app, Ubisoft Connect and Discord executables (for Event 4688
 # triggers) and their overlay DLL folders (for fast targeted re-apply without scanning game libraries).
 function Find-LauncherReapplyTargets {
     $exePaths = New-Object 'System.Collections.Generic.List[string]'
@@ -17006,6 +17017,10 @@ function Find-LauncherReapplyTargets {
     $gogDirSeen  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $discordDirs = New-Object 'System.Collections.Generic.List[string]'
     $discordDirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $eaDirs = New-Object 'System.Collections.Generic.List[string]'
+    $eaDirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $ubisoftDirs = New-Object 'System.Collections.Generic.List[string]'
+    $ubisoftDirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
     $addExe = {
         param([string]$Path)
@@ -17127,6 +17142,53 @@ function Find-LauncherReapplyTargets {
         }
     }
 
+    $eaCandidateRoots = New-Object 'System.Collections.Generic.List[string]'
+    $addEaRootFromPath = {
+        param([string]$P)
+        if ([string]::IsNullOrWhiteSpace($P)) { return }
+        $cur = $P.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
+        if ($cur -match '(?i)\.(exe|dll)$') { $cur = [System.IO.Path]::GetDirectoryName($cur) }
+        if (-not $cur -or $cur.Length -le 3) { return }
+        $leaf = [System.IO.Path]::GetFileName($cur)
+        if ($leaf -ieq "EA Desktop") {
+            $parent = [System.IO.Path]::GetDirectoryName($cur)
+            if ($parent -and $parent.Length -gt 3) {
+                $pLeaf = [System.IO.Path]::GetFileName($parent)
+                if ($pLeaf -ieq "EA Desktop") {
+                    $cur = $parent
+                } elseif ($pLeaf -match '^\d+\.\d+' -and ([System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($parent)) -ieq "EA Desktop")) {
+                    $cur = [System.IO.Path]::GetDirectoryName($parent)
+                }
+            }
+        }
+        [void]$eaCandidateRoots.Add($cur)
+    }
+    if ($env:ProgramFiles)        { [void]$eaCandidateRoots.Add((Join-Path $env:ProgramFiles "Electronic Arts\EA Desktop")) }
+    if (${env:ProgramFiles(x86)}) { [void]$eaCandidateRoots.Add((Join-Path ${env:ProgramFiles(x86)} "Electronic Arts\EA Desktop")) }
+    foreach ($eaReg in @("HKLM:\SOFTWARE\Electronic Arts\EA Desktop", "HKLM:\SOFTWARE\WOW6432Node\Electronic Arts\EA Desktop")) {
+        try {
+            $eaProps = Get-ItemProperty -LiteralPath $eaReg -ErrorAction Stop
+            foreach ($propName in @("InstallLocation", "LauncherAppPath", "DesktopAppPath", "ClientPath")) {
+                $pv = [string]$eaProps.$propName
+                if ($pv) { & $addEaRootFromPath $pv }
+            }
+        } catch { }
+    }
+    try {
+        $eaSvcImg = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\EABackgroundService" -Name "ImagePath" -ErrorAction Stop).ImagePath
+        if ($eaSvcImg -match '(?i)([a-z]:\\[^"]*?EABackgroundService\.exe)') { & $addEaRootFromPath $Matches[1] }
+    } catch { }
+
+    $ubisoftCandidateRoots = New-Object 'System.Collections.Generic.List[string]'
+    if (${env:ProgramFiles(x86)}) { [void]$ubisoftCandidateRoots.Add((Join-Path ${env:ProgramFiles(x86)} "Ubisoft\Ubisoft Game Launcher")) }
+    if ($env:ProgramFiles)        { [void]$ubisoftCandidateRoots.Add((Join-Path $env:ProgramFiles "Ubisoft\Ubisoft Game Launcher")) }
+    foreach ($uReg in @("HKLM:\SOFTWARE\WOW6432Node\Ubisoft\Launcher", "HKLM:\SOFTWARE\Ubisoft\Launcher")) {
+        try {
+            $uDir = [string](Get-ItemProperty -LiteralPath $uReg -Name "InstallDir" -ErrorAction Stop).InstallDir
+            if ($uDir) { [void]$ubisoftCandidateRoots.Add($uDir.Trim().Trim('"').TrimEnd('\')) }
+        } catch { }
+    }
+
     $runKeys = New-Object 'System.Collections.Generic.List[string]'
     [void]$runKeys.Add("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")
     [void]$runKeys.Add("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run")
@@ -17157,6 +17219,18 @@ function Find-LauncherReapplyTargets {
                     $dDir = [System.IO.Path]::GetDirectoryName($Matches[1])
                     if ($isUserRunKey -and (Test-PathHasReparsePoint -Path $dDir)) { continue }
                     [void]$discordCandidateRoots.Add($dDir)
+                } elseif ($val -match '(?i)([a-z]:\\[^"]*?\\EA Desktop\\(?:EALauncher|EADesktop)\.exe)') {
+                    $eaHit = $Matches[1]
+                    $eaPreCount = $eaCandidateRoots.Count
+                    & $addEaRootFromPath $eaHit
+                    if ($isUserRunKey -and $eaCandidateRoots.Count -gt $eaPreCount) {
+                        $addedRoot = $eaCandidateRoots[$eaCandidateRoots.Count - 1]
+                        if (Test-PathHasReparsePoint -Path $addedRoot) { $eaCandidateRoots.RemoveAt($eaCandidateRoots.Count - 1) }
+                    }
+                } elseif ($val -match '(?i)([a-z]:\\[^"]*?\\(?:UbisoftConnect|upc)\.exe)') {
+                    $uDir = [System.IO.Path]::GetDirectoryName($Matches[1])
+                    if ($isUserRunKey -and (Test-PathHasReparsePoint -Path $uDir)) { continue }
+                    [void]$ubisoftCandidateRoots.Add($uDir)
                 }
             }
         } catch { }
@@ -17211,6 +17285,53 @@ function Find-LauncherReapplyTargets {
     }
     if ($discordFound) { [void]$labels.Add("Discord") }
 
+    # 5. EA app (EA Desktop uses an NTFS junction "EA Desktop\EA Desktop" -> "<ver>\EA Desktop"; Windows Event 4688
+    # logs the kernel-resolved canonical target path, so watch the resolved versioned EALauncher.exe / EADesktop.exe
+    # while scanning the non-junction parent root for IGO32.dll / IGO64.dll)
+    $eaFound = $false
+    foreach ($ear in ($eaCandidateRoots | Select-Object -Unique)) {
+        if (-not $ear) { continue }
+        $earClean = $ear.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
+        if (-not (Test-Path -LiteralPath $earClean -PathType Container)) { continue }
+        if (Test-PathHasReparsePoint -Path $earClean) { continue }
+        $earExact = Get-ExactDiskPath $earClean
+        & $addDirTo $earExact $eaDirs $eaDirSeen
+        $eaExeDirs = New-Object 'System.Collections.Generic.List[string]'
+        $eaLinkDir = Join-Path $earExact "EA Desktop"
+        if (Test-Path -LiteralPath $eaLinkDir -PathType Container) {
+            $resolvedDir = Resolve-JunctionTargetPath $eaLinkDir
+            if ($resolvedDir -and (Test-Path -LiteralPath $resolvedDir -PathType Container) -and -not (Test-PathHasReparsePoint -Path $resolvedDir)) {
+                [void]$eaExeDirs.Add($resolvedDir)
+            }
+        }
+        try {
+            foreach ($sub in @(Get-ChildItem -LiteralPath $earExact -Directory -ErrorAction SilentlyContinue)) {
+                if (($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                $nested = Join-Path $sub.FullName "EA Desktop"
+                if (Test-Path -LiteralPath $nested -PathType Container) { [void]$eaExeDirs.Add($nested) }
+            }
+        } catch { }
+        [void]$eaExeDirs.Add($earExact)
+        foreach ($ed in ($eaExeDirs | Select-Object -Unique)) {
+            if (& $addExe (Join-Path $ed "EADesktop.exe")) { $eaFound = $true }
+            elseif (& $addExe (Join-Path $ed "EALauncher.exe")) { $eaFound = $true }
+        }
+    }
+    if ($eaFound) { [void]$labels.Add("EA app") }
+
+    # 6. Ubisoft Connect (upc.exe is always launched by UbisoftConnect.exe, game launches and updater -> overlay*.dll)
+    $ubisoftFound = $false
+    foreach ($ur in ($ubisoftCandidateRoots | Select-Object -Unique)) {
+        if (-not $ur) { continue }
+        $urClean = $ur.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
+        if (-not (Test-Path -LiteralPath $urClean -PathType Container)) { continue }
+        if (Test-PathHasReparsePoint -Path $urClean) { continue }
+        & $addDirTo $urClean $ubisoftDirs $ubisoftDirSeen
+        if (& $addExe (Join-Path $urClean "upc.exe")) { $ubisoftFound = $true }
+        elseif (& $addExe (Join-Path $urClean "UbisoftConnect.exe")) { $ubisoftFound = $true }
+    }
+    if ($ubisoftFound) { [void]$labels.Add("Ubisoft Connect") }
+
     return [PSCustomObject]@{
         ExePaths    = $exePaths.ToArray()
         Labels      = $labels.ToArray()
@@ -17218,6 +17339,8 @@ function Find-LauncherReapplyTargets {
         EpicDirs    = $epicDirs.ToArray()
         GogDirs     = $gogDirs.ToArray()
         DiscordDirs = $discordDirs.ToArray()
+        EaDirs      = $eaDirs.ToArray()
+        UbisoftDirs = $ubisoftDirs.ToArray()
     }
 }
 
@@ -17299,6 +17422,8 @@ function Get-LauncherReapplyDiagInfo {
             elseif ($sub -match '(?i)\\(EpicGamesLauncher|EpicOnlineServicesHost)\.exe') { if (-not $watchLabels.Contains("Epic")) { [void]$watchLabels.Add("Epic") } }
             elseif ($sub -match '(?i)\\GalaxyClient\.exe') { if (-not $watchLabels.Contains("GOG Galaxy")) { [void]$watchLabels.Add("GOG Galaxy") } }
             elseif ($sub -match '(?i)\\Discord(?:PTB|Canary)?\\Update\.exe') { if (-not $watchLabels.Contains("Discord")) { [void]$watchLabels.Add("Discord") } }
+            elseif ($sub -match '(?i)\\(?:EALauncher|EADesktop)\.exe') { if (-not $watchLabels.Contains("EA app")) { [void]$watchLabels.Add("EA app") } }
+            elseif ($sub -match '(?i)\\(?:UbisoftConnect|upc)\.exe') { if (-not $watchLabels.Contains("Ubisoft Connect")) { [void]$watchLabels.Add("Ubisoft Connect") } }
         }
         return [PSCustomObject]@{
             State          = Get-ScheduledTaskStateName $t.State
@@ -17313,13 +17438,53 @@ function Get-LauncherReapplyDiagInfo {
     }
 }
 
-# Fast handler run silently as SYSTEM 20s after Steam, Epic/EOS, GOG Galaxy or Discord starts: re-applies only their
-# overlay/Fossilize DLLs and Vulkan implicit layers, respecting Exclusions List and the Steam Fossilize option.
+# Keeps ZeroHook_LauncherReapply's Event ID 4688 triggers in sync when a watched launcher's canonical exe path
+# changes (for example when EA app self-updates to a new versioned folder) without requiring a GUI open.
+function Sync-LauncherReapplyTriggersIfDrifted {
+    param($Targets)
+    try {
+        if (-not $Targets) { $Targets = Find-LauncherReapplyTargets }
+        $exePaths = @($Targets.ExePaths)
+        if ($exePaths.Count -eq 0) { return $false }
+        $t = Get-LauncherReapplyTask
+        if (-not $t) { return $false }
+        $trigs = @($t.Triggers)
+        $drifted = ($trigs.Count -ne $exePaths.Count)
+        if (-not $drifted) {
+            $allSubs = (@($trigs | ForEach-Object { "$($_.Subscription)" }) -join "`n")
+            foreach ($ep in $exePaths) {
+                $xmlPath = [System.Security.SecurityElement]::Escape($ep).Replace("'", "&apos;")
+                if (-not $allSubs.Contains("'$xmlPath'")) { $drifted = $true; break }
+            }
+        }
+        if (-not $drifted) { return $false }
+        $cimClass = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace "Root/Microsoft/Windows/TaskScheduler" -ErrorAction Stop
+        $triggerList = New-Object 'System.Collections.Generic.List[CimInstance]'
+        foreach ($ep in $exePaths) {
+            $xmlPath = [System.Security.SecurityElement]::Escape($ep).Replace("'", "&apos;")
+            $subscription = "<QueryList><Query Id=`"0`" Path=`"Security`"><Select Path=`"Security`">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4688]] and *[EventData[Data[@Name='NewProcessName']='$xmlPath']]</Select></Query></QueryList>"
+            $trig = New-CimInstance -CimClass $cimClass -ClientOnly
+            $trig.Subscription = $subscription
+            $trig.Delay = "PT20S"
+            $trig.Enabled = $true
+            [void]$triggerList.Add($trig)
+        }
+        Set-ScheduledTask -TaskName $LauncherReapplyTaskName -TaskPath "\" -Trigger $triggerList.ToArray() -ErrorAction Stop | Out-Null
+        Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "Synced $LauncherReapplyTaskName triggers after launcher path/version change (Watch=$($Targets.Labels -join ', '), Triggers=$($exePaths.Count))." -ForceTrim
+        return $true
+    } catch {
+        Write-DiagnosticSkip -Source "LAUNCHERREAPPLY" -Context "Sync launcher reapply triggers" -Target $LauncherReapplyTaskName -ErrorRecord $_
+        return $false
+    }
+}
+
+# Fast handler run silently as SYSTEM 20s after Steam, Epic/EOS, GOG Galaxy, EA app, Ubisoft Connect or Discord starts:
+# re-applies only their overlay/Fossilize DLLs and Vulkan implicit layers, respecting Exclusions List and the Steam Fossilize option.
 # Never runs RGB protector.
 function Invoke-LauncherReapply {
     Enter-AutoRunLock
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $stats = @{ DllBlocked = 0; VkReapplied = 0; AlreadyOff = 0; Excluded = 0; Errors = 0 }
+    $stats = @{ DllBlocked = 0; VkReapplied = 0; TasksDisabled = 0; AlreadyOff = 0; Excluded = 0; Errors = 0 }
     try {
         $ExcludedIds = @(Get-SavedExclusions)
         $exKeySet = New-ExclusionKeySet -ExcludedIds $ExcludedIds
@@ -17403,7 +17568,31 @@ function Invoke-LauncherReapply {
             }
         }
 
-        # 5. Vulkan implicit layers across machine keys and every loaded user hive (running as SYSTEM, HKCU is S-1-5-18)
+        # 5. EA app DLLs (scans non-junction EA Desktop root so newly created versioned folders are picked up cleanly)
+        if (@($targets.EaDirs).Count -gt 0) {
+            $eaNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in @("IGO32.dll", "IGO64.dll")) { [void]$eaNames.Add($n) }
+            foreach ($dir in @($targets.EaDirs)) {
+                if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+                foreach ($hit in @(Find-TargetFiles -Root $dir -Names $eaNames -MaxDepth 4)) {
+                    if ($hit) { & $blockOneDll $hit.FullName "EA / ORIGIN" }
+                }
+            }
+        }
+
+        # 6. Ubisoft Connect DLLs (overlay.dll, overlay32.dll, overlay64.dll)
+        if (@($targets.UbisoftDirs).Count -gt 0) {
+            $ubiNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in @("overlay.dll", "overlay32.dll", "overlay64.dll")) { [void]$ubiNames.Add($n) }
+            foreach ($dir in @($targets.UbisoftDirs)) {
+                if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+                foreach ($hit in @(Find-TargetFiles -Root $dir -Names $ubiNames -MaxDepth 2)) {
+                    if ($hit) { & $blockOneDll $hit.FullName "UBISOFT" }
+                }
+            }
+        }
+
+        # 7. Vulkan implicit layers across machine keys and every loaded user hive (running as SYSTEM, HKCU is S-1-5-18)
         $vkKeys = New-Object 'System.Collections.Generic.List[string]'
         [void]$vkKeys.Add("HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers")
         [void]$vkKeys.Add("HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers")
@@ -17453,8 +17642,33 @@ function Invoke-LauncherReapply {
             } catch { }
         }
 
+        # 8. Ubisoft Connect re-enables its background updater scheduled task on launch: re-disable it when
+        # Block background updaters is on, Auto-Run isn't OverlaysOnly, and the task isn't excluded.
+        if (@($targets.UbisoftDirs).Count -gt 0 -and (Get-AutoRunScope) -ne "OverlaysOnly" -and (Get-OptionalCategoryEnabled "UPDATERS")) {
+            try {
+                foreach ($uTask in @(Get-ScheduledTask -TaskPath "\Ubisoft\" -ErrorAction SilentlyContinue)) {
+                    if (-not $uTask -or "$($uTask.TaskName)" -notmatch '(?i)Ubisoft Connect Background Update') { continue }
+                    $uFull = "$($uTask.TaskPath)$($uTask.TaskName)"
+                    if (Test-ItemExcluded -Id "TASK|$uFull" -ExcludedKeySet $exKeySet) { $stats.Excluded++; continue }
+                    if (Test-TaskDisabled $uTask) { $stats.AlreadyOff++; continue }
+                    try {
+                        Disable-ScheduledTask -TaskName $uTask.TaskName -TaskPath $uTask.TaskPath -ErrorAction Stop | Out-Null
+                        $stats.TasksDisabled++
+                        Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "[RE-APPLIED] TASK | BACKGROUND UPDATERS | $uFull (re-enabled on Ubisoft launch)"
+                        Add-ChangeJournalLine -Text "BLOCKED | TASK | BACKGROUND UPDATERS | $uFull"
+                    } catch {
+                        $stats.Errors++
+                        [void](Write-DiagnosticError -Source "LAUNCHERREAPPLY" -Context "Disable Ubisoft updater task after relaunch" -Target $uFull -ErrorRecord $_)
+                    }
+                }
+            } catch { }
+        }
+
+        # Self-heal triggers if EA app (or another launcher) updated to a new versioned path during this launch
+        [void](Sync-LauncherReapplyTriggersIfDrifted -Targets $targets)
+
         $sw.Stop()
-        Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "Completed launcher relaunch re-apply in $($sw.ElapsedMilliseconds)ms (DLLs blocked: $($stats.DllBlocked), Vulkan layers off: $($stats.VkReapplied), already off: $($stats.AlreadyOff), excluded: $($stats.Excluded), errors: $($stats.Errors))." -ForceTrim
+        Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "Completed launcher relaunch re-apply in $($sw.ElapsedMilliseconds)ms (DLLs blocked: $($stats.DllBlocked), Vulkan layers off: $($stats.VkReapplied), tasks off: $($stats.TasksDisabled), already off: $($stats.AlreadyOff), excluded: $($stats.Excluded), errors: $($stats.Errors))." -ForceTrim
         return $(if ($stats.Errors -gt 0) { 2 } else { 0 })
     } catch {
         $sw.Stop()
@@ -17711,6 +17925,10 @@ if ($AutoBlock) {
                 $nvCloseLvl = if ($nvCloseRes.Status -eq "FAILED") { "WARN" } else { "INFO" }
                 Write-DiagnosticLog -Level $nvCloseLvl -Source "AUTOBLOCK" -Message "[NV-UV PLAY $($nvCloseRes.Status)] $($nvCloseRes.Detail)"
             } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Close NV-UV Play after startup" -Target "NV-UV-Play" -ErrorRecord $_) }
+        }
+        if (-not $AfterUpdate) {
+            $abStage = "sync launcher reapply triggers"
+            [void](Sync-LauncherReapplyTriggersIfDrifted)
         }
         $abStage = "done"
         if ($errCount -gt 0) { $abExitCode = 2 }
@@ -18640,7 +18858,7 @@ $ThemeResources
                                 <Button x:Name="BtnGameMode" Content="Game Mode list" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
                                         ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
                                 <Button x:Name="BtnGameLaunchers" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
-                                        ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                                        ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
                                 <Button x:Name="BtnControllers" Content="Controllers" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
                                         ToolTip="Check connected game controllers, verify Windows controller services (XboxGipSvc and GameInput, which ZeroHook never touches), toggle Steam overlay / Steam Input support or DualSense software with one click, and troubleshoot USB dock or 2.4 GHz dongle disconnects."/>
                                 <Button x:Name="BtnOcGpuTools" Content="OC / UV &amp; GPU tools" Height="28" Padding="10,0" Margin="0,0,0,2" FontWeight="SemiBold" Foreground="#38BDF8"
@@ -22305,7 +22523,7 @@ $ThemeResources
     Add-GuideTerms $opt "Game launchers (none by default)" @(
         "Turns off:", "the launchers you tick starting with Windows: $(@($GameLauncherProfiles.Values | ForEach-Object { $_.Name }) -join ', '). Click the Game launchers button at the right of the options.",
         "In the window:", "each launcher shows whether it starts with Windows now, and if it doesn't, why: it has no startup entry, its entry is empty, or its entry is switched off. Save also switches off a ticked launcher that started with Windows again, and so do Block Everything and Auto-Run.",
-        "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
+        "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
     ) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
     Add-GuideTerms $opt "Controllers (More row)" @(
         "What it checks:", "connected game controllers right now (Xbox / XInput, PlayStation, Nintendo Switch, Valve Steam Controller and other HID gamepads), Windows' controller services (XboxGipSvc and GameInputSvc, which ZeroHook never blocks or modifies - and warns if another tool disabled one or if Microsoft GameInput is installed twice), Steam overlay status, the controller's Xbox button (Game Bar shortcut), DualSense / PlayStation controller software, and live desktop USB power-saving state.",
@@ -30847,8 +31065,15 @@ function Show-TaskStatus {
     & $line "Exclusions" "$(@(Get-SavedExclusions).Count) item(s) skipped by the task"
     & $line "Last AutoBlock" (Get-LastAutoBlockRun -MaxLines 1).Summary
     $launcherTaskInfo = Get-LauncherReapplyDiagInfo -AllTasks $rootTasks -SkipAudit
-    $launcherLine = if ($launcherTaskInfo.State -eq "NotRegistered") { "Not set (no Steam, Epic, GOG Galaxy or Discord found, or not enabled)" }
-                    else { "$($launcherTaskInfo.State) (20s after $($launcherTaskInfo.WatchText) start; last run: $($launcherTaskInfo.LastRunTime), result: $($launcherTaskInfo.LastTaskResult))" }
+    $launcherResText = switch ("$($launcherTaskInfo.LastTaskResult)".Trim()) {
+        "267009"      { "Currently running" }
+        "267011"      { "Has not run yet" }
+        "2147946720"  { "Skipped overlap (already running)" }
+        "-2147020576" { "Skipped overlap (already running)" }
+        default       { "$($launcherTaskInfo.LastTaskResult)" }
+    }
+    $launcherLine = if ($launcherTaskInfo.State -eq "NotRegistered") { "Not set (no Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect or Discord found, or not enabled)" }
+                    else { "$($launcherTaskInfo.State) (20s after $($launcherTaskInfo.WatchText) start; last run: $($launcherTaskInfo.LastRunTime), result: $launcherResText)" }
     & $line "Launcher relaunch" $launcherLine $(if ($launcherTaskInfo.State -eq "Ready" -or $launcherTaskInfo.State -eq "Running") { "Green" } else { "Gray" })
     & $line "Run log" (Hide-Username $AutoBlockLogFile)
     & $line "Debug mode" (Get-DebugStateText)
@@ -33185,7 +33410,7 @@ $ThemeResources
         <TextBlock Text="Tick the launchers that should not start with Windows." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,12"/>
         <StackPanel x:Name="GlPanel"/>
         <TextBlock FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="17" Margin="0,12,0,0"
-                   Text="Games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                   Text="Games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
         <DockPanel Margin="0,16,0,0" LastChildFill="False">
             <Button x:Name="BtnGlClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0"/>
             <Button x:Name="BtnGlSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
@@ -38996,7 +39221,7 @@ function Register-AutoBlockTask {
     $Script:LastLauncherReapplyRegistered = $false
     $Script:LastLauncherReapplyLabels = @()
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Registered scheduled task '$name' (User=$who, Target=$(Hide-Username $targetPath), Delay=60s)." -ForceTrim
-    # Best-effort companion trigger for Steam, Epic / EOS and GOG Galaxy relaunches: never fails the main Auto-Run task
+    # Best-effort companion trigger for Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect and Discord relaunches: never fails the main Auto-Run task
     try { $Script:LastLauncherReapplyRegistered = [bool](Register-LauncherReapplyTask -TargetPath $targetPath -DataFolder $(if ($forData) { $forData } else { $UserConfigDir })) }
     catch { Write-DiagnosticSkip -Source "TASK" -Context "Register launcher relaunch task" -Target $LauncherReapplyTaskName -ErrorRecord $_ }
     return $targetPath
@@ -39060,7 +39285,7 @@ function Restore-ProcessCreationAuditIfNeeded {
 }
 
 # Registers (or updates) ZeroHook_LauncherReapply: one task with one Event ID 4688 trigger per installed launcher
-# executable (Steam, Epic Games Launcher, EpicOnlineServicesHost, GOG Galaxy, Discord), 20s delay, running hidden as SYSTEM.
+# executable (Steam, Epic Games Launcher, EpicOnlineServicesHost, GOG Galaxy, EA app, Ubisoft Connect, Discord), 20s delay, running hidden as SYSTEM.
 function Register-LauncherReapplyTask {
     param([string]$TargetPath = "", [string]$DataFolder = "")
     $targets = Find-LauncherReapplyTargets
@@ -39489,7 +39714,7 @@ function Invoke-ToggleTask {
                 Clear-Log "ACTIVITY LOG - STARTUP TASK CREATED"
                 Add-Log -Badge "[CREATED] " -Message "Scheduled task '$(Hide-Username "$Script:LastAutoRunTaskName")' will re-apply your blocks 60 s after each sign-in (respects the Exclusions List)." -BadgeColor "Green"
                 if ($Script:LastLauncherReapplyRegistered) {
-                    $lblText = if (@($Script:LastLauncherReapplyLabels).Count -gt 0) { ($Script:LastLauncherReapplyLabels -join ", ") } else { "Steam, Epic, GOG Galaxy and Discord" }
+                    $lblText = if (@($Script:LastLauncherReapplyLabels).Count -gt 0) { ($Script:LastLauncherReapplyLabels -join ", ") } else { "Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord" }
                     Add-Log -Badge "[CREATED] " -Message "Scheduled task '$LauncherReapplyTaskName' will re-apply $lblText overlay and Vulkan layer blocks 20 s after they start." -BadgeColor "Green"
                 }
                 if ((Get-AutoRunScope) -eq "OverlaysOnly") {
