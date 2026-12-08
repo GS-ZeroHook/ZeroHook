@@ -125,12 +125,26 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 
 ![Windows at idle over time chart: Vanilla vs ZeroHook across 16 snapshots](assets/benchmarks/windows-idle-9800x3d-64gb-timeline.png)
 
-*Windows at idle over time across 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime, Ryzen 7 9800X3D, 64 GB RAM). Click any benchmark below to see its full Vanilla (left) vs ZeroHook (right) screenshots and table.*
+*Windows at idle over time across 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime, Ryzen 7 9800X3D, 64 GB RAM). Full time-lapse GIF, screenshots and tables below.*
 
 ### My benchmarks
 
+| Benchmark | With ZeroHook |
+|:--|:--|
+| Windows at idle (Ryzen 7 9800X3D, 64 GB) | 7.2 GB less memory in use (-62.6%), 127 fewer processes (6.8 GB / 125 median across 16 shots) |
+| Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows |
+| Shadow of the Tomb Raider (1080p, RTX 5080) | +7.8% average FPS, +9.5% GPU 95% FPS, +3.9% CPU Game 95% FPS |
+| Shadow of the Tomb Raider (4K, RTX 5080) | +5.6% average FPS, +4.5% GPU 95% FPS |
+| Avowed (4K, RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows |
+| Black Myth: Wukong (4K Full RT, RTX 5080) | 1.3 GB less VRAM used (-11.6%), same 70 FPS average (GPU-limited) |
+| Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) |
+
 <details>
-<summary><b>Windows at idle (Ryzen 7 9800X3D, 64 GB)</b> — 7.2 GB less memory in use (-62.6%), 127 fewer processes (6.8 GB / 125 median across 16 shots)</summary>
+<summary><h3>$\textcolor{#D97706}{\textsf{Click to see my 7 benchmarks: screenshots and full tables}}$</h3></summary>
+
+Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
+
+#### Windows at idle (Task Manager) — Ryzen 7 9800X3D + NVIDIA GeForce RTX, 64 GB of RAM
 
 ![Vanilla vs ZeroHook time-lapse: Windows at idle from 1:30 to ~4:50 uptime](assets/benchmarks/windows-idle-9800x3d-64gb-timelapse.gif)
 
@@ -161,10 +175,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | CPU use                    |     8% (0–24%, avg 9.1%)   |       0% (0–4%, avg 0.7%)   |        -8 points |
 | CPU clock speed (at idle)  |      5.37 GHz (5.06–5.41)  |       4.94 GHz (4.88–5.43)  |        -0.43 GHz |
 
-</details>
-
-<details>
-<summary><b>Assassin's Creed Valhalla (4K, RTX 5080)</b> — +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows</summary>
+#### Assassin's Creed Valhalla — Ryzen 7 9800X3D + RTX 5080, 4K
 
 ![Vanilla vs ZeroHook: Assassin's Creed Valhalla, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/assassins-creed-valhalla-9800x3d-rtx5080-2160p.jpg)
 
@@ -181,10 +192,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | GPU frame time (avg / min / max) | 8 / 7 / 10 ms | 7 / 7 / 10 ms |   avg -1 ms |
 | VRAM used                        |      6,684 MB |      6,684 MB |        same |
 
-</details>
-
-<details>
-<summary><b>Shadow of the Tomb Raider (1080p, RTX 5080)</b> — +7.8% average FPS, +9.5% GPU 95% FPS, +3.9% CPU Game 95% FPS</summary>
+#### Shadow of the Tomb Raider — Ryzen 7 9800X3D + RTX 5080, 1080p
 
 ![Vanilla vs ZeroHook: Shadow of the Tomb Raider, Ryzen 7 9800X3D + RTX 5080, 1080p](assets/benchmarks/shadow-of-the-tomb-raider-9800x3d-rtx5080-1080p.jpg)
 
@@ -202,10 +210,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | Frames rendered                        |                43,094 |                46,531 |                                                    +3,437 (+8.0%) |
 | GPU Bound                              |                   86% |                   79% |                                                               -7% |
 
-</details>
-
-<details>
-<summary><b>Shadow of the Tomb Raider (4K, RTX 5080)</b> — +5.6% average FPS, +4.5% GPU 95% FPS</summary>
+#### Shadow of the Tomb Raider — Ryzen 7 9800X3D + RTX 5080, 4K
 
 ![Vanilla vs ZeroHook: Shadow of the Tomb Raider, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/shadow-of-the-tomb-raider-9800x3d-rtx5080-2160p.jpg)
 
@@ -223,10 +228,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | Frames rendered                        |                19,471 |                20,742 |                                                     +1,271 (+6.5%) |
 | GPU Bound                              |                  100% |                  100% |                                                               same |
 
-</details>
-
-<details>
-<summary><b>Avowed (4K, RTX 5080, CapFrameX capture)</b> — +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows</summary>
+#### Avowed — Ryzen 7 9800X3D + RTX 5080, 4K, CapFrameX capture
 
 ![Vanilla vs ZeroHook: Avowed, Ryzen 7 9800X3D + RTX 5080, 4K, CapFrameX capture](assets/benchmarks/avowed.jpg)
 
@@ -243,10 +245,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | PC latency                 |  43.7 ms |  41.6 ms |  -2.1 ms (-4.8%) |
 | VRAM used (average)        | 11.35 GB | 10.78 GB | -0.57 GB (-5.0%) |
 
-</details>
-
-<details>
-<summary><b>Black Myth: Wukong (4K Full RT, RTX 5080)</b> — 1.3 GB less VRAM used (-11.6%), same 70 FPS average (GPU-limited)</summary>
+#### Black Myth: Wukong — Ryzen 7 9800X3D + RTX 5080, 4K Full Ray Tracing (GPU-limited)
 
 ![Vanilla vs ZeroHook: Black Myth: Wukong, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/black-myth-wukong-9800x3d-rtx5080-2160p.jpg)
 
@@ -260,14 +259,11 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | Maximum FPS     |      82 |       83 |        +1 (+1.2%) |
 | Total VRAM used | 11.2 GB |   9.9 GB | -1.3 GB (-11.6%)  |
 
-</details>
-
-<details>
-<summary><b>Windows at idle (16 GB laptop)</b> — 2.4 GB less memory in use (-23.8%)</summary>
+#### Windows at idle (Task Manager) — Laptop, 16 GB DDR4-3200, AMD Radeon graphics
 
 ![Vanilla vs ZeroHook: Windows at idle (Task Manager), Laptop, 16 GB DDR4-3200, AMD Radeon graphics](assets/benchmarks/windows-idle-laptop-16gb.jpg)
 
-Task Manager's Memory page (16 GB DDR4-3200, AMD Radeon graphics). Cached memory fills up the longer Windows runs, so it depends on when each screenshot was taken.
+Task Manager's Memory page. Cached memory fills up the longer Windows runs, so it depends on when each screenshot was taken.
 
 |                                           | Vanilla | ZeroHook |        Difference |
 |:------------------------------------------|--------:|---------:|------------------:|
@@ -283,8 +279,18 @@ Task Manager's Memory page (16 GB DDR4-3200, AMD Radeon graphics). Cached memory
 
 ### User benchmarks
 
+| Benchmark | With ZeroHook | By |
+|:--|:--|:--|
+| Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows | Reknok |
+| Assassin's Creed Shadows (1440p, RTX 4080, $\textcolor{#D97706}{\textsf{only a few blocks on}}$) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo |
+| Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
+
 <details>
-<summary><b>Assassin's Creed Shadows (4K, RTX 4090)</b> — +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows <i>(by Reknok)</i></summary>
+<summary><h3>$\textcolor{#D97706}{\textsf{Click to see the 3 user benchmarks: screenshots and full tables}}$</h3></summary>
+
+Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
+
+#### Assassin's Creed Shadows — Ryzen 7 9800X3D + RTX 4090, 4K
 
 ![Vanilla vs ZeroHook: Assassin's Creed Shadows, Ryzen 7 9800X3D + RTX 4090, 4K](assets/benchmarks/assassins-creed-shadows-9800x3d-rtx4090-2160p.jpg)
 
@@ -302,10 +308,7 @@ Benchmark by Reknok. 3840x2160, Ultra High preset, DLSS Quality, borderless wind
 | GPU frame time (avg / min / max) | 18 / 15 / 23 ms | 17 / 15 / 26 ms |            avg -1 ms, max +3 ms |
 | VRAM budget                      |        7,743 MB |        7,743 MB |                            same |
 
-</details>
-
-<details>
-<summary><b>Assassin's Creed Shadows (1440p, RTX 4080, $\textcolor{#D97706}{\textsf{only a few blocks on}}$)</b> — +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows <i>(by bubthebozo)</i></summary>
+#### Assassin's Creed Shadows ($\textcolor{#D97706}{\textsf{with only a few of ZeroHook's blocks on}}$) — Ryzen 7 5800X3D + RTX 4080, 1440p
 
 ![Vanilla vs ZeroHook: Assassin's Creed Shadows, with only a few of ZeroHook's blocks on, Ryzen 7 5800X3D + RTX 4080, 1440p](assets/benchmarks/assassins-creed-shadows-5800x3d-rtx4080-1440p.jpg)
 
@@ -323,10 +326,7 @@ Benchmark by bubthebozo, who had only a few of ZeroHook's blocks on. 2560x1440, 
 | GPU frame time (avg / min / max) | 7 / 6 / 15 ms | 7 / 6 / 15 ms |            same |
 | VRAM used                        |      7,246 MB |      6,705 MB | -541 MB (-7.5%) |
 
-</details>
-
-<details>
-<summary><b>Windows at idle (32 GB PC)</b> — 5.2 GB less memory in use (-44.8%) <i>(by a ZeroHook user)</i></summary>
+#### Windows at idle (Task Manager) — PC with 32 GB of RAM
 
 ![Vanilla vs ZeroHook: Windows at idle (Task Manager), PC with 32 GB of RAM](assets/benchmarks/windows-idle-32gb.jpg)
 
