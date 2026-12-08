@@ -2425,7 +2425,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.4"
+$AppVersion             = "1.3.5"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2449,6 +2449,23 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.5"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "Windows Errors moved to a 5th main tab: moved Windows Errors out of its separate top-right popup window into a full-width tab right after PC Diagnostics (Bloat & Overlay Blocker | Live DLL Hooks | Defender Exclusions | PC Diagnostics | Windows Errors), lazy-loaded on first click with zero startup cost while keeping type and date filters, clickable chips, NEW badges, FTH diagnostics, mod logs, crash dump export, Hide/Unhide and Copy All confirmation; the top-right header now stays clean with just Share System Scan and Diagnostics.",
+                "Start menu shortcut now works in ZeroHook.exe too: the Start menu shortcut checkbox at the bottom of the window is now available in both ZeroHook.exe and ZeroHook.ps1, pointing to ZeroHook's protected copy in C:\ProgramData\ZeroHook so it keeps working after the file in Temp is deleted and can be pinned to Start or the taskbar with one UAC prompt.",
+                "UI polish: highlighted the bottom-left Overlay & app FPS cost button and bottom-right Guide button so they stand out cleanly, added a subtle full-width hairline track under the tab bar and a divider above the global footer, and added a matching subtle amber outline to Exclusions List...",
+                "PC Diagnostics -> DPC & Latency Check: Section 1 now reports the active Windows system timer resolution (System timer res: X.XXX ms via read-only NtQueryTimerResolution), added 60-second and 120-second capture options (15 / 30 / 60 / 120 s) with a 45 s trace-stop safety timeout, and clicking Start check now runs a 3-second hands-off countdown (with a 0.25 s trace-start trim) so taking your hand off the mouse does not inject spikes into the first second."
+            )
+            "Fixed" = @(
+                "PC Diagnostics -> DPC & Latency Check: fixed false +500 us extra wake-up delay spikes when a custom 0.500 ms system timer resolution is active by changing the high-resolution waitable timer probe from 1.00 ms (an exact multiple of 0.500 ms that could straddle clock ticks) to 1.25 ms.",
+                "Controllers helper & activity log controller detection: fixed wireless (Bluetooth) PlayStation controllers and other HID gamepads showing NONE CONNECTED (Windows HIDClass reports HID_DEVICE_UP:0001_U:0005, U:0004 and HID_DEVICE_SYSTEM_GAME in HardwareID rather than CompatibleID, and broadened Bluetooth VID/PID prefixes and BLE HID UUID 00001812), and added Valve Steam Controller (VID 28DE) detection for the 2026 model (USB, Bluetooth and 2.4 GHz Puck), original models and Steam Deck with multi-interface deduplication.",
+                "Auto-Run folder ACL protection (PR #5): Protect-AdminDirectory now rejects reparse points, sets the Administrators owner and replaces the root DACL atomically via SDDL before resetting descendant ACLs (preventing any inheritance window) and fails closed on permission errors; Repair-LauncherReapplyTask also handles unexpected task states more defensively."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.4"
         Date     = "December 2026"
@@ -9760,31 +9777,45 @@ function Test-IsSteamFossilizeItem {
 # support Xbox controllers Steam Input needs the Steam overlay (README, Important Notes). With the overlay blocked such
 # a controller can stop working in those games; Xbox controllers keep working. So while one is connected and the overlay
 # is blocked, the activity log says so. Controllers come from Windows' list of HID devices, only the ones connected now
-# (Present; the list also keeps devices connected before): gamepads (usage page 1, usage 5) of any make, and joysticks
-# (usage 4) from Sony or Nintendo, so wheels and flight sticks are left out. XInput devices are skipped: Xbox and
-# compatible controllers carry IG_ in their device ID (what Microsoft's XInput detection checks), and Microsoft's vendor
-# ID is 045E. Sony (054C) and Nintendo (057E) are named. A vendor ID reads VID_054C over USB, VID&0002054C over
-# Bluetooth and VID&02054C over Bluetooth LE. Read at most every 30 seconds.
+# (Present; the list also keeps devices connected before): gamepads (usage page 1, usage 5) of any make, joysticks
+# (usage 4) from Sony or Nintendo (so wheels and flight sticks are left out), and Valve Steam Controllers (VID 28DE,
+# which expose mouse/keyboard/vendor HID rather than usage 5). HID usage tags live in HardwareID on Windows HIDClass
+# devices (CompatibleID is normally empty). XInput devices are skipped: Xbox and compatible controllers carry IG_ in
+# their device ID (what Microsoft's XInput detection checks), and Microsoft's vendor ID is 045E. Sony (054C), Nintendo
+# (057E) and Valve Steam Controllers (28DE) are named. A vendor ID reads VID_054C over USB, VID&0002054C / VID&0001054C
+# over Bluetooth and VID&02054C / VID&01054C over Bluetooth LE. Read at most every 30 seconds.
 function Get-NonXboxControllers {
     if ($Script:ControllerCache -and ([DateTime]::UtcNow - $Script:ControllerCache.Time).TotalSeconds -lt 30) { return $Script:ControllerCache.Value }
     $found = [System.Collections.Generic.List[string]]::new()
+    $steamPids = @("1102", "1106", "1142", "1205", "1302", "1303", "1304", "1305")
     try {
-        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property DeviceID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)) {
+        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property DeviceID, HardwareID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)) {
             $id = "$($dev.DeviceID)"
-            if ($id -match '(?i)IG_' -or $id -match '(?i)VID[_&](?:0002|02)?045E(?![0-9A-F])') { continue }
-            $compat = (@($dev.CompatibleID) | Where-Object { $_ }) -join " "
-            $pad = $compat -match '(?i)HID_DEVICE_UP:0001_U:0005(?![0-9A-F])'
-            $stick = $compat -match '(?i)HID_DEVICE_UP:0001_U:0004(?![0-9A-F])'
+            $idList = (@($dev.HardwareID) + @($dev.CompatibleID) | Where-Object { $_ }) -join " "
+            $vid = ""
+            if ($id -match '(?i)VID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $vid = $Matches[1].ToUpperInvariant() }
+            elseif ($idList -match '(?i)VID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $vid = $Matches[1].ToUpperInvariant() }
+            $pidHex = ""
+            if ($id -match '(?i)PID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $pidHex = $Matches[1].ToUpperInvariant() }
+            elseif ($idList -match '(?i)PID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $pidHex = $Matches[1].ToUpperInvariant() }
+
+            if ($vid -eq "28DE" -and $pidHex -in $steamPids) {
+                if (-not $found.Contains("Steam")) { [void]$found.Add("Steam") }
+                continue
+            }
+            if ($id -match '(?i)IG_' -or $vid -eq "045E") { continue }
+            $stick = ($idList -match '(?i)HID_DEVICE_UP:0001_U:0004(?![0-9A-F])')
+            $pad = ($idList -match '(?i)HID_DEVICE_UP:0001_U:0005(?![0-9A-F])') -or (-not $stick -and ($idList -match '(?i)HID_DEVICE_SYSTEM_GAME(?![0-9A-Z_])'))
             if (-not ($pad -or $stick)) { continue }
-            $kind = if ($id -match '(?i)VID[_&](?:0002|02)?054C(?![0-9A-F])') { "PlayStation" }
-                    elseif ($id -match '(?i)VID[_&](?:0002|02)?057E(?![0-9A-F])') { "Nintendo Switch" }
+            $kind = if ($vid -eq "054C") { "PlayStation" }
+                    elseif ($vid -eq "057E") { "Nintendo Switch" }
                     elseif ($pad) { "non-Xbox" }
                     else { $null }
             if ($kind -and -not $found.Contains($kind)) { [void]$found.Add($kind) }
         }
     } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Look for connected controllers" -Target "Win32_PnPEntity" -ErrorRecord $_ }
     # Named ones first, so a mix reads "PlayStation and other non-Xbox controllers"
-    $value = @(@("PlayStation", "Nintendo Switch", "non-Xbox") | Where-Object { $found.Contains($_) })
+    $value = @(@("PlayStation", "Nintendo Switch", "Steam", "non-Xbox") | Where-Object { $found.Contains($_) })
     $Script:ControllerCache = [PSCustomObject]@{ Time = [DateTime]::UtcNow; Value = $value }
     return $value
 }
@@ -16063,6 +16094,29 @@ $ThemeResources = @'
         <SolidColorBrush x:Key="Muted" Color="#9CA3AF"/>
         <SolidColorBrush x:Key="Accent" Color="#38BDF8"/>
 
+        <Style TargetType="TabControl">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <Grid KeyboardNavigation.TabNavigation="Local">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Border Grid.Row="0" BorderBrush="#24242B" BorderThickness="0,0,0,1">
+                                <TabPanel x:Name="HeaderPanel" Panel.ZIndex="1" IsItemsHost="True" Margin="0,0,0,-1"/>
+                            </Border>
+                            <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1" ContentSource="SelectedContent"
+                                              Margin="{TemplateBinding Padding}"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="TabItem">
             <Setter Property="Template">
                 <Setter.Value>
@@ -16414,29 +16468,31 @@ $ThemeResources
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="2" Margin="0,6,0,0" LastChildFill="False">
-            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                <Button x:Name="BtnFpsCost" Content="FPS cost" Padding="10,2" FontSize="11" Foreground="#38BDF8"
-                        ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
-            </StackPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <CheckBox x:Name="ChkStartMenu" Content="Start menu shortcut" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0" Visibility="Collapsed"
-                          ToolTip="Add ZeroHook to your Start menu, to open it from there and pin it to Start or the taskbar like other apps. The shortcut starts ZeroHook's own copy in C:\ProgramData\ZeroHook, which only administrators can change and ZeroHook keeps up to date, so it keeps working after the file you ran is deleted. It asks for administrator rights straight away: one UAC prompt. Untick to remove it. Shown when ZeroHook runs as a script."/>
-                <CheckBox x:Name="ChkCheckUpdates" Content="Check for updates on start" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
-                          ToolTip="When ZeroHook opens, ask GitHub whether a newer version exists (nothing about you or your PC is sent). Untick to never contact GitHub unless you click 'Check for updates' at the top."/>
-                <CheckBox x:Name="ChkAutoUpdate" Content="Install updates automatically" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
-                          ToolTip="When ZeroHook opens and a newer version is on GitHub, install it and restart without asking. Auto-Run also keeps its own copy up to date at sign-in (checked at most every 12 hours), so new blocks apply even if you don't open ZeroHook. Off by default: ZeroHook shows 'Update available' and asks first."/>
-                <Button x:Name="BtnAboutInfo" Content="Guide" Padding="10,2" FontSize="11" Foreground="#38BDF8" Margin="0,0,8,0"
-                        ToolTip="How ZeroHook works and everything it can block"/>
-                <Button x:Name="BtnPatchNotes" Padding="10,2" FontSize="11"
-                        Content="Patch notes" Foreground="#9CA3AF" ToolTip="What's new in this version"/>
-            </StackPanel>
-        </DockPanel>
+        <Border Grid.Row="2" BorderBrush="#24242B" BorderThickness="0,1,0,0" Margin="0,8,0,0" Padding="0,8,0,2">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                    <Button x:Name="BtnFpsCost" Content="Overlay &amp; app FPS cost" Padding="12,2" FontSize="11.5"
+                            Background="#164E63" BorderBrush="#0EA5E9" Foreground="#E0F2FE"
+                            ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <CheckBox x:Name="ChkStartMenu" Content="Start menu shortcut" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0" Visibility="Collapsed"
+                              ToolTip="Add ZeroHook to your Start menu, to open it from there and pin it to Start or the taskbar like other apps. The shortcut starts ZeroHook's own copy in C:\ProgramData\ZeroHook, which only administrators can change and ZeroHook keeps up to date, so it keeps working after the file you ran is deleted. It asks for administrator rights straight away: one UAC prompt. Untick to remove it."/>
+                    <CheckBox x:Name="ChkCheckUpdates" Content="Check for updates on start" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
+                              ToolTip="When ZeroHook opens, ask GitHub whether a newer version exists (nothing about you or your PC is sent). Untick to never contact GitHub unless you click 'Check for updates' at the top."/>
+                    <CheckBox x:Name="ChkAutoUpdate" Content="Install updates automatically" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
+                              ToolTip="When ZeroHook opens and a newer version is on GitHub, install it and restart without asking. Auto-Run also keeps its own copy up to date at sign-in (checked at most every 12 hours), so new blocks apply even if you don't open ZeroHook. Off by default: ZeroHook shows 'Update available' and asks first."/>
+                    <Button x:Name="BtnAboutInfo" Content="Guide" Padding="12,2" FontSize="11.5"
+                            Background="#164E63" BorderBrush="#0EA5E9" Foreground="#E0F2FE" Margin="0,0,8,0"
+                            ToolTip="How ZeroHook works and everything it can block"/>
+                    <Button x:Name="BtnPatchNotes" Padding="10,2" FontSize="11"
+                            Content="Patch notes" Foreground="#9CA3AF" ToolTip="What's new in this version"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="BtnWindowsErrors" Content="Windows Errors" Foreground="#F87171" Margin="0,0,8,0"
-                        ToolTip="Recent crashes, freezes and graphics driver errors recorded by Windows, explained in plain words"/>
                 <Button x:Name="BtnSystemScan" Content="Share System Scan" Foreground="#A78BFA" Margin="0,0,8,0"
                         ToolTip="Save an anonymized scan of your PC for GS (services, programs, tasks, startup entries, apps, drivers, Vulkan layers and recent crashes), so new bloat and hooks can be added"/>
                 <Button x:Name="BtnDiagnostics" Content="Diagnostics &#x25BE;"
@@ -16571,7 +16627,7 @@ $ThemeResources
                                     ToolTip="Block only overlay DLLs, Vulkan layers and Game Bar/DVR (respects the Exclusions List). Auto-Run then re-applies only these at sign-in, until you click Block Everything."/>
                             <Button x:Name="BtnBlockSelected" Content="Block Selected..." Height="36" Margin="8,0,0,0"
                                     ToolTip="Choose specific DLLs, Vulkan layers, services, startup items, tasks or settings that are still active, and block just those. Items on the Exclusions List aren't listed, and Auto-Run isn't turned on."/>
-                            <Button x:Name="BtnCustomBlock" Content="Exclusions List..." Foreground="#FBBF24" Height="36" Margin="8,0,0,0"
+                            <Button x:Name="BtnCustomBlock" Content="Exclusions List..." Foreground="#FBBF24" BorderBrush="#78350F" Height="36" Margin="8,0,0,0"
                                     ToolTip="Choose items that must never be blocked"/>
                             <Button x:Name="BtnRestoreAll" DockPanel.Dock="Right" Content="Restore Everything" Foreground="#F87171" BorderBrush="#7F1D1D" Height="36" Margin="8,0,0,0"
                                     ToolTip="Put everything ZeroHook blocked back the way it was before, and turn Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in the window that follows."/>
@@ -17002,7 +17058,7 @@ $ThemeResources
                                     <DockPanel LastChildFill="True">
                                         <Button x:Name="BtnDpcStart" DockPanel.Dock="Left" Content="Start check" Background="#15803D" BorderBrush="#16A34A" Height="30" Padding="16,4" FontWeight="SemiBold"/>
                                         <TextBlock DockPanel.Dock="Left" Text="Duration:" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="14,0,6,0"/>
-                                        <ComboBox x:Name="CmbDpcSeconds" DockPanel.Dock="Left" Width="110" VerticalAlignment="Center"/>
+                                        <ComboBox x:Name="CmbDpcSeconds" DockPanel.Dock="Left" Width="122" VerticalAlignment="Center"/>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                                             <Button x:Name="BtnDpcCopy" Content="Copy report" Foreground="#38BDF8" Height="30" Padding="12,4" IsEnabled="False"/>
                                             <Button x:Name="BtnDpcSave" Content="Save report (.txt)..." Height="30" Padding="12,4" Margin="8,0,0,0" IsEnabled="False"/>
@@ -17078,6 +17134,40 @@ $ThemeResources
                     </Grid>
                 </Grid>
             </TabItem>
+
+            <TabItem x:Name="TabWindowsErrors" Header="Windows Errors">
+                <Grid Margin="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,0,0,0">
+                                <ComboBox x:Name="CmbEvType" Width="180" Margin="0,0,8,0"/>
+                                <ComboBox x:Name="CmbEvRange" Width="135"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Crashes, freezes and driver errors" FontSize="14.5" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                <TextBlock x:Name="TxtEvSummary" Text="Reading Windows Event Viewer..." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                <WrapPanel x:Name="EvChips" Margin="0,8,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="EvPanel"/>
+                    </ScrollViewer>
+                    <DockPanel Grid.Row="2" Margin="0,10,0,0">
+                        <Button x:Name="BtnEvRefresh" DockPanel.Dock="Right" Content="Refresh" Height="28" MinWidth="82" Padding="14,3"/>
+                        <Button x:Name="BtnEvCopyAll" DockPanel.Dock="Right" Content="Copy All" Foreground="#38BDF8" Height="28" MinWidth="82" Padding="14,3" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnEvOpenViewer" DockPanel.Dock="Right" Content="Open Event Viewer" Height="28" Padding="12,3" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="TxtEvCopyNote" DockPanel.Dock="Right" Text="" FontSize="11.5" Foreground="#4ADE80" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <TextBlock Text="Read from Windows Event Viewer. ZeroHook only reads these logs; it never clears or changes them." FontSize="11.5"
+                                   Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                    </DockPanel>
+                </Grid>
+            </TabItem>
         </TabControl>
     </Grid>
 </Window>
@@ -17109,7 +17199,6 @@ $BtnDiagExportProfile = $Window.FindName("BtnDiagExportProfile")
 $BtnDiagImportProfile = $Window.FindName("BtnDiagImportProfile")
 $BtnSaveBugReport     = $Window.FindName("BtnSaveBugReport")
 $BtnOpenLogs          = $Window.FindName("BtnOpenLogs")
-$BtnWindowsErrors     = $Window.FindName("BtnWindowsErrors")
 $BtnSystemScan        = $Window.FindName("BtnSystemScan")
 $LnkUpdate            = $Window.FindName("LnkUpdate")
 $BtnPatchNotes        = $Window.FindName("BtnPatchNotes")
@@ -17261,6 +17350,16 @@ $MsiPanel              = $Window.FindName("MsiPanel")
 $BtnMsiRefresh         = $Window.FindName("BtnMsiRefresh")
 $BtnMsiCopy            = $Window.FindName("BtnMsiCopy")
 $TxtMsiNote            = $Window.FindName("TxtMsiNote")
+$TabWindowsErrors      = $Window.FindName("TabWindowsErrors")
+$CmbEvType             = $Window.FindName("CmbEvType")
+$CmbEvRange            = $Window.FindName("CmbEvRange")
+$TxtEvSummary          = $Window.FindName("TxtEvSummary")
+$EvChips               = $Window.FindName("EvChips")
+$EvPanel               = $Window.FindName("EvPanel")
+$BtnEvRefresh          = $Window.FindName("BtnEvRefresh")
+$BtnEvCopyAll          = $Window.FindName("BtnEvCopyAll")
+$BtnEvOpenViewer       = $Window.FindName("BtnEvOpenViewer")
+$TxtEvCopyNote         = $Window.FindName("TxtEvCopyNote")
 
 $Script:PcHealthTabLoaded = $false
 $Script:PcHealthItems     = @()
@@ -17269,8 +17368,8 @@ $Script:MsiDevices        = @()
 $Script:PcDiagActiveSubTab = "Health"
 $Script:DpcPollTimer      = $null
 $Script:DpcCtx            = @{
-    Running = $false; TraceTool = ""; EtlPath = ""; WprpPath = ""; Seconds = 15
-    StartUtc = [DateTime]::MinValue; SnapA = $null; ReportText = ""
+    Running = $false; Phase = ""; TraceTool = ""; EtlPath = ""; WprpPath = ""; Seconds = 15
+    CountdownEndUtc = [DateTime]::MinValue; StartUtc = [DateTime]::MinValue; SnapA = $null; ReportText = ""
 }
 
 $Script:DefenderTabLoaded = $false
@@ -18010,11 +18109,13 @@ function Start-TaskbarIdentity {
     $Script:TaskbarIdleTimer.Start()
 }
 
-# True when ZeroHook's own Start menu shortcut is there: ZeroHook.lnk that starts the protected copy
+# True when ZeroHook's own Start menu shortcut is there: ZeroHook.lnk that starts the protected copy (exe or script)
 function Test-StartMenuShortcut {
     if (-not $StartMenuShortcutPath -or -not [System.IO.File]::Exists($StartMenuShortcutPath)) { return $false }
     try {
         $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($StartMenuShortcutPath)
+        $tp = ([string]$lnk.TargetPath).Trim().Trim('"')
+        if ($LocalExePath -and $tp -ieq $LocalExePath) { return $true }
         return ([string]$lnk.Arguments).IndexOf($LocalScriptPath, [StringComparison]::OrdinalIgnoreCase) -ge 0
     } catch {
         Write-DiagnosticSkip -Source "TASKBAR" -Context "Read the Start menu shortcut" -Target $StartMenuShortcutPath -ErrorRecord $_
@@ -18030,12 +18131,16 @@ function Test-StartMenuShortcut {
 # is idle after launch (a button pinned in an earlier session) and when ZeroHook closes (one pinned in this session).
 $TaskbarPinnedDir = if ($UserAppData) { Join-Path $UserAppData "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar" } else { "" }
 
-# ZeroHook's own shortcuts: the Start menu shortcut, and the taskbar buttons that start the protected copy
+# ZeroHook's own script shortcuts: Start menu shortcut (when pointing to ZeroHook.ps1) and pinned taskbar buttons
 function Get-ZeroHookShortcutFiles {
     $files = @()
-    if (Test-StartMenuShortcut) { $files += $StartMenuShortcutPath }
+    $shell = New-Object -ComObject WScript.Shell
+    if ($StartMenuShortcutPath -and [System.IO.File]::Exists($StartMenuShortcutPath)) {
+        try {
+            if (([string]$shell.CreateShortcut($StartMenuShortcutPath).Arguments).IndexOf($LocalScriptPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $files += $StartMenuShortcutPath }
+        } catch { Write-DiagnosticSkip -Source "TASKBAR" -Context "Read the Start menu shortcut" -Target $StartMenuShortcutPath -ErrorRecord $_ }
+    }
     if ($TaskbarPinnedDir -and [System.IO.Directory]::Exists($TaskbarPinnedDir)) {
-        $shell = New-Object -ComObject WScript.Shell
         foreach ($f in @([System.IO.Directory]::GetFiles($TaskbarPinnedDir, "*.lnk"))) {
             try {
                 if (([string]$shell.CreateShortcut($f).Arguments).IndexOf($LocalScriptPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $files += $f }
@@ -18085,15 +18190,30 @@ function Clear-ZeroHookJumpList {
     } catch { Write-DiagnosticSkip -Source "TASKBAR" -Context "Remove PowerShell's entries from ZeroHook's taskbar menu" -Target $Script:TaskbarAppId -ErrorRecord $_ }
 }
 
-# Start menu shortcut (bottom of the window, script only): ZeroHook.lnk in the Start menu of the signed-in account
-# (see WHOSE ACCOUNT). It has ZeroHook's AppUserModelID, so its windows share its taskbar button and pinning one of
-# them pins the shortcut. Restore Everything leaves it; unticking removes it.
+# Start menu shortcut (bottom of the window, exe and script): ZeroHook.lnk in the Start menu of the signed-in account
+# (see WHOSE ACCOUNT). Starts the protected copy in C:\ProgramData\ZeroHook (ZeroHook.exe or ZeroHook.ps1), so it keeps
+# working after a Quick Start file in Temp is gone. Restore Everything leaves it; unticking removes it.
 function Invoke-ToggleStartMenuShortcut {
     if (-not $StartMenuShortcutPath) { return }
     if ([bool]$ChkStartMenu.IsChecked) {
-        if (-not (Update-TaskbarFiles)) { throw "ZeroHook's own copy couldn't be saved in $LocalInstallDir." }
+        $hostInfo = Get-HostRuntimeInfo
         $menuDir = [System.IO.Path]::GetDirectoryName($StartMenuShortcutPath)
         if (-not [System.IO.Directory]::Exists($menuDir)) { [void][System.IO.Directory]::CreateDirectory($menuDir) }
+        if ($hostInfo.IsPortableExe) {
+            [void](Save-LocalScriptCopy)
+            if (-not [System.IO.File]::Exists($LocalExePath)) { throw "ZeroHook's own copy couldn't be saved in $LocalInstallDir." }
+            $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($StartMenuShortcutPath)
+            $lnk.TargetPath = $LocalExePath
+            $lnk.Arguments = ""
+            $lnk.WorkingDirectory = $LocalInstallDir
+            $lnk.IconLocation = "$LocalExePath,0"
+            $lnk.Description = "ZeroHook"
+            $lnk.Save()
+            Write-DiagnosticLog -Level "INFO" -Source "TASKBAR" -Message "Start menu shortcut added (exe): $StartMenuShortcutPath starts $LocalExePath." -ForceTrim
+            Add-Log -Badge "[START MENU] " -Message "ZeroHook is in your Start menu now. Right-click it there to pin it to Start or the taskbar. It starts ZeroHook's own copy in $LocalInstallDir, which ZeroHook keeps up to date." -BadgeColor "Cyan"
+            return
+        }
+        if (-not (Update-TaskbarFiles)) { throw "ZeroHook's own copy couldn't be saved in $LocalInstallDir." }
         $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($StartMenuShortcutPath)
         $lnk.TargetPath = $TaskbarPsExe
         $lnk.Arguments = $TaskbarLaunchArgs
@@ -20035,7 +20155,7 @@ $ThemeResources
         "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
     ) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
     Add-GuideTerms $opt "Controllers (More row)" @(
-        "What it checks:", "connected game controllers right now (Xbox / XInput, PlayStation, Nintendo Switch and other HID gamepads), Windows' controller services (XboxGipSvc and GameInputSvc, which ZeroHook never blocks or modifies - and warns if another tool disabled one or if Microsoft GameInput is installed twice), Steam overlay status, the controller's Xbox button (Game Bar shortcut), DualSense / PlayStation controller software, and live desktop USB power-saving state.",
+        "What it checks:", "connected game controllers right now (Xbox / XInput, PlayStation, Nintendo Switch, Valve Steam Controller and other HID gamepads), Windows' controller services (XboxGipSvc and GameInputSvc, which ZeroHook never blocks or modifies - and warns if another tool disabled one or if Microsoft GameInput is installed twice), Steam overlay status, the controller's Xbox button (Game Bar shortcut), DualSense / PlayStation controller software, and live desktop USB power-saving state.",
         "Steam Input & overlay:", "Xbox controllers and games with Steam Input turned off work fine with the Steam overlay blocked. PlayStation, Switch and other non-Xbox controllers using Steam Input need Steam's GameOverlayRenderer DLLs; click Keep Steam Input DLLs inside this window to allow just those 2 DLLs (keeping Steam's Vulkan overlay layer and Steam Fossilize blocked), or tick the Vulkan overlay option if you also need Shift+Tab or Steam Input menus in Vulkan games.",
         "Xbox button (Game Bar):", "the controller's Xbox button opening Game Bar is separate from Game DVR recording, so you can re-enable the Xbox button shortcut in one click here (or via Exclusions List) while keeping background Game DVR recording off.",
         "USB docks & 2.4 GHz dongles:", "if a wireless or docked controller drops out, reconnecting the dock/dongle or enabling USB power-saving off in More -> Windows tweaks (desktops) often fixes it."
@@ -20062,11 +20182,11 @@ $ThemeResources
         "Install updates automatically (off by default):", "installs a newer version and restarts ZeroHook without asking. Auto-Run then also keeps its own copy up to date at sign-in, checked at most every $AutoRunUpdateHours hours.",
         "Betas:", "a beta version is also offered newer betas; normal versions only see normal releases."
     )
-    Add-GuideTerms $opt "Taskbar and Start menu (when ZeroHook runs as a script)" @(
-        "Taskbar:", "run as ZeroHook.ps1, ZeroHook has its own taskbar button and icon, not Windows PowerShell's, so Pin to taskbar pins ZeroHook. Started from that button, the PowerShell console stays hidden.",
-        "Administrator rights:", "the pinned button and the Start menu shortcut ask for them straight away, with one UAC prompt and no second PowerShell window. ZeroHook sets this on the button when it closes after you pin it, and checks it at every launch. The button's right-click menu has no PowerShell entries.",
-        "Start menu shortcut:", "the checkbox at the bottom of the window adds ZeroHook to your Start menu, to open it from there or pin it to Start. Untick it to remove the shortcut; Restore Everything leaves it.",
-        "Which copy starts:", "both start ZeroHook's own copy in C:\ProgramData\ZeroHook, the one Auto-Run uses. Only administrators can change it, and ZeroHook brings it up to date whenever you run a newer version, so the button keeps working after the file you ran is deleted."
+    Add-GuideTerms $opt "Taskbar and Start menu" @(
+        "Start menu shortcut:", "the checkbox at the bottom of the window adds ZeroHook to your Start menu (works in both ZeroHook.exe and ZeroHook.ps1), to open it from there or right-click and pin it to Start or the taskbar. Untick it to remove the shortcut; Restore Everything leaves it.",
+        "Taskbar (script):", "run as ZeroHook.ps1, ZeroHook has its own taskbar button and icon, not Windows PowerShell's, so Pin to taskbar pins ZeroHook. Started from that button, the PowerShell console stays hidden.",
+        "Administrator rights:", "ZeroHook.exe and the script's pinned button / Start menu shortcut ask for them straight away, with one UAC prompt and no second PowerShell window.",
+        "Which copy starts:", "both start ZeroHook's own protected copy in C:\ProgramData\ZeroHook, the one Auto-Run uses. Only administrators can change it, and ZeroHook brings it up to date whenever you run a newer version, so the shortcut keeps working after a Quick Start file in Temp is gone."
     )
 
     # --- Tabs & tools ---
@@ -20102,7 +20222,7 @@ $ThemeResources
     Add-GuideCard $tools "PC Diagnostics (read-only checks)" @(
         "Read-only hardware and Windows checks in one tab; ZeroHook changes nothing here.",
         "PC Health Check: checks 12 common gaming PC settings at a glance - RAM speed (XMP/EXPO) and channel layout, each monitor's refresh rate against its max Hz, Resizable BAR (ReBAR / SAM), Hardware Accelerated GPU Scheduling (HAGS), Windowed games optimizations and VRR, active Power Plan plus USB Selective Suspend and PCIe ASPM, Windows Game Mode, Core isolation (VBS / Memory integrity), Fault Tolerant Heap (FTH), Windows Error Reporting (WerSvc), Windows page file, and Drive health (SMART).",
-        "DPC & Latency Check: measures timer wake-up jitter, per-CPU interrupt/DPC load and per-driver DPC/ISR times for 15, 30 or 60 seconds using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR). Leave your PC idle while the check runs so mouse movement or open apps don't skew the results. Includes Copy, Save (.txt) and Clear buttons.",
+        "DPC & Latency Check: measures active system timer resolution, timer wake-up jitter, per-CPU interrupt/DPC load and per-driver DPC/ISR times for 15, 30, 60 or 120 seconds (after a 3-second hands-off countdown) using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR). Leave your PC idle while the check runs so mouse movement or open apps don't skew the results. Includes Copy, Save (.txt) and Clear buttons.",
         "MSI Mode & Interrupts: lists PCI GPU, network, storage, USB and audio controllers, showing whether each uses Message-Signaled Interrupts (MSI) or legacy shared line IRQs and its CPU interrupt affinity policy."
     )
     Add-GuideCard $tools "Windows Errors" @(
@@ -21187,11 +21307,14 @@ function Set-LogLinkUsed {
     $Link.Tag = "done"
     $Link.Cursor = [System.Windows.Input.Cursors]::Arrow
     $Link.ToolTip = $null
+    $Link.Background = $null
+    $Link.Foreground = $BrushGreen
+    $Link.FontWeight = [System.Windows.FontWeights]::Normal
     $Link.Inlines.Clear()
     [void]$Link.Inlines.Add((New-Object System.Windows.Documents.Run($Text)))
 }
 
-# After the full summary: only when two or more copies are left running, with a [Close them] link
+# After the full summary: only when two or more copies are left running, with a Close them pill link
 function Add-SnippingToolTipToLog {
     try {
         $snip = Get-SnippingToolCopies
@@ -21199,11 +21322,13 @@ function Add-SnippingToolTipToLog {
         Add-Log -Badge "`n[SNIPPING TOOL TIP] " -Message "$(Format-SnippingToolCopiesText $snip) They are left over from earlier snips; Snipping Tool starts again the next time you take one." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
         $link = New-Object System.Windows.Documents.Hyperlink
         $link.TextDecorations = $null
-        $link.Foreground = $BrushCyan
+        $link.Background = Get-CachedBrush "#164E63"
+        $link.Foreground = Get-CachedBrush "#E0F2FE"
         $link.FontWeight = [System.Windows.FontWeights]::Bold
         $link.Cursor = [System.Windows.Input.Cursors]::Hand
         Set-LinkToolTip -Link $link -Text $SnippingToolCloseToolTip
-        [void]$link.Inlines.Add((New-Object System.Windows.Documents.Run(" [Close them]")))
+        $nbsp = [char]0x00A0
+        [void]$link.Inlines.Add((New-Object System.Windows.Documents.Run("${nbsp}Close${nbsp}them${nbsp}")))
         $link.Tag = "ready"
         $onClick = {
             param($linkSender, $e)
@@ -21214,12 +21339,15 @@ function Add-SnippingToolTipToLog {
             $Script:LastSnipLinkTime = $now
             Invoke-UiAction "Close Snipping Tool from log" {
                 $r = Close-SnippingToolBackgroundCopies
-                Set-LogLinkUsed -Link $linkSender -Text " $(Format-SnippingToolClosedText $r)"
+                Set-LogLinkUsed -Link $linkSender -Text "$(Format-SnippingToolClosedText $r)"
             }
         }
         $link.Add_Click($onClick)
         $link.Add_MouseLeftButtonDown($onClick)
-        [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($link)
+        $para = $LogBox.Document.Blocks.LastBlock
+        $para.Margin = New-Object System.Windows.Thickness(0, 1, 0, 5)
+        [void]$para.Inlines.Add((New-Object System.Windows.Documents.Run(" ")))
+        [void]$para.Inlines.Add($link)
     } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Snipping Tool tip" -Target "SnippingTool" -ErrorRecord $_ }
 }
 
@@ -21416,11 +21544,13 @@ function Add-AdobeHelpersTipToLog {
         }
         $link = New-Object System.Windows.Documents.Hyperlink
         $link.TextDecorations = $null
-        $link.Foreground = $BrushCyan
+        $link.Background = Get-CachedBrush "#164E63"
+        $link.Foreground = Get-CachedBrush "#E0F2FE"
         $link.FontWeight = [System.Windows.FontWeights]::Bold
         $link.Cursor = [System.Windows.Input.Cursors]::Hand
         Set-LinkToolTip -Link $link -Text $linkTip
-        [void]$link.Inlines.Add((New-Object System.Windows.Documents.Run(" [Close them]")))
+        $nbsp = [char]0x00A0
+        [void]$link.Inlines.Add((New-Object System.Windows.Documents.Run("${nbsp}Close${nbsp}them${nbsp}")))
         $link.Tag = "ready"
         $onClick = {
             param($linkSender, $e)
@@ -21431,7 +21561,7 @@ function Add-AdobeHelpersTipToLog {
             $Script:LastAdobeLinkTime = $now
             Invoke-UiAction "Close Adobe's helpers from log" {
                 $r = Close-AdobeHelpers
-                Set-LogLinkUsed -Link $linkSender -Text " $(Format-AdobeHelpersClosedText $r)"
+                Set-LogLinkUsed -Link $linkSender -Text "$(Format-AdobeHelpersClosedText $r)"
                 # What runs has changed (closed now, or they had closed by themselves): read it again, so the card and
                 # the log are right without a Full Rescan
                 if ($r.Closed -gt 0) {
@@ -21450,7 +21580,9 @@ function Add-AdobeHelpersTipToLog {
         }
         $link.Add_Click($onClick)
         $link.Add_MouseLeftButtonDown($onClick)
-        [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($link)
+        $para = $LogBox.Document.Blocks.LastBlock
+        [void]$para.Inlines.Add((New-Object System.Windows.Documents.Run(" ")))
+        [void]$para.Inlines.Add($link)
     } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Adobe helpers tip" -Target "Adobe" -ErrorRecord $_ }
 }
 
@@ -23384,7 +23516,7 @@ function Test-ProblemEventHidden {
     return [bool]((Test-ProblemEventHideable $Problem) -and (@($HiddenApps) -contains $Problem.App.ToLowerInvariant()))
 }
 
-# When the Windows Errors window was last opened (UTC), or $null the first time
+# When the Windows Errors tab was last opened (UTC), or $null the first time
 function Get-ErrorsLastSeenUtc {
     $s = Read-ZeroHookSettings
     if (-not ($s -and $s.PSObject.Properties['ErrorsLastSeenUtc'])) { return $null }
@@ -23393,73 +23525,48 @@ function Get-ErrorsLastSeenUtc {
     try { return [DateTime]::Parse("$v", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() } catch { return $null }
 }
 
-function Show-WindowsErrorsWindow {
-    [xml]$EvXaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Errors - ZeroHook"
-        Height="760" Width="920" MinHeight="480" MinWidth="700"
-        WindowStartupLocation="CenterOwner"
-        Background="#131316" Foreground="#E4E4E7"
-        FontFamily="Segoe UI" UseLayoutRounding="True">
-    <Window.Resources>
-$ThemeResources
-    </Window.Resources>
-    <Grid Margin="18,16,18,16">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
-                <ComboBox x:Name="CmbEvType" Width="170" Margin="0,0,8,0"/>
-                <ComboBox x:Name="CmbEvRange" Width="130"/>
-            </StackPanel>
-            <StackPanel>
-                <TextBlock Text="Crashes, freezes and driver errors" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
-                <TextBlock x:Name="TxtEvSummary" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,12,0" TextWrapping="Wrap"/>
-                <WrapPanel x:Name="EvChips" Margin="0,8,0,0"/>
-            </StackPanel>
-        </DockPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="EvPanel"/>
-        </ScrollViewer>
-        <DockPanel Grid.Row="2" Margin="0,12,0,0">
-            <Button x:Name="BtnEvClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4"/>
-            <Button x:Name="BtnEvRefresh" DockPanel.Dock="Right" Content="Refresh" Height="32" MinWidth="88" Padding="18,4" Margin="0,0,8,0"/>
-            <Button x:Name="BtnEvCopyAll" DockPanel.Dock="Right" Content="Copy All" Height="32" MinWidth="88" Padding="18,4" Margin="0,0,8,0"/>
-            <Button x:Name="BtnEvOpenViewer" DockPanel.Dock="Right" Content="Open Event Viewer" Height="32" MinWidth="88" Padding="18,4" Margin="0,0,8,0"/>
-            <TextBlock Text="Read from Windows Event Viewer. ZeroHook only reads these logs; it never clears or changes them." FontSize="11.5"
-                       Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
-        </DockPanel>
-    </Grid>
-</Window>
-"@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $EvXaml))
-    $win.Owner = $Window
-    Enable-DarkTitleBar $win
-    if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $evPanel = $win.FindName("EvPanel")
-    $evSummary = $win.FindName("TxtEvSummary")
-    $cmbRange = $win.FindName("CmbEvRange")
-    $cmbType = $win.FindName("CmbEvType")
+$Script:EvTabLoaded     = $false
+$Script:EvLastSeenUtc   = $null
+$Script:EvVisibleGroups = @()
+$Script:EvKindFilter    = ""
+$Script:EvShowHidden    = $false
+
+function Initialize-WindowsErrorsTab {
+    $CmbEvRange.Items.Clear()
+    foreach ($r in @("Last 24 hours", "Last 7 days", "Last 30 days")) { [void]$CmbEvRange.Items.Add($r) }
+    $CmbEvType.Items.Clear()
+    foreach ($t in @("Everything", "Programs and games", "Graphics driver", "PC, hardware and drives", "Windows services")) { [void]$CmbEvType.Items.Add($t) }
+    $CmbEvRange.SelectedIndex = 1
+    $CmbEvType.SelectedIndex = 0
+
+    $CmbEvRange.Add_SelectionChanged({
+        if (-not $Script:EvTabLoaded) { return }
+        Invoke-UiAction "Windows errors: change range" -Quiet { Refresh-WindowsErrorsTab }
+    })
+    $CmbEvType.Add_SelectionChanged({
+        if (-not $Script:EvTabLoaded) { return }
+        Invoke-UiAction "Windows errors: change type" -Quiet { Refresh-WindowsErrorsTab }
+    })
+    $BtnEvRefresh.Add_Click({
+        Invoke-UiAction "Windows errors: refresh" -Quiet { Refresh-WindowsErrorsTab -Force }
+    })
+    $BtnEvCopyAll.Add_Click({
+        Invoke-UiAction "Windows errors: copy all" -Quiet {
+            try {
+                $text = (Format-ProblemEventsText -Groups $Script:EvVisibleGroups) -join "`r`n"
+                if (-not $text) { $text = "No crashes, freezes or driver errors found." }
+                [System.Windows.Clipboard]::SetText($text)
+                $TxtEvCopyNote.Text = "Copied to clipboard."
+            } catch { $TxtEvCopyNote.Text = "Could not copy." }
+        }
+    })
+    $BtnEvOpenViewer.Add_Click({ Invoke-UiAction "Open Event Viewer" { Start-Process "eventvwr.msc" } })
+}
+
+function Refresh-WindowsErrorsTab {
+    param([switch]$Force)
     $rangeDays = @(1, 7, 30)
-    foreach ($r in @("Last 24 hours", "Last 7 days", "Last 30 days")) { [void]$cmbRange.Items.Add($r) }
     $typeGroups = @("", "Programs", "Graphics", "System", "Services")
-    foreach ($t in @("Everything", "Programs and games", "Graphics driver", "PC, hardware and drives", "Windows services")) { [void]$cmbType.Items.Add($t) }
-    $cmbRange.SelectedIndex = 1
-    $cmbType.SelectedIndex = 0
-    $Script:EvVisibleGroups = @()
-    $evChips = $win.FindName("EvChips")
-    $conv = [System.Windows.Media.BrushConverter]::new()
-    # Type chip the user clicked ("" = all types), and whether hidden apps are shown
-    $Script:EvKindFilter = ""
-    $Script:EvShowHidden = $false
-    # Problems newer than the last time this window was opened get a NEW badge
-    $lastSeen = Get-ErrorsLastSeenUtc
-    try { Save-ZeroHookSetting -Name "ErrorsLastSeenUtc" -Value ([DateTime]::UtcNow.ToString("o")) }
-    catch { Write-DiagnosticSkip -Source "EVENTS" -Context "Save when Windows Errors was opened" -Target "settings" -ErrorRecord $_ }
     $kindLabel = {
         param([string]$Kind, [int]$Count)
         $label = switch ($Kind) { "Crash" { "crash" } "Hang" { "freeze" } "DotNet" { ".NET crash" } "GpuReset" { "GPU driver reset" } "GpuError" { "GPU driver error" } "BlueScreen" { "blue screen" } "Restart" { "bad shutdown" } "Service" { "service error" } "LowMemory" { "low memory warning" } "Disk" { "disk error" } "CpuLimit" { "CPU slowdown" } default { "hardware error" } }
@@ -23467,365 +23574,355 @@ $ThemeResources
         "$Count $label"
     }
 
-    $render = {
-        param([switch]$Force)
-        if ($Force) { $Script:ModLogCache = @{}; $Script:XboxContentCache = @{} }
-        $days = $rangeDays[[Math]::Max(0, $cmbRange.SelectedIndex)]
-        $groupFilter = $typeGroups[[Math]::Max(0, $cmbType.SelectedIndex)]
-        $win.Cursor = [System.Windows.Input.Cursors]::Wait
-        if ($win.IsVisible) {
-            $evSummary.Text = "Reading Windows Event Viewer..."
-            Invoke-UiYield
+    if (-not $Script:EvTabLoaded) {
+        $Script:EvTabLoaded = $true
+        # Problems newer than the last time this tab was opened in an earlier session get a NEW badge
+        $Script:EvLastSeenUtc = Get-ErrorsLastSeenUtc
+        try { Save-ZeroHookSetting -Name "ErrorsLastSeenUtc" -Value ([DateTime]::UtcNow.ToString("o")) }
+        catch { Write-DiagnosticSkip -Source "EVENTS" -Context "Save when Windows Errors was opened" -Target "settings" -ErrorRecord $_ }
+        Write-DiagnosticLog -Level "INFO" -Source "EVENTS" -Message "Opened Windows Errors tab."
+    }
+    $lastSeen = $Script:EvLastSeenUtc
+    $TxtEvCopyNote.Text = ""
+
+    if ($Force) { $Script:ModLogCache = @{}; $Script:XboxContentCache = @{} }
+    $days = $rangeDays[[Math]::Max(0, $CmbEvRange.SelectedIndex)]
+    $groupFilter = $typeGroups[[Math]::Max(0, $CmbEvType.SelectedIndex)]
+    $Window.Cursor = [System.Windows.Input.Cursors]::Wait
+    if ($Window.IsVisible) {
+        $TxtEvSummary.Text = "Reading Windows Event Viewer..."
+        Invoke-UiYield
+    }
+    try { $items = @(Get-RecentProblemEvents -Days $days -Force:$Force) } finally { $Window.Cursor = $null }
+    if ($groupFilter) { $items = @($items | Where-Object { $ProblemKindInfo[$_.Kind].Group -eq $groupFilter }) }
+
+    # Apps the user chose to hide
+    $hiddenApps = @(Get-HiddenProblemApps)
+    $hiddenItems = @($items | Where-Object { Test-ProblemEventHidden -Problem $_ -HiddenApps $hiddenApps })
+    if (-not $Script:EvShowHidden) { $items = @($items | Where-Object { -not (Test-ProblemEventHidden -Problem $_ -HiddenApps $hiddenApps) }) }
+
+    # Type chips: counts of what is shown, click one to show only that type
+    $kindCounts = @($items | Group-Object Kind | Sort-Object Count -Descending)
+    if ($Script:EvKindFilter -and -not (@($kindCounts | Where-Object { $_.Name -eq $Script:EvKindFilter }).Count)) { $Script:EvKindFilter = "" }
+    $EvChips.Children.Clear()
+    foreach ($kc in $kindCounts) {
+        $ki = $ProblemKindInfo[$kc.Name]
+        $active = ($Script:EvKindFilter -eq $kc.Name)
+        $chip = New-Object System.Windows.Controls.Button
+        $chip.Content = & $kindLabel $kc.Name $kc.Count
+        $chip.Tag = $kc.Name
+        $chip.FontSize = 11.5
+        $chip.Padding = [System.Windows.Thickness]::new(10, 2, 10, 2)
+        $chip.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
+        $chip.Foreground = Get-CachedBrush $ki.Fg
+        if ($active) {
+            $chip.Background = Get-CachedBrush $ki.Bg
+            $chip.BorderBrush = Get-CachedBrush $ki.Fg
+            $chip.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $chip.ToolTip = "Showing only these. Click again to show everything."
+        } else {
+            $chip.ToolTip = "Show only these"
         }
-        try { $items = @(Get-RecentProblemEvents -Days $days -Force:$Force) } finally { $win.Cursor = $null }
-        if ($groupFilter) { $items = @($items | Where-Object { $ProblemKindInfo[$_.Kind].Group -eq $groupFilter }) }
-
-        # Apps the user chose to hide
-        $hiddenApps = @(Get-HiddenProblemApps)
-        $hiddenItems = @($items | Where-Object { Test-ProblemEventHidden -Problem $_ -HiddenApps $hiddenApps })
-        if (-not $Script:EvShowHidden) { $items = @($items | Where-Object { -not (Test-ProblemEventHidden -Problem $_ -HiddenApps $hiddenApps) }) }
-
-        # Type chips: counts of what is shown, click one to show only that type
-        $kindCounts = @($items | Group-Object Kind | Sort-Object Count -Descending)
-        if ($Script:EvKindFilter -and -not (@($kindCounts | Where-Object { $_.Name -eq $Script:EvKindFilter }).Count)) { $Script:EvKindFilter = "" }
-        $evChips.Children.Clear()
-        foreach ($kc in $kindCounts) {
-            $ki = $ProblemKindInfo[$kc.Name]
-            $active = ($Script:EvKindFilter -eq $kc.Name)
-            $chip = New-Object System.Windows.Controls.Button
-            $chip.Content = & $kindLabel $kc.Name $kc.Count
-            $chip.Tag = $kc.Name
-            $chip.FontSize = 11.5
-            $chip.Padding = [System.Windows.Thickness]::new(10, 2, 10, 2)
-            $chip.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
-            $chip.Foreground = $conv.ConvertFromString($ki.Fg)
-            if ($active) {
-                $chip.Background = $conv.ConvertFromString($ki.Bg)
-                $chip.BorderBrush = $conv.ConvertFromString($ki.Fg)
-                $chip.FontWeight = [System.Windows.FontWeights]::SemiBold
-                $chip.ToolTip = "Showing only these. Click again to show everything."
-            } else {
-                $chip.ToolTip = "Show only these"
+        $chip.Add_Click({
+            param($sender, $eventArgs)
+            Invoke-UiAction "Windows errors: type chip" -Quiet {
+                $Script:EvKindFilter = if ($Script:EvKindFilter -eq [string]$sender.Tag) { "" } else { [string]$sender.Tag }
+                Refresh-WindowsErrorsTab
             }
-            $chip.Add_Click({
-                param($sender, $eventArgs)
-                Invoke-UiAction "Windows errors: type chip" {
-                    $Script:EvKindFilter = if ($Script:EvKindFilter -eq [string]$sender.Tag) { "" } else { [string]$sender.Tag }
-                    & $render
-                }
-            })
-            [void]$evChips.Children.Add($chip)
-        }
-        if ($hiddenItems.Count) {
-            $hiddenAppCount = @($hiddenItems | ForEach-Object { $_.App.ToLowerInvariant() } | Sort-Object -Unique).Count
-            $btnHidden = New-Object System.Windows.Controls.Button
-            $btnHidden.Content = if ($Script:EvShowHidden) { "Stop showing hidden ($($hiddenItems.Count))" } else { "Show hidden ($($hiddenItems.Count))" }
-            $btnHidden.FontSize = 11.5
-            $btnHidden.Padding = [System.Windows.Thickness]::new(10, 2, 10, 2)
-            $btnHidden.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
-            $btnHidden.Foreground = $conv.ConvertFromString("#9CA3AF")
-            $btnHidden.ToolTip = "$($hiddenItems.Count) problem$(if ($hiddenItems.Count -ne 1) { 's' }) from $hiddenAppCount app$(if ($hiddenAppCount -ne 1) { 's' }) you chose to hide"
-            $btnHidden.Add_Click({
-                Invoke-UiAction "Windows errors: show hidden" {
-                    $Script:EvShowHidden = -not $Script:EvShowHidden
-                    & $render
-                }
-            })
-            [void]$evChips.Children.Add($btnHidden)
-        }
-        $evChips.Visibility = if ($evChips.Children.Count) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        })
+        [void]$EvChips.Children.Add($chip)
+    }
+    if ($hiddenItems.Count) {
+        $hiddenAppCount = @($hiddenItems | ForEach-Object { $_.App.ToLowerInvariant() } | Sort-Object -Unique).Count
+        $btnHidden = New-Object System.Windows.Controls.Button
+        $btnHidden.Content = if ($Script:EvShowHidden) { "Stop showing hidden ($($hiddenItems.Count))" } else { "Show hidden ($($hiddenItems.Count))" }
+        $btnHidden.FontSize = 11.5
+        $btnHidden.Padding = [System.Windows.Thickness]::new(10, 2, 10, 2)
+        $btnHidden.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
+        $btnHidden.Foreground = Get-CachedBrush "#9CA3AF"
+        $btnHidden.ToolTip = "$($hiddenItems.Count) problem$(if ($hiddenItems.Count -ne 1) { 's' }) from $hiddenAppCount app$(if ($hiddenAppCount -ne 1) { 's' }) you chose to hide"
+        $btnHidden.Add_Click({
+            Invoke-UiAction "Windows errors: show hidden" -Quiet {
+                $Script:EvShowHidden = -not $Script:EvShowHidden
+                Refresh-WindowsErrorsTab
+            }
+        })
+        [void]$EvChips.Children.Add($btnHidden)
+    }
+    $EvChips.Visibility = if ($EvChips.Children.Count) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
 
-        $listItems = if ($Script:EvKindFilter) { @($items | Where-Object { $_.Kind -eq $Script:EvKindFilter }) } else { $items }
-        $groups = @(Group-ProblemEvents $listItems)
-        $Script:EvVisibleGroups = $groups
-        $evPanel.Children.Clear()
+    $listItems = if ($Script:EvKindFilter) { @($items | Where-Object { $_.Kind -eq $Script:EvKindFilter }) } else { $items }
+    $groups = @(Group-ProblemEvents $listItems)
+    $Script:EvVisibleGroups = $groups
+    $EvPanel.Children.Clear()
 
-        # Fault Tolerant Heap (FTH): show an actionable card at the top whenever Windows is mitigating any program
-        $fthInfo = Get-FthStatusInfo
-        $fthExeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        if ($fthInfo.Supported -and $fthInfo.Readable -and @($fthInfo.Entries).Count -gt 0) {
-            foreach ($fe in @($fthInfo.Entries)) { [void]$fthExeSet.Add($fe.ExeName) }
-            $fthCount = @($fthInfo.Entries).Count
-            $fthPill = New-UiPill "FTH ACTIVE" "#3D2B10" $BrushYellow 96
-            $fthBody = Add-UiCard -Panel $evPanel -Title "Fault Tolerant Heap (FTH) is active on $fthCount program$(if ($fthCount -ne 1) { 's' })" -Pill $fthPill
-            [void]$fthBody.Children.Add((New-UiText -Text "Windows turned on Fault Tolerant Heap for these programs after repeated crashes. FTH adds extra memory checks that can cut FPS and cause stutters in games until cleared. Clearing the list touches no game files; restart any affected game afterwards." -Margin "0,4,0,0"))
-            $shownFth = @($fthInfo.Entries | Select-Object -First 8 | ForEach-Object { "  - $($_.ExeName)  ($($_.MaskedPath))" })
-            if ($fthCount -gt 8) { $shownFth += "  ... and $($fthCount - 8) more" }
-            [void]$fthBody.Children.Add((New-UiText -Text ($shownFth -join "`n") -Color "#D4D4D8" -Size 11.5 -Margin "0,6,0,0"))
-            $fthRow = New-Object System.Windows.Controls.DockPanel
-            $fthRow.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
-            $fthStatus = New-UiText -Text "Tip: Windows tweaks on the first tab also has an optional switch to keep FTH off." -Color "#9CA3AF" -Size 11.5
-            $fthStatus.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $fthStatus.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-            $btnClearFth = New-Object System.Windows.Controls.Button
-            $btnClearFth.Content = "Clear FTH list"
-            $btnClearFth.FontSize = 11.5
-            $btnClearFth.Padding = New-Object System.Windows.Thickness(10, 3, 10, 3)
-            $btnClearFth.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $btnClearFth.ToolTip = "Clear Windows' Fault Tolerant Heap tracked program list via rundll32 fthsvc.dll,FthSysprepSpecialize."
-            $btnClearFth.Tag = [PSCustomObject]@{ Status = $fthStatus; Pill = $fthPill }
-            $btnClearFth.Add_Click({
-                param($sender, $eventArgs)
-                Invoke-UiAction "Windows errors: clear FTH list" {
-                    $r = Clear-FthTrackedApps
-                    if ($r.Success) {
-                        $sender.Tag.Status.Text = "FTH list cleared. Restart any affected game for it to run at full speed again."
-                        $sender.Tag.Status.Foreground = $BrushGreen
-                        $sender.Tag.Pill.Background = $conv.ConvertFromString("#14351F")
-                        $sender.Tag.Pill.Child.Text = "CLEARED"
-                        $sender.Tag.Pill.Child.Foreground = $BrushGreen
+    # Fault Tolerant Heap (FTH): show an actionable card at the top whenever Windows is mitigating any program
+    $fthInfo = Get-FthStatusInfo
+    $fthExeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($fthInfo.Supported -and $fthInfo.Readable -and @($fthInfo.Entries).Count -gt 0) {
+        foreach ($fe in @($fthInfo.Entries)) { [void]$fthExeSet.Add($fe.ExeName) }
+        $fthCount = @($fthInfo.Entries).Count
+        $fthPill = New-UiPill "FTH ACTIVE" "#3D2B10" $BrushYellow 96
+        $fthBody = Add-UiCard -Panel $EvPanel -Title "Fault Tolerant Heap (FTH) is active on $fthCount program$(if ($fthCount -ne 1) { 's' })" -Pill $fthPill
+        [void]$fthBody.Children.Add((New-UiText -Text "Windows turned on Fault Tolerant Heap for these programs after repeated crashes. FTH adds extra memory checks that can cut FPS and cause stutters in games until cleared. Clearing the list touches no game files; restart any affected game afterwards." -Margin "0,4,0,0"))
+        $shownFth = @($fthInfo.Entries | Select-Object -First 8 | ForEach-Object { "  - $($_.ExeName)  ($($_.MaskedPath))" })
+        if ($fthCount -gt 8) { $shownFth += "  ... and $($fthCount - 8) more" }
+        [void]$fthBody.Children.Add((New-UiText -Text ($shownFth -join "`n") -Color "#D4D4D8" -Size 11.5 -Margin "0,6,0,0"))
+        $fthRow = New-Object System.Windows.Controls.DockPanel
+        $fthRow.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+        $fthStatus = New-UiText -Text "Tip: Windows tweaks on the first tab also has an optional switch to keep FTH off." -Color "#9CA3AF" -Size 11.5
+        $fthStatus.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $fthStatus.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
+        $btnClearFth = New-Object System.Windows.Controls.Button
+        $btnClearFth.Content = "Clear FTH list"
+        $btnClearFth.FontSize = 11.5
+        $btnClearFth.Padding = New-Object System.Windows.Thickness(10, 3, 10, 3)
+        $btnClearFth.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $btnClearFth.ToolTip = "Clear Windows' Fault Tolerant Heap tracked program list via rundll32 fthsvc.dll,FthSysprepSpecialize."
+        $btnClearFth.Tag = [PSCustomObject]@{ Status = $fthStatus; Pill = $fthPill }
+        $btnClearFth.Add_Click({
+            param($sender, $eventArgs)
+            Invoke-UiAction "Windows errors: clear FTH list" {
+                $r = Clear-FthTrackedApps
+                if ($r.Success) {
+                    $sender.Tag.Status.Text = "FTH list cleared. Restart any affected game for it to run at full speed again."
+                    $sender.Tag.Status.Foreground = $BrushGreen
+                    $sender.Tag.Pill.Background = Get-CachedBrush "#14351F"
+                    $sender.Tag.Pill.Child.Text = "CLEARED"
+                    $sender.Tag.Pill.Child.Foreground = $BrushGreen
+                    $sender.IsEnabled = $false
+                } else {
+                    [void](Show-ZeroHookMessage -Title "Fault Tolerant Heap" -Kind Error -Heading "Could not clear the FTH list" -Text "$($r.Message)")
+                }
+            }
+        })
+        [System.Windows.Controls.DockPanel]::SetDock($btnClearFth, [System.Windows.Controls.Dock]::Right)
+        [void]$fthRow.Children.Add($btnClearFth)
+        [void]$fthRow.Children.Add($fthStatus)
+        [void]$fthBody.Children.Add($fthRow)
+    }
+
+    $rangeText = ([string]$CmbEvRange.SelectedItem).ToLowerInvariant()
+    if ($items.Count -eq 0) {
+        $TxtEvSummary.Text = if ($hiddenItems.Count) { "Nothing to show in the $rangeText, apart from apps you chose to hide." } else { "Nothing found in the $rangeText." }
+        $body = Add-UiCard -Panel $EvPanel -Title "No crashes, freezes or driver errors" -Pill (New-UiPill "ALL CLEAR" "#14351F" $BrushGreen 96)
+        [void]$body.Children.Add((New-UiText -Text "Windows hasn't recorded any problems of this kind in the $rangeText." -Margin "0,3,0,0"))
+        return
+    }
+    $newCount = if ($lastSeen) { @($items | Where-Object { $_.Time.ToUniversalTime() -gt $lastSeen }).Count } else { 0 }
+    $TxtEvSummary.Text = "$($items.Count) problem$(if ($items.Count -ne 1) { 's' }) in the $($rangeText)$(if ($newCount) { ", $newCount new since you last looked" }). Click a type to show only that. Repeats of the same problem are grouped."
+
+    # The Snipping Tool row (copies left running, and a button that closes them) goes on the first Snipping Tool card only
+    $snipRowShown = $false
+    foreach ($g in $groups) {
+        $e = $g.Latest
+        $ki = $ProblemKindInfo[$e.Kind]
+        $body = Add-UiCard -Panel $EvPanel -Title $e.Title -Pill (New-UiPill $ki.Pill $ki.Bg $ki.Fg 104)
+        $isHidden = Test-ProblemEventHidden -Problem $e -HiddenApps $hiddenApps
+        if ($isHidden) { $body.Parent.Opacity = 0.6 }
+        if ($lastSeen -and $e.Time.ToUniversalTime() -gt $lastSeen) {
+            # Next to the type pill, in the card's title row
+            $newPill = New-UiPill "NEW" "#14351F" $BrushGreen 46
+            $newPill.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+            [System.Windows.Controls.DockPanel]::SetDock($newPill, [System.Windows.Controls.Dock]::Right)
+            $body.Children[0].Children.Insert(1, $newPill)
+        }
+        $whenText = "$($e.Time.ToString('ddd d MMM, HH:mm')) ($(Format-RelativeTime $e.Time))"
+        if ($e.RunText) { $whenText += "  -  $($e.RunText)" }
+        if ($g.Count -gt 1) { $whenText += "  -  happened $($g.Count) times since $($g.First.ToString('d MMM HH:mm'))" }
+        if ($isHidden) { $whenText += "  -  hidden" }
+        [void]$body.Children.Add((New-UiText -Text $whenText -Color "#9CA3AF" -Size 11.5))
+        [void]$body.Children.Add((New-UiText -Text $e.Explain -Margin "0,5,0,0"))
+        if ($e.Hint) { [void]$body.Children.Add((New-UiText -Text $e.Hint.Text -Color $e.Hint.Color -Margin "0,5,0,0")) }
+        if ($e.App -and $fthExeSet.Contains("$($e.App)")) {
+            [void]$body.Children.Add((New-UiText -Text "Fault Tolerant Heap (FTH) is currently active on $($e.App) - use Clear FTH list at the top of this tab after fixing the crash." -Color "#FBBF24" -Margin "0,5,0,0"))
+        }
+        # Mod logs for this game session (shown further down); a ReLimiter note goes under the hint
+        $modLogs = @(Get-ModLogsForProblem $e)
+        $reLimiterNote = Get-ReLimiterCrashNote -Problem $e -ModLogs $modLogs
+        if ($reLimiterNote) { [void]$body.Children.Add((New-UiText -Text $reLimiterNote -Color "#9CA3AF" -Margin "0,5,0,0")) }
+        if (-not $snipRowShown -and $e.Kind -in @("Crash", "Hang") -and "$($e.App)" -match '(?i)^snippingtool\.exe$') {
+            $snipRowShown = $true
+            $snip = Get-SnippingToolCopies
+            if (@($snip.Background).Count -gt 0) {
+                $snipRow = New-Object System.Windows.Controls.DockPanel
+                $snipRow.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
+                $snipText = New-UiText -Text (Format-SnippingToolCopiesText $snip)
+                $snipText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $snipText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
+                $btnSnip = New-Object System.Windows.Controls.Button
+                $btnSnip.Content = "Close them"
+                $btnSnip.FontSize = 11
+                $btnSnip.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
+                $btnSnip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $btnSnip.ToolTip = $SnippingToolCloseToolTip
+                $btnSnip.Tag = $snipText
+                $btnSnip.Add_Click({
+                    param($sender, $eventArgs)
+                    Invoke-UiAction "Windows errors: close Snipping Tool" {
+                        $r = Close-SnippingToolBackgroundCopies
+                        $sender.Tag.Text = Format-SnippingToolClosedText $r
                         $sender.IsEnabled = $false
-                    } else {
-                        [void](Show-ZeroHookMessage -Title "Fault Tolerant Heap" -Kind Error -Heading "Could not clear the FTH list" -Text "$($r.Message)")
                     }
-                }
-            })
-            [System.Windows.Controls.DockPanel]::SetDock($btnClearFth, [System.Windows.Controls.Dock]::Right)
-            [void]$fthRow.Children.Add($btnClearFth)
-            [void]$fthRow.Children.Add($fthStatus)
-            [void]$fthBody.Children.Add($fthRow)
+                })
+                [System.Windows.Controls.DockPanel]::SetDock($btnSnip, [System.Windows.Controls.Dock]::Right)
+                [void]$snipRow.Children.Add($btnSnip)
+                [void]$snipRow.Children.Add($snipText)
+                [void]$body.Children.Add($snipRow)
+            }
         }
 
-        $rangeText = ([string]$cmbRange.SelectedItem).ToLowerInvariant()
-        if ($items.Count -eq 0) {
-            $evSummary.Text = if ($hiddenItems.Count) { "Nothing to show in the $rangeText, apart from apps you chose to hide." } else { "Nothing found in the $rangeText." }
-            $body = Add-UiCard -Panel $evPanel -Title "No crashes, freezes or driver errors" -Pill (New-UiPill "ALL CLEAR" "#14351F" $BrushGreen 96)
-            [void]$body.Children.Add((New-UiText -Text "Windows hasn't recorded any problems of this kind in the $rangeText." -Margin "0,3,0,0"))
-            return
-        }
-        $newCount = if ($lastSeen) { @($items | Where-Object { $_.Time.ToUniversalTime() -gt $lastSeen }).Count } else { 0 }
-        $evSummary.Text = "$($items.Count) problem$(if ($items.Count -ne 1) { 's' }) in the $($rangeText)$(if ($newCount) { ", $newCount new since you last looked" }). Click a type to show only that. Repeats of the same problem are grouped."
-
-        # The Snipping Tool row (copies left running, and a button that closes them) goes on the first Snipping Tool card only
-        $snipRowShown = $false
-        foreach ($g in $groups) {
-            $e = $g.Latest
-            $ki = $ProblemKindInfo[$e.Kind]
-            $body = Add-UiCard -Panel $evPanel -Title $e.Title -Pill (New-UiPill $ki.Pill $ki.Bg $ki.Fg 104)
-            $isHidden = Test-ProblemEventHidden -Problem $e -HiddenApps $hiddenApps
-            if ($isHidden) { $body.Parent.Opacity = 0.6 }
-            if ($lastSeen -and $e.Time.ToUniversalTime() -gt $lastSeen) {
-                # Next to the type pill, in the card's title row
-                $newPill = New-UiPill "NEW" "#14351F" $BrushGreen 46
-                $newPill.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
-                [System.Windows.Controls.DockPanel]::SetDock($newPill, [System.Windows.Controls.Dock]::Right)
-                $body.Children[0].Children.Insert(1, $newPill)
-            }
-            $whenText = "$($e.Time.ToString('ddd d MMM, HH:mm')) ($(Format-RelativeTime $e.Time))"
-            if ($e.RunText) { $whenText += "  -  $($e.RunText)" }
-            if ($g.Count -gt 1) { $whenText += "  -  happened $($g.Count) times since $($g.First.ToString('d MMM HH:mm'))" }
-            if ($isHidden) { $whenText += "  -  hidden" }
-            [void]$body.Children.Add((New-UiText -Text $whenText -Color "#9CA3AF" -Size 11.5))
-            [void]$body.Children.Add((New-UiText -Text $e.Explain -Margin "0,5,0,0"))
-            if ($e.Hint) { [void]$body.Children.Add((New-UiText -Text $e.Hint.Text -Color $e.Hint.Color -Margin "0,5,0,0")) }
-            if ($e.App -and $fthExeSet.Contains("$($e.App)")) {
-                [void]$body.Children.Add((New-UiText -Text "Fault Tolerant Heap (FTH) is currently active on $($e.App) - use Clear FTH list at the top of this window after fixing the crash." -Color "#FBBF24" -Margin "0,5,0,0"))
-            }
-            # Mod logs for this game session (shown further down); a ReLimiter note goes under the hint
-            $modLogs = @(Get-ModLogsForProblem $e)
-            $reLimiterNote = Get-ReLimiterCrashNote -Problem $e -ModLogs $modLogs
-            if ($reLimiterNote) { [void]$body.Children.Add((New-UiText -Text $reLimiterNote -Color "#9CA3AF" -Margin "0,5,0,0")) }
-            if (-not $snipRowShown -and $e.Kind -in @("Crash", "Hang") -and "$($e.App)" -match '(?i)^snippingtool\.exe$') {
-                $snipRowShown = $true
-                $snip = Get-SnippingToolCopies
-                if (@($snip.Background).Count -gt 0) {
-                    $snipRow = New-Object System.Windows.Controls.DockPanel
-                    $snipRow.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
-                    $snipText = New-UiText -Text (Format-SnippingToolCopiesText $snip)
-                    $snipText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                    $snipText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-                    $btnSnip = New-Object System.Windows.Controls.Button
-                    $btnSnip.Content = "Close them"
-                    $btnSnip.FontSize = 11
-                    $btnSnip.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
-                    $btnSnip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                    $btnSnip.ToolTip = $SnippingToolCloseToolTip
-                    $btnSnip.Tag = $snipText
-                    $btnSnip.Add_Click({
-                        param($sender, $eventArgs)
-                        Invoke-UiAction "Windows errors: close Snipping Tool" {
-                            $r = Close-SnippingToolBackgroundCopies
-                            $sender.Tag.Text = Format-SnippingToolClosedText $r
-                            $sender.IsEnabled = $false
-                        }
-                    })
-                    [System.Windows.Controls.DockPanel]::SetDock($btnSnip, [System.Windows.Controls.Dock]::Right)
-                    [void]$snipRow.Children.Add($btnSnip)
-                    [void]$snipRow.Children.Add($snipText)
-                    [void]$body.Children.Add($snipRow)
+        # Logs from mod tools in the game's folder (ReLimiter, UE4SS, ReShade) for this game session
+        if ($modLogs.Count) {
+            $modBox = New-Object System.Windows.Controls.Border
+            $modBox.Background = Get-CachedBrush "#17171B"
+            $modBox.BorderBrush = Get-CachedBrush "#2C2C33"
+            $modBox.BorderThickness = New-Object System.Windows.Thickness(1)
+            $modBox.CornerRadius = New-Object System.Windows.CornerRadius(6)
+            $modBox.Padding = New-Object System.Windows.Thickness(10, 7, 10, 8)
+            $modBox.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+            $modStack = New-Object System.Windows.Controls.StackPanel
+            [void]$modStack.Children.Add((New-UiText -Text "Mod logs from the game's folder" -Color "#FFFFFF" -Size 12 -Bold))
+            foreach ($ml in $modLogs) {
+                $head = New-Object System.Windows.Controls.DockPanel
+                $head.Margin = New-Object System.Windows.Thickness(0, 7, 0, 0)
+                $btnOpen = New-Object System.Windows.Controls.Button
+                $btnOpen.Content = "Show file"
+                $btnOpen.FontSize = 11
+                $btnOpen.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
+                $btnOpen.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $btnOpen.ToolTip = "Show $([IO.Path]::GetFileName($ml.File)) in File Explorer"
+                $btnOpen.Tag = $ml.File
+                $btnOpen.Add_Click({
+                    param($sender, $eventArgs)
+                    Invoke-UiAction "Windows errors: show mod log" {
+                        [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
+                    }
+                })
+                [System.Windows.Controls.DockPanel]::SetDock($btnOpen, [System.Windows.Controls.Dock]::Right)
+                # A crash dump without its log has its own Show dump button below
+                if ($ml.File -ne $ml.Dump) { [void]$head.Children.Add($btnOpen) }
+                $headText = New-UiText -Text "$($ml.Tool)$(if ($ml.Version) { " $($ml.Version)" })  -  $($ml.Match)" -Color $BrushCyan -Size 12 -Bold
+                $headText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                [void]$head.Children.Add($headText)
+                [void]$modStack.Children.Add($head)
+                foreach ($n in $ml.Notes) { [void]$modStack.Children.Add((New-UiText -Text $n -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0")) }
+                if ($ml.Lines.Count) {
+                    [void]$modStack.Children.Add((New-UiText -Text ($ml.Lines -join "`n") -Color $BrushYellow -Size 11 -Mono -Margin "0,4,0,0"))
+                } elseif ($ml.NoLog) {
+                    # Nothing was read, so say nothing about warnings
+                } else {
+                    [void]$modStack.Children.Add((New-UiText -Text "No warnings or errors in this log." -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0"))
                 }
-            }
-
-            # Logs from mod tools in the game's folder (ReLimiter, UE4SS, ReShade) for this game session
-            if ($modLogs.Count) {
-                $modBox = New-Object System.Windows.Controls.Border
-                $modBox.Background = $conv.ConvertFromString("#17171B")
-                $modBox.BorderBrush = $conv.ConvertFromString("#2C2C33")
-                $modBox.BorderThickness = New-Object System.Windows.Thickness(1)
-                $modBox.CornerRadius = New-Object System.Windows.CornerRadius(6)
-                $modBox.Padding = New-Object System.Windows.Thickness(10, 7, 10, 8)
-                $modBox.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
-                $modStack = New-Object System.Windows.Controls.StackPanel
-                [void]$modStack.Children.Add((New-UiText -Text "Mod logs from the game's folder" -Color "#FFFFFF" -Size 12 -Bold))
-                foreach ($ml in $modLogs) {
-                    $head = New-Object System.Windows.Controls.DockPanel
-                    $head.Margin = New-Object System.Windows.Thickness(0, 7, 0, 0)
-                    $btnOpen = New-Object System.Windows.Controls.Button
-                    $btnOpen.Content = "Show file"
-                    $btnOpen.FontSize = 11
-                    $btnOpen.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
-                    $btnOpen.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                    $btnOpen.ToolTip = "Show $([IO.Path]::GetFileName($ml.File)) in File Explorer"
-                    $btnOpen.Tag = $ml.File
-                    $btnOpen.Add_Click({
+                if ($ml.Dump) {
+                    $dumpRow = New-Object System.Windows.Controls.DockPanel
+                    $dumpRow.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
+                    $btnDump = New-Object System.Windows.Controls.Button
+                    $btnDump.Content = "Show dump"
+                    $btnDump.FontSize = 11
+                    $btnDump.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
+                    $btnDump.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                    $btnDump.Tag = $ml.Dump
+                    $btnDump.Add_Click({
                         param($sender, $eventArgs)
-                        Invoke-UiAction "Windows errors: show mod log" {
+                        Invoke-UiAction "Windows errors: show crash dump" {
                             [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
                         }
                     })
-                    [System.Windows.Controls.DockPanel]::SetDock($btnOpen, [System.Windows.Controls.Dock]::Right)
-                    # A crash dump without its log has its own Show dump button below
-                    if ($ml.File -ne $ml.Dump) { [void]$head.Children.Add($btnOpen) }
-                    $headText = New-UiText -Text "$($ml.Tool)$(if ($ml.Version) { " $($ml.Version)" })  -  $($ml.Match)" -Color $BrushCyan -Size 12 -Bold
-                    $headText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                    [void]$head.Children.Add($headText)
-                    [void]$modStack.Children.Add($head)
-                    foreach ($n in $ml.Notes) { [void]$modStack.Children.Add((New-UiText -Text $n -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0")) }
-                    if ($ml.Lines.Count) {
-                        [void]$modStack.Children.Add((New-UiText -Text ($ml.Lines -join "`n") -Color $BrushYellow -Size 11 -Mono -Margin "0,4,0,0"))
-                    } elseif ($ml.NoLog) {
-                        # Nothing was read, so say nothing about warnings
-                    } else {
-                        [void]$modStack.Children.Add((New-UiText -Text "No warnings or errors in this log." -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0"))
-                    }
-                    if ($ml.Dump) {
-                        $dumpRow = New-Object System.Windows.Controls.DockPanel
-                        $dumpRow.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
-                        $btnDump = New-Object System.Windows.Controls.Button
-                        $btnDump.Content = "Show dump"
-                        $btnDump.FontSize = 11
-                        $btnDump.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
-                        $btnDump.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                        $btnDump.Tag = $ml.Dump
-                        $btnDump.Add_Click({
-                            param($sender, $eventArgs)
-                            Invoke-UiAction "Windows errors: show crash dump" {
-                                [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
-                            }
-                        })
-                        [System.Windows.Controls.DockPanel]::SetDock($btnDump, [System.Windows.Controls.Dock]::Right)
-                        [void]$dumpRow.Children.Add($btnDump)
-                        $dumpText = New-UiText -Text "UE4SS saved a crash dump at the moment of the crash: $([IO.Path]::GetFileName($ml.Dump)) ($([Math]::Round($ml.DumpBytes / 1MB)) MB). Send it to the mod's author if you report the crash." -Color $BrushRed -Size 11.5
-                        $dumpText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                        $dumpText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-                        [void]$dumpRow.Children.Add($dumpText)
-                        [void]$modStack.Children.Add($dumpRow)
-                    }
+                    [System.Windows.Controls.DockPanel]::SetDock($btnDump, [System.Windows.Controls.Dock]::Right)
+                    [void]$dumpRow.Children.Add($btnDump)
+                    $dumpText = New-UiText -Text "UE4SS saved a crash dump at the moment of the crash: $([IO.Path]::GetFileName($ml.Dump)) ($([Math]::Round($ml.DumpBytes / 1MB)) MB). Send it to the mod's author if you report the crash." -Color $BrushRed -Size 11.5
+                    $dumpText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                    $dumpText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
+                    [void]$dumpRow.Children.Add($dumpText)
+                    [void]$modStack.Children.Add($dumpRow)
                 }
-                $modBox.Child = $modStack
-                [void]$body.Children.Add($modBox)
             }
-
-            $detailBox = New-UiText -Text (($e.Details -join "`n") + "`n`n" + $e.Raw) -Color "#9CA3AF" -Size 11 -Mono -Margin "0,8,0,0"
-            $detailBox.Visibility = [System.Windows.Visibility]::Collapsed
-            $buttons = New-Object System.Windows.Controls.StackPanel
-            $buttons.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-            $buttons.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
-            $btnDetails = New-Object System.Windows.Controls.Button
-            $btnDetails.Content = "Show details"
-            $btnDetails.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
-            $btnDetails.Tag = $detailBox
-            $btnDetails.Add_Click({
-                param($sender, $eventArgs)
-                $box = $sender.Tag
-                if ($box.Visibility -eq [System.Windows.Visibility]::Visible) {
-                    $box.Visibility = [System.Windows.Visibility]::Collapsed; $sender.Content = "Show details"
-                } else {
-                    $box.Visibility = [System.Windows.Visibility]::Visible; $sender.Content = "Hide details"
-                }
-            })
-            $btnCopy = New-Object System.Windows.Controls.Button
-            $btnCopy.Content = "Copy"
-            $btnCopy.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
-            $btnCopy.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
-            $btnCopy.Tag = ((Format-ProblemEventsText -Groups @($g)) -join "`r`n") + "`r`n`r`n" + $e.Raw
-            $btnCopy.Add_Click({
-                param($sender, $eventArgs)
-                try { [System.Windows.Clipboard]::SetText([string]$sender.Tag); $sender.Content = "Copied" } catch { $sender.Content = "Copy failed" }
-            })
-            [void]$buttons.Children.Add($btnDetails)
-            [void]$buttons.Children.Add($btnCopy)
-            # A blue screen's crash file, copied to the Desktop for whoever is helping (see Copy-CrashFileToDesktop)
-            if ($e.Kind -eq "BlueScreen" -and $e.DumpFile -and [System.IO.File]::Exists($e.DumpFile)) {
-                $btnCrashFile = New-Object System.Windows.Controls.Button
-                $btnCrashFile.Content = "Copy crash file to Desktop"
-                $btnCrashFile.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
-                $btnCrashFile.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
-                $btnCrashFile.ToolTip = "Puts a copy of $([IO.Path]::GetFileName($e.DumpFile)) on your Desktop, to send to whoever is helping you with this blue screen. Windows keeps crash files in a folder only admins can open."
-                $btnCrashFile.Tag = $e.DumpFile
-                $btnCrashFile.Add_Click({
-                    param($sender, $eventArgs)
-                    Invoke-UiAction "Windows errors: copy crash file" {
-                        if (Copy-CrashFileToDesktop -Path ([string]$sender.Tag)) { $sender.Content = "Copied" }
-                    }
-                })
-                [void]$buttons.Children.Add($btnCrashFile)
-            }
-            # Details and Copy on the left, the small Hide / Unhide button on the right
-            $btnRow = New-Object System.Windows.Controls.DockPanel
-            $btnRow.LastChildFill = $false
-            $btnRow.Margin = $buttons.Margin
-            $buttons.Margin = New-Object System.Windows.Thickness(0)
-            # Hide / unhide every problem from this program
-            if (Test-ProblemEventHideable $e) {
-                # Service names can contain dots (Battle.net Update Helper), so they are shown as they are
-                $isSvc = ($e.Kind -eq "Service")
-                $appName = if ($isSvc) { $e.App } else { Get-FriendlyProgramName $e.App '' }
-                $btnHide = New-Object System.Windows.Controls.Button
-                $btnHide.Content = if ($isHidden) { "Unhide this $(if ($isSvc) { 'service' } else { 'app' })" } else { "Hide this $(if ($isSvc) { 'service' } else { 'app' })" }
-                $btnHide.FontSize = 11
-                $btnHide.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
-                $btnHide.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                $btnHide.Foreground = $conv.ConvertFromString("#9CA3AF")
-                $btnHide.ToolTip = if ($isHidden) { "Show problems from $appName again" } else { "Stop showing problems from $appName. 'Show hidden' at the top brings them back." }
-                $btnHide.Tag = $e.App.ToLowerInvariant()
-                $btnHide.Add_Click({
-                    param($sender, $eventArgs)
-                    Invoke-UiAction "Windows errors: hide or unhide app" {
-                        $key = [string]$sender.Tag
-                        $list = @(Get-HiddenProblemApps)
-                        $list = if ($list -contains $key) { @($list | Where-Object { $_ -ne $key }) } else { @($list + $key) }
-                        Set-HiddenProblemApps -Apps $list
-                        & $render
-                    }
-                })
-                [System.Windows.Controls.DockPanel]::SetDock($btnHide, [System.Windows.Controls.Dock]::Right)
-                [void]$btnRow.Children.Add($btnHide)
-            }
-            [System.Windows.Controls.DockPanel]::SetDock($buttons, [System.Windows.Controls.Dock]::Left)
-            [void]$btnRow.Children.Add($buttons)
-            [void]$body.Children.Add($btnRow)
-            [void]$body.Children.Add($detailBox)
+            $modBox.Child = $modStack
+            [void]$body.Children.Add($modBox)
         }
+
+        $detailBox = New-UiText -Text (($e.Details -join "`n") + "`n`n" + $e.Raw) -Color "#9CA3AF" -Size 11 -Mono -Margin "0,8,0,0"
+        $detailBox.Visibility = [System.Windows.Visibility]::Collapsed
+        $buttons = New-Object System.Windows.Controls.StackPanel
+        $buttons.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $buttons.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+        $btnDetails = New-Object System.Windows.Controls.Button
+        $btnDetails.Content = "Show details"
+        $btnDetails.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
+        $btnDetails.Tag = $detailBox
+        $btnDetails.Add_Click({
+            param($sender, $eventArgs)
+            $box = $sender.Tag
+            if ($box.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $box.Visibility = [System.Windows.Visibility]::Collapsed; $sender.Content = "Show details"
+            } else {
+                $box.Visibility = [System.Windows.Visibility]::Visible; $sender.Content = "Hide details"
+            }
+        })
+        $btnCopy = New-Object System.Windows.Controls.Button
+        $btnCopy.Content = "Copy"
+        $btnCopy.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
+        $btnCopy.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
+        $btnCopy.Tag = ((Format-ProblemEventsText -Groups @($g)) -join "`r`n") + "`r`n`r`n" + $e.Raw
+        $btnCopy.Add_Click({
+            param($sender, $eventArgs)
+            try { [System.Windows.Clipboard]::SetText([string]$sender.Tag); $sender.Content = "Copied" } catch { $sender.Content = "Copy failed" }
+        })
+        [void]$buttons.Children.Add($btnDetails)
+        [void]$buttons.Children.Add($btnCopy)
+        # A blue screen's crash file, copied to the Desktop for whoever is helping (see Copy-CrashFileToDesktop)
+        if ($e.Kind -eq "BlueScreen" -and $e.DumpFile -and [System.IO.File]::Exists($e.DumpFile)) {
+            $btnCrashFile = New-Object System.Windows.Controls.Button
+            $btnCrashFile.Content = "Copy crash file to Desktop"
+            $btnCrashFile.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
+            $btnCrashFile.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
+            $btnCrashFile.ToolTip = "Puts a copy of $([IO.Path]::GetFileName($e.DumpFile)) on your Desktop, to send to whoever is helping you with this blue screen. Windows keeps crash files in a folder only admins can open."
+            $btnCrashFile.Tag = $e.DumpFile
+            $btnCrashFile.Add_Click({
+                param($sender, $eventArgs)
+                Invoke-UiAction "Windows errors: copy crash file" {
+                    if (Copy-CrashFileToDesktop -Path ([string]$sender.Tag)) { $sender.Content = "Copied" }
+                }
+            })
+            [void]$buttons.Children.Add($btnCrashFile)
+        }
+        # Details and Copy on the left, the small Hide / Unhide button on the right
+        $btnRow = New-Object System.Windows.Controls.DockPanel
+        $btnRow.LastChildFill = $false
+        $btnRow.Margin = $buttons.Margin
+        $buttons.Margin = New-Object System.Windows.Thickness(0)
+        # Hide / unhide every problem from this program
+        if (Test-ProblemEventHideable $e) {
+            # Service names can contain dots (Battle.net Update Helper), so they are shown as they are
+            $isSvc = ($e.Kind -eq "Service")
+            $appName = if ($isSvc) { $e.App } else { Get-FriendlyProgramName $e.App '' }
+            $btnHide = New-Object System.Windows.Controls.Button
+            $btnHide.Content = if ($isHidden) { "Unhide this $(if ($isSvc) { 'service' } else { 'app' })" } else { "Hide this $(if ($isSvc) { 'service' } else { 'app' })" }
+            $btnHide.FontSize = 11
+            $btnHide.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
+            $btnHide.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $btnHide.Foreground = Get-CachedBrush "#9CA3AF"
+            $btnHide.ToolTip = if ($isHidden) { "Show problems from $appName again" } else { "Stop showing problems from $appName. 'Show hidden' at the top brings them back." }
+            $btnHide.Tag = $e.App.ToLowerInvariant()
+            $btnHide.Add_Click({
+                param($sender, $eventArgs)
+                Invoke-UiAction "Windows errors: hide or unhide app" -Quiet {
+                    $key = [string]$sender.Tag
+                    $list = @(Get-HiddenProblemApps)
+                    $list = if ($list -contains $key) { @($list | Where-Object { $_ -ne $key }) } else { @($list + $key) }
+                    Set-HiddenProblemApps -Apps $list
+                    Refresh-WindowsErrorsTab
+                }
+            })
+            [System.Windows.Controls.DockPanel]::SetDock($btnHide, [System.Windows.Controls.Dock]::Right)
+            [void]$btnRow.Children.Add($btnHide)
+        }
+        [System.Windows.Controls.DockPanel]::SetDock($buttons, [System.Windows.Controls.Dock]::Left)
+        [void]$btnRow.Children.Add($buttons)
+        [void]$body.Children.Add($btnRow)
+        [void]$body.Children.Add($detailBox)
     }
-
-    $cmbRange.Add_SelectionChanged({ Invoke-UiAction "Windows errors: change range" { & $render } })
-    $cmbType.Add_SelectionChanged({ Invoke-UiAction "Windows errors: change type" { & $render } })
-    $win.FindName("BtnEvRefresh").Add_Click({ Invoke-UiAction "Windows errors: refresh" { & $render -Force } })
-    $win.FindName("BtnEvCopyAll").Add_Click({
-        Invoke-UiAction "Windows errors: copy all" {
-            $text = (Format-ProblemEventsText -Groups $Script:EvVisibleGroups) -join "`r`n"
-            if (-not $text) { $text = "No crashes, freezes or driver errors found." }
-            [System.Windows.Clipboard]::SetText($text)
-        }
-    })
-    $win.FindName("BtnEvOpenViewer").Add_Click({ Invoke-UiAction "Open Event Viewer" { Start-Process "eventvwr.msc" } })
-    $win.FindName("BtnEvClose").Add_Click({ $win.Close() })
-
-    Start-UiProgress -Text "Reading Windows error logs..."
-    try { & $render } finally { Stop-UiProgress }
-    Write-DiagnosticLog -Level "INFO" -Source "EVENTS" -Message "Opened Windows Errors window."
-    $win.ShowDialog() | Out-Null
 }
 
 function Show-OverlayStatusWindow {
@@ -25393,7 +25490,7 @@ function Get-PcHealthCheckData {
     # 10. Windows Error Reporting (WerSvc)
     $werOff = Get-WerDisabledInfo
     if ($werOff) {
-        & $addCard "Windows Error Reporting" "Disabled" "Warn" "Windows Error Reporting (WerSvc) is $($werOff.State.ToLowerInvariant())." "With WerSvc off, game crashes and freezes won't be logged to Event Viewer or shown in ZeroHook's Windows Errors window."
+        & $addCard "Windows Error Reporting" "Disabled" "Warn" "Windows Error Reporting (WerSvc) is $($werOff.State.ToLowerInvariant())." "With WerSvc off, game crashes and freezes won't be logged to Event Viewer or shown in ZeroHook's Windows Errors tab."
     } else {
         & $addCard "Windows Error Reporting" "Normal" "Good" "Windows Error Reporting (WerSvc) is available." "Game crashes and driver hangs will be recorded normally for Windows Errors."
     }
@@ -25667,6 +25764,7 @@ namespace ZeroHook.DpcBench
     {
         public int Count;
         public bool HighResolution;
+        public double TimerResMs;
         public double MedianUs;
         public double P90ExtraUs;
         public double P99ExtraUs;
@@ -25696,6 +25794,8 @@ namespace ZeroHook.DpcBench
         static extern uint timeBeginPeriod(uint milliseconds);
         [DllImport("winmm.dll")]
         static extern uint timeEndPeriod(uint milliseconds);
+        [DllImport("ntdll.dll")]
+        static extern int NtQueryTimerResolution(out uint min, out uint max, out uint cur);
 
         static volatile bool cancelFlag;
         static volatile bool running;
@@ -25729,6 +25829,14 @@ namespace ZeroHook.DpcBench
         {
             try
             {
+                double timerResMs = 0.0;
+                try
+                {
+                    uint tMin, tMax, tCur;
+                    if (NtQueryTimerResolution(out tMin, out tMax, out tCur) == 0 && tCur > 0)
+                        timerResMs = tCur / 10000.0;
+                }
+                catch { }
                 SetThreadPriority(GetCurrentThread(), 15);
                 IntPtr timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2, 0x1F0003);
                 bool hiRes = timer != IntPtr.Zero;
@@ -25741,7 +25849,9 @@ namespace ZeroHook.DpcBench
                 int max = seconds * 1000 + 200;
                 double[] late = new double[max];
                 bool[] gc = new bool[max];
-                long due = -10000L; // 1 ms
+                // 1.25 ms sits mid-way between 0.500 ms / 0.507 ms / 1.000 ms clock ticks so custom
+                // 0.500 ms timer resolution cannot cause a bimodal +500 us quantization split.
+                long due = -12500L; // 1.25 ms
                 long first = Stopwatch.GetTimestamp();
                 long stop = first + (long)seconds * freq;
                 int n = 0;
@@ -25753,7 +25863,7 @@ namespace ZeroHook.DpcBench
                     SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
                     WaitForSingleObject(timer, 0xFFFFFFFF);
                     long e = Stopwatch.GetTimestamp();
-                    late[n] = (e - s) * 1000000.0 / freq - 1000.0;
+                    late[n] = (e - s) * 1000000.0 / freq - 1250.0;
                     gc[n] = GC.CollectionCount(0) != c0;
                     n++;
                 }
@@ -25763,6 +25873,7 @@ namespace ZeroHook.DpcBench
                 ZhDpcTimerResult res = new ZhDpcTimerResult();
                 res.Count = n;
                 res.HighResolution = hiRes;
+                res.TimerResMs = timerResMs;
                 if (n > 0)
                 {
                     double[] vals = new double[n];
@@ -26061,7 +26172,7 @@ namespace ZeroHook.DpcBench
                     double us = (double)(ev.EndTs - ev.StartTs) * 1000000.0 / (double)freq;
                     if (us < 0 || us > 1000000.0) continue;
                     double atSec = (ev.StartTs >= firstTs) ? ((double)(ev.StartTs - firstTs) / (double)freq) : 0.0;
-                    if (atSec < 0.1) continue; // skip 0.1s trace startup burst
+                    if (atSec < 0.25) continue; // skip 0.25s trace startup burst
 
                     string mod = "unknown";
                     int idx = Array.BinarySearch(bases, ev.Routine);
@@ -26163,7 +26274,7 @@ function Stop-ActiveDpcTrace {
         try { [void](Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'stop "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 15000) } catch { }
     } elseif ($ctx.TraceTool -eq "wpr") {
         if ($SaveEtl -and $ctx.EtlPath) {
-            try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-stop `"$($ctx.EtlPath)`" -skipPdbGen" -CaptureOutput -TimeoutMs 25000) } catch { }
+            try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-stop `"$($ctx.EtlPath)`" -skipPdbGen" -CaptureOutput -TimeoutMs 45000) } catch { }
         } else {
             try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-cancel" -CaptureOutput -TimeoutMs 15000) } catch { }
         }
@@ -26174,6 +26285,7 @@ function Stop-ActiveDpcTrace {
             if ($tp -and (Test-Path -LiteralPath $tp)) { try { Remove-Item -LiteralPath $tp -Force -ErrorAction SilentlyContinue } catch { } }
         }
         $ctx.EtlPath = ""; $ctx.WprpPath = ""
+        $ctx.Phase = ""
         $ctx.Running = $false
     }
 }
@@ -26210,8 +26322,9 @@ function Complete-DpcLatencyCapture {
         if ($tRes -and $tRes.Count -gt 0) {
             $TxtDpcCardTimer.Text = ("{0:0} us / {1:0.00} ms" -f $tRes.P99ExtraUs, ($tRes.WorstExtraUs / 1000.0))
             $TxtDpcCardTimer.Foreground = $bc.ConvertFromString($(if ($tRes.WorstExtraUs -ge 2000 -or $tRes.Over1000 -ge 5) { "#F87171" } elseif ($tRes.P99ExtraUs -ge 250 -or $tRes.Over500 -ge 3) { "#FBBF24" } else { "#4ADE80" }))
-            [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
-            [void]$lines.Add(("   Samples: {0}  |  Baseline median: {1:0.0} us" -f $tRes.Count, $tRes.MedianUs))
+            [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1.25 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
+            $resPart = if ($tRes.TimerResMs -gt 0) { ("  |  System timer res: {0:0.000} ms" -f $tRes.TimerResMs) } else { "" }
+            [void]$lines.Add(("   Samples: {0}{1}  |  Baseline median: {2:0.0} us" -f $tRes.Count, $resPart, $tRes.MedianUs))
             [void]$lines.Add(("   Extra delay: 90% = {0:0.0} us  |  99% = {1:0.0} us  |  99.9% = {2:0.0} us  |  Worst = {3:0.0} us ({4:0.00} ms)" -f $tRes.P90ExtraUs, $tRes.P99ExtraUs, $tRes.P999ExtraUs, $tRes.WorstExtraUs, ($tRes.WorstExtraUs / 1000.0)))
             [void]$lines.Add(("   Delays > 100 us: {0}  |  > 500 us: {1}  |  > 1000 us: {2}" -f $tRes.Over100, $tRes.Over500, $tRes.Over1000))
             if ($tRes.GcOver500 -gt 0) { [void]$lines.Add("   Note: $($tRes.GcOver500) delay(s) > 500 us happened during .NET GC inside this window (not your PC).") }
@@ -26302,76 +26415,32 @@ function Complete-DpcLatencyCapture {
     }
 }
 
-function Initialize-DpcLatencyTab {
-    if (-not $BtnDpcStart -or -not $CmbDpcSeconds) { return }
-    $Script:DpcDefaultStatusText = $TxtDpcStatus.Text
-    $Script:DpcDefaultOutputText = $TxtDpcOutput.Text
-
-    $CmbDpcSeconds.Items.Clear()
-    foreach ($secOpt in @(15, 30)) {
-        $ci = New-Object System.Windows.Controls.ComboBoxItem
-        $ci.Content = "$secOpt seconds"
-        $ci.Tag = $secOpt
-        [void]$CmbDpcSeconds.Items.Add($ci)
-    }
-    $CmbDpcSeconds.SelectedIndex = 0
-
-    $Script:DpcPollTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $Script:DpcPollTimer.Interval = [TimeSpan]::FromMilliseconds(200)
-
-    $Script:DpcPollTimer.Add_Tick({
-        $ctx = $Script:DpcCtx
-        if (-not $ctx.Running) { $Script:DpcPollTimer.Stop(); return }
-        $elapsed = ([DateTime]::UtcNow - $ctx.StartUtc).TotalSeconds
-        $pct = [math]::Min(100, [math]::Max(0, ($elapsed / [math]::Max(1, $ctx.Seconds)) * 100.0))
-        $PrgDpc.Value = $pct
-        $rem = [math]::Max(0, [math]::Ceiling($ctx.Seconds - $elapsed))
-        $TxtDpcStatus.Text = "Measuring... ${rem}s left - leave your PC idle$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool))" })"
-        if (-not [ZeroHook.DpcBench.ZhDpcTimer]::IsRunning -and $elapsed -ge 1.0) {
-            Complete-DpcLatencyCapture
-        }
-    })
-
-    $BtnDpcStart.Add_Click({
-        $ctx = $Script:DpcCtx
-        if ($ctx.Running) { return }
-        $bc = [System.Windows.Media.BrushConverter]::new()
-        $sec = if ($CmbDpcSeconds.SelectedItem -and $CmbDpcSeconds.SelectedItem.Tag) { [int]$CmbDpcSeconds.SelectedItem.Tag } else { 15 }
-        $ctx.Seconds = $sec
-        $ctx.Running = $true
-        $BtnDpcStart.IsEnabled = $false
-        $CmbDpcSeconds.IsEnabled = $false
-        $BtnDpcCopy.IsEnabled = $false
-        $BtnDpcSave.IsEnabled = $false
-        if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $false }
-        $TxtDpcCardTimer.Text = "..."; $TxtDpcCardDriver.Text = "..."; $TxtDpcCardCpu.Text = "..."
-        $TxtDpcCardTimer.Foreground = $bc.ConvertFromString("#E4E4E7")
-        $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#E4E4E7")
-        $TxtDpcCardCpu.Foreground = $bc.ConvertFromString("#E4E4E7")
+function Start-DpcLatencyMeasurement {
+    $ctx = $Script:DpcCtx
+    $sec = $ctx.Seconds
+    try {
+        $ctx.Phase = "Measuring"
+        $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
+        $TxtDpcStatus.Text = "Starting kernel trace - leave your PC idle..."
         $PrgDpc.IsIndeterminate = $true
-        $PrgDpc.Visibility = [System.Windows.Visibility]::Visible
-        $TxtDpcStatus.Text = "Preparing native latency sampler and kernel trace..."
-        $TxtDpcStatus.Foreground = $bc.ConvertFromString("#38BDF8")
         try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
 
-        try {
-            Ensure-DpcBenchNative
-            $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
-            $ctx.EtlPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.etl"
-            $ctx.WprpPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.wprp"
-            $ctx.TraceTool = ""
+        $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
+        $ctx.EtlPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.etl"
+        $ctx.WprpPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.wprp"
+        $ctx.TraceTool = ""
 
-            # Try NT Kernel Logger via logman first; fall back to WPR if another profiler holds it
+        # Try NT Kernel Logger via logman first; fall back to WPR if another profiler holds it
+        try {
+            $q = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'query "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 5000
+            if ($q.ExitCode -ne 0) {
+                $st = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments "start `"NT Kernel Logger`" -p `"Windows Kernel Trace`" `"(dpc,isr,img)`" -ct perf -bs 1024 -nb 64 512 -o `"$($ctx.EtlPath)`" -ets" -CaptureOutput -TimeoutMs 10000
+                if ($st.ExitCode -eq 0) { $ctx.TraceTool = "logman" }
+            }
+        } catch { }
+        if (-not $ctx.TraceTool) {
             try {
-                $q = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'query "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 5000
-                if ($q.ExitCode -ne 0) {
-                    $st = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments "start `"NT Kernel Logger`" -p `"Windows Kernel Trace`" `"(dpc,isr,img)`" -ct perf -bs 1024 -nb 64 512 -o `"$($ctx.EtlPath)`" -ets" -CaptureOutput -TimeoutMs 10000
-                    if ($st.ExitCode -eq 0) { $ctx.TraceTool = "logman" }
-                }
-            } catch { }
-            if (-not $ctx.TraceTool) {
-                try {
-                    $wprXml = @"
+                $wprXml = @"
 <?xml version="1.0" encoding="utf-8"?>
 <WindowsPerformanceRecorder Version="1.0" Author="ZeroHook">
   <Profiles>
@@ -26397,24 +26466,109 @@ function Initialize-DpcLatencyTab {
   </Profiles>
 </WindowsPerformanceRecorder>
 "@
-                    [System.IO.File]::WriteAllText($ctx.WprpPath, $wprXml, (New-Object System.Text.UTF8Encoding($false)))
-                    $wst = Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-start `"$($ctx.WprpPath)!ZeroHookDpc`" -filemode" -CaptureOutput -TimeoutMs 10000
-                    if ($wst.ExitCode -eq 0) { $ctx.TraceTool = "wpr" }
-                } catch { }
-            }
+                [System.IO.File]::WriteAllText($ctx.WprpPath, $wprXml, (New-Object System.Text.UTF8Encoding($false)))
+                $wst = Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-start `"$($ctx.WprpPath)!ZeroHookDpc`" -filemode" -CaptureOutput -TimeoutMs 10000
+                if ($wst.ExitCode -eq 0) { $ctx.TraceTool = "wpr" }
+            } catch { }
+        }
 
-            $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
-            $ctx.SnapA.Take()
-            $ctx.StartUtc = [DateTime]::UtcNow
+        $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
+        $ctx.SnapA.Take()
+        $ctx.StartUtc = [DateTime]::UtcNow
+        $PrgDpc.IsIndeterminate = $false
+        $PrgDpc.Value = 0
+        $TxtDpcStatus.Text = "Measuring... ${sec}s left - leave your PC idle$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool))" })"
+        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "DPC & Latency Check started: duration=${sec}s | trace=$(if ($ctx.TraceTool) { $ctx.TraceTool } else { 'none' })"
+        [ZeroHook.DpcBench.ZhDpcTimer]::Start($sec)
+        $Script:DpcPollTimer.Start()
+    } catch {
+        [void](Write-DiagnosticError -Source "DIAG" -Context "Start DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
+        $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)"
+        $TxtDpcStatus.Foreground = Get-CachedBrush "#F87171"
+        Stop-ActiveDpcTrace -SaveEtl $false
+        $PrgDpc.IsIndeterminate = $false
+        $PrgDpc.Visibility = [System.Windows.Visibility]::Collapsed
+        $BtnDpcStart.IsEnabled = $true
+        $CmbDpcSeconds.IsEnabled = $true
+    }
+}
+
+function Initialize-DpcLatencyTab {
+    if (-not $BtnDpcStart -or -not $CmbDpcSeconds) { return }
+    $Script:DpcDefaultStatusText = $TxtDpcStatus.Text
+    $Script:DpcDefaultOutputText = $TxtDpcOutput.Text
+
+    $CmbDpcSeconds.Items.Clear()
+    foreach ($secOpt in @(15, 30, 60, 120)) {
+        $ci = New-Object System.Windows.Controls.ComboBoxItem
+        $ci.Content = "$secOpt seconds"
+        $ci.Tag = $secOpt
+        [void]$CmbDpcSeconds.Items.Add($ci)
+    }
+    $CmbDpcSeconds.SelectedIndex = 0
+
+    $Script:DpcPollTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $Script:DpcPollTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+
+    $Script:DpcPollTimer.Add_Tick({
+        $ctx = $Script:DpcCtx
+        if (-not $ctx.Running) { $Script:DpcPollTimer.Stop(); return }
+        if ($ctx.Phase -eq "Countdown") {
+            $left = ($ctx.CountdownEndUtc - [DateTime]::UtcNow).TotalSeconds
+            if ($left -gt 0.05) {
+                $secLeft = [math]::Max(1, [math]::Ceiling($left))
+                $TxtDpcStatus.Text = "Hands off mouse & keyboard... starting in ${secLeft}s"
+                return
+            }
+            $Script:DpcPollTimer.Stop()
+            Start-DpcLatencyMeasurement
+            return
+        }
+        $elapsed = ([DateTime]::UtcNow - $ctx.StartUtc).TotalSeconds
+        $pct = [math]::Min(100, [math]::Max(0, ($elapsed / [math]::Max(1, $ctx.Seconds)) * 100.0))
+        $PrgDpc.Value = $pct
+        $rem = [math]::Max(0, [math]::Ceiling($ctx.Seconds - $elapsed))
+        $TxtDpcStatus.Text = "Measuring... ${rem}s left - leave your PC idle$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool))" })"
+        if (-not [ZeroHook.DpcBench.ZhDpcTimer]::IsRunning -and $elapsed -ge 1.0) {
+            Complete-DpcLatencyCapture
+        }
+    })
+
+    $BtnDpcStart.Add_Click({
+        $ctx = $Script:DpcCtx
+        if ($ctx.Running) { return }
+        $sec = if ($CmbDpcSeconds.SelectedItem -and $CmbDpcSeconds.SelectedItem.Tag) { [int]$CmbDpcSeconds.SelectedItem.Tag } else { 15 }
+        $ctx.Seconds = $sec
+        $ctx.Running = $true
+        $ctx.Phase = "Preparing"
+        $BtnDpcStart.IsEnabled = $false
+        $CmbDpcSeconds.IsEnabled = $false
+        $BtnDpcCopy.IsEnabled = $false
+        $BtnDpcSave.IsEnabled = $false
+        if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $false }
+        $TxtDpcCardTimer.Text = "..."; $TxtDpcCardDriver.Text = "..."; $TxtDpcCardCpu.Text = "..."
+        $TxtDpcCardTimer.Foreground = Get-CachedBrush "#E4E4E7"
+        $TxtDpcCardDriver.Foreground = Get-CachedBrush "#E4E4E7"
+        $TxtDpcCardCpu.Foreground = Get-CachedBrush "#E4E4E7"
+        $PrgDpc.IsIndeterminate = $true
+        $PrgDpc.Visibility = [System.Windows.Visibility]::Visible
+        $TxtDpcStatus.Text = "Preparing native latency sampler..."
+        $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
+        try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+
+        try {
+            Ensure-DpcBenchNative
+            $ctx.Phase = "Countdown"
+            $ctx.CountdownEndUtc = [DateTime]::UtcNow.AddSeconds(3.0)
             $PrgDpc.IsIndeterminate = $false
             $PrgDpc.Value = 0
-            Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "DPC & Latency Check started: duration=${sec}s | trace=$(if ($ctx.TraceTool) { $ctx.TraceTool } else { 'none' })"
-            [ZeroHook.DpcBench.ZhDpcTimer]::Start($sec)
+            $TxtDpcStatus.Foreground = Get-CachedBrush "#FBBF24"
+            $TxtDpcStatus.Text = "Hands off mouse & keyboard... starting in 3s"
             $Script:DpcPollTimer.Start()
         } catch {
-            [void](Write-DiagnosticError -Source "DIAG" -Context "Start DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
+            [void](Write-DiagnosticError -Source "DIAG" -Context "Prepare DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
             $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)"
-            $TxtDpcStatus.Foreground = $bc.ConvertFromString("#F87171")
+            $TxtDpcStatus.Foreground = Get-CachedBrush "#F87171"
             Stop-ActiveDpcTrace -SaveEtl $false
             $PrgDpc.IsIndeterminate = $false
             $PrgDpc.Visibility = [System.Windows.Visibility]::Collapsed
@@ -29835,25 +29989,64 @@ $ThemeResources
 }
 
 # --- CONTROLLERS HELPER UI ---
-# Lists all currently connected HID game controllers (Xbox / XInput, PlayStation, Nintendo Switch and other HID
-# gamepads) without exposing raw serial numbers or hardware instance IDs.
+# Lists all currently connected HID game controllers (Xbox / XInput, PlayStation, Nintendo Switch, Valve Steam
+# Controller and other HID gamepads) without exposing raw serial numbers or hardware instance IDs.
 function Get-ConnectedControllersInfo {
     $items = [System.Collections.Generic.List[object]]::new()
     $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $seenSteam = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $steamPids = @("1102", "1106", "1142", "1205", "1302", "1303", "1304", "1305")
     $queryFailed = $false
     $errText = ""
     try {
-        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property Name, DeviceID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)) {
+        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property Name, DeviceID, HardwareID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)) {
             $id = "$($dev.DeviceID)"
             if ([string]::IsNullOrWhiteSpace($id) -or -not $seenIds.Add($id)) { continue }
-            $compat = (@($dev.CompatibleID) | Where-Object { $_ }) -join " "
-            $isPad = ($compat -match '(?i)HID_DEVICE_UP:0001_U:0005(?![0-9A-F])')
-            $isStick = ($compat -match '(?i)HID_DEVICE_UP:0001_U:0004(?![0-9A-F])')
+            # On Windows HIDClass devices, HID_DEVICE_UP:0001_U:0005 / U:0004 / HID_DEVICE_SYSTEM_GAME are in HardwareID (CompatibleID is normally empty).
+            $idList = (@($dev.HardwareID) + @($dev.CompatibleID) | Where-Object { $_ }) -join " "
+            $isStick = ($idList -match '(?i)HID_DEVICE_UP:0001_U:0004(?![0-9A-F])')
+            $isPad = ($idList -match '(?i)HID_DEVICE_UP:0001_U:0005(?![0-9A-F])') -or (-not $isStick -and ($idList -match '(?i)HID_DEVICE_SYSTEM_GAME(?![0-9A-Z_])'))
             $isXInput = ($id -match '(?i)IG_')
             $vid = ""
-            if ($id -match '(?i)VID[_&](?:0002|02)?([0-9A-F]{4})(?![0-9A-F])') { $vid = $Matches[1].ToUpperInvariant() }
+            if ($id -match '(?i)VID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $vid = $Matches[1].ToUpperInvariant() }
+            elseif ($idList -match '(?i)VID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $vid = $Matches[1].ToUpperInvariant() }
             $pidHex = ""
-            if ($id -match '(?i)PID[_&](?:0002|02)?([0-9A-F]{4})(?![0-9A-F])') { $pidHex = $Matches[1].ToUpperInvariant() }
+            if ($id -match '(?i)PID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $pidHex = $Matches[1].ToUpperInvariant() }
+            elseif ($idList -match '(?i)PID[_&](?:0001|0002|01|02)?([0-9A-F]{4})(?![0-9A-F])') { $pidHex = $Matches[1].ToUpperInvariant() }
+
+            # Valve Steam Controllers (2026 Ibex & original) and Steam Deck expose mouse/keyboard/vendor HID rather than U:0005.
+            if ($vid -eq "28DE" -and $pidHex -in $steamPids) {
+                if (-not $seenSteam.Add("28DE:$pidHex")) { continue }
+                $scName = switch ($pidHex) {
+                    "1302"  { "Steam Controller" }
+                    "1303"  { "Steam Controller" }
+                    "1304"  { "Steam Controller (wireless)" }
+                    "1305"  { "Steam Controller (wireless)" }
+                    "1102"  { "Steam Controller" }
+                    "1106"  { "Steam Controller" }
+                    "1142"  { "Steam Controller (wireless)" }
+                    "1205"  { "Steam Deck controller" }
+                    default { "Steam Controller" }
+                }
+                $scConn = switch ($pidHex) {
+                    "1302"  { "USB" }
+                    "1303"  { "Bluetooth" }
+                    "1304"  { "2.4 GHz Puck" }
+                    "1305"  { "2.4 GHz Puck" }
+                    "1102"  { "USB" }
+                    "1106"  { "Bluetooth" }
+                    "1142"  { "Wireless dongle" }
+                    "1205"  { "Built-in" }
+                    default { if ($id -match '(?i)VID&000[12]|VID&0[12]|BTHLE|BTHENUM|00001124|00001812') { "Bluetooth" } else { "USB / wireless" } }
+                }
+                [void]$items.Add([PSCustomObject]@{
+                    Name            = $scName
+                    Category        = "Steam Controller"
+                    Connection      = $scConn
+                    NeedsSteamInput = $true
+                })
+                continue
+            }
 
             if (-not ($isPad -or $isStick)) { continue }
             # Skip generic non-Sony/Nintendo joysticks (wheels, flight sticks) unless XInput gamepad
@@ -29861,7 +30054,7 @@ function Get-ConnectedControllersInfo {
 
             $rawName = "$($dev.Name)".Trim()
             $isGenericName = ([string]::IsNullOrWhiteSpace($rawName) -or $rawName -match '(?i)^(HID-compliant game controller|HID-compliant consumer control device|USB Input Device|Bluetooth HID Device)$')
-            $conn = if ($id -match '(?i)VID&0002|VID&02|BTHLE|00001124') { "Bluetooth" } else { "USB / wireless" }
+            $conn = if ($id -match '(?i)VID&000[12]|VID&0[12]|BTHLE|BTHENUM|00001124|00001812') { "Bluetooth" } else { "USB / wireless" }
 
             $category = ""
             $friendly = ""
@@ -29881,6 +30074,7 @@ function Get-ConnectedControllersInfo {
                     "05C4"  { "PlayStation DualShock 4 controller" }
                     "09CC"  { "PlayStation DualShock 4 controller" }
                     "0268"  { "PlayStation DualShock 3 controller" }
+                    "0E5F"  { "PlayStation Access controller" }
                     default { if (-not $isGenericName) { $rawName } else { "PlayStation controller" } }
                 }
             } elseif ($vid -eq "057E") {
@@ -35614,7 +35808,6 @@ $BtnSaveBugReport.Add_Click({
     }
 })
 $BtnOpenLogs.Add_Click({ Invoke-UiAction "Open logs folder" { Open-LogsFolder } })
-$BtnWindowsErrors.Add_Click({ Invoke-UiAction "Open Windows errors" { Show-WindowsErrorsWindow } })
 $BtnSystemScan.Add_Click({ Invoke-UiAction "Share system scan" { Invoke-SystemScanForGS } })
 $LnkUpdate.Add_Click({ Invoke-UiAction "Check for updates" { Invoke-UpdateLinkClick } })
 $BtnPatchNotes.Content = "Patch notes (v$AppDisplayVersion)"
@@ -35624,8 +35817,8 @@ $ChkAutoUpdate.Add_Click({ Invoke-UiAction "Toggle automatic updates" { Invoke-T
 $ChkCheckUpdates.IsChecked = [bool](Get-CheckForUpdates)
 $ChkCheckUpdates.Add_Click({ Invoke-UiAction "Toggle update check on start" { Invoke-ToggleCheckForUpdates } })
 Update-AutoUpdateCheckboxState
-# Only when ZeroHook runs as a script: the exe can be pinned and added to Start like any program
-if ($Script:TaskbarScriptMode -and $StartMenuShortcutPath) {
+# Available in both ZeroHook.exe and ZeroHook.ps1: starts the protected copy in C:\ProgramData\ZeroHook
+if ($StartMenuShortcutPath) {
     $ChkStartMenu.Visibility = "Visible"
     $ChkStartMenu.IsChecked = [bool](Test-StartMenuShortcut)
 }
@@ -35658,6 +35851,7 @@ $BtnMsiCopy.Add_Click({
 })
 Initialize-DpcLatencyTab
 Switch-PcDiagSubTab -SubTab "Health" -NoLoad
+Initialize-WindowsErrorsTab
 $BtnRunningApps.Add_Click({ Invoke-UiAction "Show running apps" { Show-DashboardCategory -Filter "LAUNCHERS" } })
 $BtnOverlayStatus.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-OverlayStatusWindow } })
 $BtnRefresh.Add_Click({
@@ -36237,7 +36431,7 @@ function Start-IdleStoreRefresh {
     $Script:IdleStoreTimer.Start()
 }
 
-# The Live DLL Hooks process list, Defender Exclusions and PC Diagnostics tabs are filled lazily on first open, not at launch
+# The Live DLL Hooks process list, Defender Exclusions, PC Diagnostics and Windows Errors tabs are filled lazily on first open, not at launch
 $Script:HookListLoaded = $false
 $MainTabs.Add_SelectionChanged({
     param($sender, $eventArgs)
@@ -36255,6 +36449,8 @@ $MainTabs.Add_SelectionChanged({
         } elseif ($Script:PcDiagActiveSubTab -eq "Msi" -and -not $Script:MsiTabLoaded) {
             Invoke-UiAction "Load MSI Mode & Interrupts" -Quiet { Refresh-MsiAffinityTab }
         }
+    } elseif ($MainTabs.SelectedIndex -eq 4 -and -not $Script:EvTabLoaded) {
+        Invoke-UiAction "Load Windows Errors" -Quiet { Refresh-WindowsErrorsTab }
     }
 })
 
@@ -36382,13 +36578,14 @@ $Window.Add_ContentRendered({
         Start-IdleGameModeLog
         Start-TaskbarIdentity
         $Script:LaunchScanRunning = $false
-        # Opened Live DLL Hooks, Defender Exclusions or PC Diagnostics while the launch scan was still running
+        # Opened Live DLL Hooks, Defender Exclusions, PC Diagnostics or Windows Errors while the launch scan was still running
         if ($MainTabs.SelectedIndex -eq 1 -and -not $Script:HookListLoaded) { Refresh-HookProcessList }
         if ($MainTabs.SelectedIndex -eq 2 -and -not $Script:DefenderTabLoaded) { Refresh-DefenderExclusionsTab }
         if ($MainTabs.SelectedIndex -eq 3) {
             if ($Script:PcDiagActiveSubTab -eq "Health" -and -not $Script:PcHealthTabLoaded) { Refresh-PcHealthCheckTab }
             elseif ($Script:PcDiagActiveSubTab -eq "Msi" -and -not $Script:MsiTabLoaded) { Refresh-MsiAffinityTab }
         }
+        if ($MainTabs.SelectedIndex -eq 4 -and -not $Script:EvTabLoaded) { Refresh-WindowsErrorsTab }
         # First launch ever: recommend every option and Block Everything, unless something is already blocked (an older version was used)
         $alreadyBlocked = $Script:ScanData -and (@($Script:ScanData.Dlls | Where-Object { $_.IsBlocked }).Count -gt 0 -or
                                                   @($Script:ScanData.VulkanLayers | Where-Object { $_.IsDisabled }).Count -gt 0)
