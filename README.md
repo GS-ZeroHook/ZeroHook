@@ -162,10 +162,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | CPU clock speed (at idle)                 | 5.38 GHz | 4.95 GHz |        -0.43 GHz |
 | Up time                                   |  0:04:56 |  0:04:41 |   about the same |
 
-<details>
-<summary><b>16-snapshot median &amp; range table (1:30–4:56 uptime)</b> (click to show)</summary>
-
-Median and (min–max) range across all 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime):
+**16-snapshot median & range (`0:01:29`–`0:04:56` uptime):** median and (min–max) range across all 16 unmodified Task Manager snapshots per run:
 
 | Metric (16 snapshots each) |     Vanilla median (range) |     ZeroHook median (range) |       Difference |
 |:---------------------------|---------------------------:|----------------------------:|-----------------:|
@@ -175,8 +172,6 @@ Median and (min–max) range across all 16 unmodified Task Manager snapshots per
 | Handles                    | 118,769 (113,504–125,422)  |      55,230 (53,029–63,614) | -63,539 (-53.5%) |
 | CPU use                    |     8% (0–24%, avg 9.1%)   |       0% (0–4%, avg 0.7%)   |        -8 points |
 | CPU clock speed (at idle)  |      5.37 GHz (5.06–5.41)  |       4.94 GHz (4.88–5.43)  |        -0.43 GHz |
-
-</details>
 
 #### Assassin's Creed Valhalla — Ryzen 7 9800X3D + RTX 5080, 4K
 
