@@ -295,6 +295,422 @@ if (($AutoBlock -or $ReapplyLaunchers) -and $DataDir) {
     } catch { $Script:DataDirProblem = "$($_.Exception.Message)" }
 }
 
+# --- LANGUAGE (i18n) ---
+# ZeroHook's interface is English by default. A language pack only translates text that is shown on screen: the XAML
+# of the windows (Content, Text, ToolTip, Header and Title), the controls made at run time, the message boxes and
+# the activity log. Nothing ZeroHook matches on (DLL, service, task, registry or startup names) is ever translated,
+# and no file, service or task is renamed, so every block works exactly as it does in English.
+#   Language packs  a pack is a file next to ZeroHook.exe / ZeroHook.ps1 (zhCN.lua is the Chinese one), or in a
+#                   "Languages" folder there, in %LOCALAPPDATA%\ZeroHook or in C:\ProgramData\ZeroHook. A pack is a
+#                   Lua table (return { code = ..., name = ..., strings = {...}, phrases = {...}, patterns = {...} });
+#                   a JSON file with the same fields also works. Every file is parsed and checked at start-up and
+#                   only a valid pack is listed in the top-right box.
+#   Saved choice   %LOCALAPPDATA%\ZeroHook\language.json holds {"Language":"zh-CN"}. English is the default, and a
+#                   new language is applied when ZeroHook starts again (the top-right box offers to restart).
+$Script:LanguageCode    = "en"
+$Script:LanguageName    = "English"
+$Script:LanguageTable   = @{}
+$Script:LanguagePhrases = @()
+$Script:LanguagePatterns = @()
+$Script:LanguageCache   = @{}
+$Script:LanguagePackList = @()
+$Script:LanguageFile    = Join-Path $Script:OwnDataDir "language.json"
+$Script:LanguageSwitching = $false
+$Script:LanguageRestart   = $false
+
+function Get-ZeroHookLanguageFolders {
+    # Language packs live in the "languages" folder next to ZeroHook.exe / ZeroHook.ps1, and nowhere else.
+    $folders = New-Object System.Collections.Generic.List[string]
+    $ownDirs = New-Object System.Collections.Generic.List[string]
+    try { if ($Script:SelfPath) { $d = Split-Path -Parent $Script:SelfPath; if ($d) { $ownDirs.Add($d) } } } catch {}
+    try {
+        $exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        if ($exe) { $d = Split-Path -Parent $exe; if ($d) { $ownDirs.Add($d) } }
+    } catch {}
+    foreach ($d in $ownDirs) { try { $folders.Add((Join-Path $d "languages")) } catch {} }
+    $Script:LanguageOwnFolders = @($folders | Select-Object -Unique)
+    return $Script:LanguageOwnFolders
+}
+# Reads one pack: { "code": "zh-CN", "name": "...", "strings": { "English": "translation" },
+#                   "phrases": [ { "en": "BLOCKED", "to": "..." } ] }
+# strings translate a whole text, phrases replace words inside text that is built at run time.
+function ConvertFrom-LanguagePackJson {
+    param([string]$Json)
+    try { $pack = $Json | ConvertFrom-Json } catch { return $null }
+    if (-not $pack) { return $null }
+    $code = [string]$pack.code
+    if (-not $code) { return $null }
+    $strings = @{}
+    try {
+        if ($pack.strings) {
+            foreach ($p in $pack.strings.PSObject.Properties) {
+                if ($p.Name) { $strings[[string]$p.Name] = [string]$p.Value }
+            }
+        }
+    } catch {}
+    $phrases = New-Object System.Collections.Generic.List[object]
+    try {
+        if ($pack.phrases) {
+            foreach ($ph in $pack.phrases) {
+                $en = [string]$ph.en
+                $to = [string]$ph.to
+                if ($en -and $to) { $phrases.Add([PSCustomObject]@{ En = $en; To = $to }) }
+            }
+        }
+    } catch {}
+    # patterns: [ { "find": "regex", "replace": "text with $1" } ] for text built at run time
+    $patterns = New-Object System.Collections.Generic.List[object]
+    try {
+        if ($pack.patterns) {
+            foreach ($pt in $pack.patterns) {
+                $find = [string]$pt.find
+                $rep = [string]$pt.replace
+                if ($find -and $rep) {
+                    try { $patterns.Add([PSCustomObject]@{ Rx = [regex]::new($find); To = $rep }) } catch {}
+                }
+            }
+        }
+    } catch {}
+    $name = [string]$pack.name
+    if (-not $name) { $name = $code }
+    return [PSCustomObject]@{ Code = $code; Name = $name; Strings = $strings; Phrases = $phrases.ToArray(); Patterns = $patterns.ToArray() }
+}
+
+# Turns the content of a pack file into the object the program uses. A pack is a JSON file:
+#   { "code": "zh-CN", "name": "简体中文", "strings": { "Block Everything": "全部拦截" },
+#     "phrases": [ { "en": "BLOCKED", "to": "已拦截" } ],
+#     "patterns": [ { "find": "regex", "replace": "text with $1" } ] }
+# A file that cannot be read, or that has no code, no name or no strings, is rejected: it never reaches the language box.
+function ConvertTo-LanguagePackObject {
+    param($Raw)
+    $getField = {
+        param($Obj, [string]$Name)
+        $v = $null
+        if ($null -ne $Obj) {
+            if ($Obj -is [System.Collections.IDictionary]) {
+                if ($Obj.Contains($Name)) { $v = $Obj[$Name] }
+            } else {
+                try { $v = $Obj.$Name } catch { $v = $null }
+            }
+        }
+        return [PSCustomObject]@{ V = $v }
+    }
+    $code = [string]((& $getField $Raw 'code').V)
+    if (-not $code) { return $null }
+    $name = [string]((& $getField $Raw 'name').V)
+    if (-not $name) { $name = $code }
+    $strings = @{}
+    $sraw = (& $getField $Raw 'strings').V
+    if ($sraw -is [System.Collections.IDictionary]) {
+        foreach ($k in @($sraw.Keys)) { if ($k -and ($sraw[$k] -is [string])) { $strings[[string]$k] = [string]$sraw[$k] } }
+    } elseif ($sraw) {
+        try { foreach ($pr in $sraw.PSObject.Properties) { if ($pr.Name -and ($pr.Value -is [string])) { $strings[[string]$pr.Name] = [string]$pr.Value } } } catch {}
+    }
+    if ($strings.Count -lt 1) { return $null }
+    $phrases = New-Object System.Collections.Generic.List[object]
+    $praw = (& $getField $Raw 'phrases').V
+    if ($praw) {
+        foreach ($it in $praw) {
+            $en = [string]((& $getField $it 'en').V)
+            $to = [string]((& $getField $it 'to').V)
+            if ($en -and $to) { $phrases.Add([PSCustomObject]@{ En = $en; To = $to }) }
+        }
+    }
+    $patterns = New-Object System.Collections.Generic.List[object]
+    $traw = (& $getField $Raw 'patterns').V
+    if ($traw) {
+        foreach ($it in $traw) {
+            $find = [string]((& $getField $it 'find').V)
+            $rep = [string]((& $getField $it 'replace').V)
+            if ($find -and $rep) { try { $patterns.Add([PSCustomObject]@{ Rx = [regex]::new($find); To = $rep }) } catch {} }
+        }
+    }
+    return [PSCustomObject]@{ Code = $code; Name = $name; Strings = $strings; Phrases = $phrases.ToArray(); Patterns = $patterns.ToArray() }
+}
+
+function ConvertFrom-LanguagePackText {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $raw = $null
+    try { $raw = $Text | ConvertFrom-Json } catch { $raw = $null }
+    if ($null -eq $raw) { return $null }
+    try { return (ConvertTo-LanguagePackObject $raw) } catch { return $null }
+}
+function Test-LanguagePackValid {
+    param($Pack)
+    if ($null -eq $Pack) { return $false }
+    $code = [string]$Pack.Code
+    if (-not $code -or $code -notmatch '^[A-Za-z0-9_-]{2,20}$') { return $false }
+    if ([string]::IsNullOrWhiteSpace([string]$Pack.Name)) { return $false }
+    if (-not $Pack.Strings -or $Pack.Strings.Count -lt 1) { return $false }
+    return $true
+}
+
+# Every *.json file in the "languages" folder is read and checked at start-up. Only a valid pack is listed in the
+# language box; a broken file is remembered in $Script:LanguagePackErrors and otherwise ignored.
+function Get-ZeroHookLanguagePackList {
+    $found = New-Object System.Collections.Generic.List[object]
+    $codes = New-Object System.Collections.Generic.List[string]
+    $Script:LanguagePackErrors = New-Object System.Collections.Generic.List[string]
+    foreach ($folder in (Get-ZeroHookLanguageFolders)) {
+        try {
+            if (-not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $folder -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
+                $pack = $null
+                try { $pack = ConvertFrom-LanguagePackText ([System.IO.File]::ReadAllText($f.FullName)) } catch { $pack = $null }
+                if (-not $pack -or -not (Test-LanguagePackValid $pack)) {
+                    try { $Script:LanguagePackErrors.Add($f.FullName) } catch {}
+                    continue
+                }
+                $i = $codes.IndexOf($pack.Code)
+                if ($i -ge 0) { $found[$i] = $pack } else { $found.Add($pack); $codes.Add($pack.Code) }
+            }
+        } catch {}
+    }
+    return $found.ToArray()
+}
+
+function Get-SavedLanguageCode {
+    try {
+        if (-not (Test-Path -LiteralPath $Script:LanguageFile -PathType Leaf)) { return "en" }
+        $obj = [System.IO.File]::ReadAllText($Script:LanguageFile) | ConvertFrom-Json
+        $code = [string]$obj.Language
+        if ($code) { return $code }
+    } catch {}
+    return "en"
+}
+
+function Set-SavedLanguageCode {
+    param([string]$Code)
+    try {
+        $throughLink = $false
+        try {
+            if (Get-Command Test-PathHasReparsePoint -ErrorAction SilentlyContinue) {
+                $throughLink = [bool](Test-PathHasReparsePoint -Path $Script:OwnDataDir)
+            }
+        } catch { $throughLink = $false }
+        if ($throughLink) { return $false }
+        if (-not (Test-Path -LiteralPath $Script:OwnDataDir -PathType Container)) { [void][System.IO.Directory]::CreateDirectory($Script:OwnDataDir) }
+        $json = [PSCustomObject]@{
+            Language = $Code
+            SavedUtc = [DateTime]::UtcNow.ToString("yyyy-MM-dd HH:mm:ss") + "Z"
+        } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($Script:LanguageFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+        return $true
+    } catch { return $false }
+}
+
+function Initialize-UiLanguage {
+    $Script:LanguageCode    = "en"
+    $Script:LanguageName    = "English"
+    $Script:LanguageTable   = @{}
+    $Script:LanguagePhrases = @()
+    $Script:LanguagePatterns = @()
+    $Script:LanguageCache   = @{}
+    $packs = @(Get-ZeroHookLanguagePackList)
+    $Script:LanguagePackList = $packs
+    $want = Get-SavedLanguageCode
+    $chosen = $null
+    foreach ($p in $packs) { if ($p.Code -eq $want) { $chosen = $p } }
+    if ($chosen) {
+        $Script:LanguageCode    = $chosen.Code
+        $Script:LanguageName    = $chosen.Name
+        $Script:LanguageTable   = $chosen.Strings
+        # Longest phrases first, so "Block Everything" wins over "Block"
+        $Script:LanguagePhrases = @($chosen.Phrases | Sort-Object { $_.En.Length } -Descending)
+        $Script:LanguagePatterns = @($chosen.Patterns)
+    }
+}
+
+# Translates one text. A text that isn't in the pack is returned unchanged, so a missing translation is English.
+function Get-UiText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    if ($Script:LanguageCode -eq "en") { return $Text }
+    try {
+        $hit = $Script:LanguageTable[$Text]
+        if ($null -ne $hit -and $hit -ne "") { return $hit }
+    } catch {}
+    if ($Script:LanguageCache.ContainsKey($Text)) { return $Script:LanguageCache[$Text] }
+    $out = $Text
+    try {
+        # A long text that is still fully English has no whole-sentence entry yet. Replacing single phrases inside it
+        # would only produce a half-translated sentence, so phrases are skipped for those. Patterns still run, because
+        # they are written for texts that are put together at run time.
+        $skipPhrases = $false
+        if ($Text.Length -ge 40 -and $Text -notmatch '[\u4e00-\u9fff]') {
+            if ((($Text -split '\s+').Count) -ge 6) { $skipPhrases = $true }
+        }
+        if (-not $skipPhrases -and $Script:LanguagePhrases.Count -gt 0 -and $Text.Length -le 1200) {
+            foreach ($p in $Script:LanguagePhrases) {
+                if ($out.IndexOf($p.En, [System.StringComparison]::Ordinal) -ge 0) { $out = $out.Replace($p.En, $p.To) }
+            }
+        }
+        if ($Script:LanguagePatterns.Count -gt 0 -and $Text.Length -le 1200) {
+            foreach ($pt in $Script:LanguagePatterns) {
+                if ($pt.Rx.IsMatch($out)) { $out = $pt.Rx.Replace($out, $pt.To) }
+            }
+        }
+    } catch {}
+    if ($out -ne $Text) { $Script:LanguageCache[$Text] = $out }
+    return $out
+}
+
+# Translates a value only when it is a text. Anything else (a control, a number, $null) is handed back untouched, so
+# wrapping an assignment in this can never change what the program does.
+function Get-UiTextValue {
+    param($Value)
+    if ($Value -is [string]) { return (Get-UiText $Value) }
+    return $Value
+}
+
+function ConvertTo-LocalizedXamlAttribute {
+    param([string]$Name, [string]$Raw)
+    if (-not $Raw) { return ($Name + '=""') }
+    # Markup extensions ({Binding ...}, {StaticResource ...}) and colours are left alone
+    if ($Raw.StartsWith("{") -or $Raw.StartsWith("#")) { return ($Name + '="' + $Raw + '"') }
+    $plain = $Raw
+    if ($plain.IndexOf("&") -ge 0) {
+        $plain = $plain -replace '&lt;', '<' -replace '&gt;', '>' -replace '&quot;', '"' -replace '&apos;', "'"
+        $plain = [regex]::Replace($plain, '&#x([0-9A-Fa-f]{1,6});', { param($x) [string][char][Convert]::ToInt32($x.Groups[1].Value, 16) })
+        $plain = [regex]::Replace($plain, '&#(\d{1,6});', { param($x) [string][char][int]$x.Groups[1].Value })
+        $plain = $plain -replace '&amp;', '&'
+    }
+    $t = Get-UiText $plain
+    if ($t -eq $plain) { return ($Name + '="' + $Raw + '"') }
+    $esc = $t -replace '&', '&amp;' -replace '<', '&lt;' -replace '>', '&gt;' -replace '"', '&quot;'
+    return ($Name + '="' + $esc + '"')
+}
+
+# Translates the display attributes of a XAML string before it is parsed. Only Content, Text, ToolTip, Header and
+# Title are touched: x:Name, Style, colours, bindings and everything a control matches on stay as they are.
+function ConvertTo-LocalizedXaml {
+    param([string]$Xaml)
+    if ([string]::IsNullOrEmpty($Xaml) -or $Script:LanguageCode -eq "en") { return $Xaml }
+    $rx = [regex]'(?i)\b(Content|Text|ToolTip|Header|Title)="([^"]{1,800})"'
+    $sb = New-Object System.Text.StringBuilder
+    $last = 0
+    foreach ($m in $rx.Matches($Xaml)) {
+        [void]$sb.Append($Xaml.Substring($last, $m.Index - $last))
+        [void]$sb.Append((ConvertTo-LocalizedXamlAttribute $m.Groups[1].Value $m.Groups[2].Value))
+        $last = $m.Index + $m.Length
+    }
+    [void]$sb.Append($Xaml.Substring($last))
+    return $sb.ToString()
+}
+
+function Update-UiLanguageInline {
+    param($Inline)
+    if ($null -eq $Inline) { return }
+    try {
+        if ($Inline -is [System.Windows.Documents.Run]) {
+            $t = Get-UiText ([string]$Inline.Text)
+            if ($t -ne $Inline.Text) { $Inline.Text = $t }
+            return
+        }
+        if ($Inline -is [System.Windows.Documents.Span]) {
+            foreach ($child in @($Inline.Inlines)) { Update-UiLanguageInline $child }
+        }
+    } catch {}
+}
+
+# Collects the visual tree first and translates it afterwards, so a Content that is changed while walking can never
+# make the walk run into controls that this change has just created.
+function Get-UiLanguageVisualList {
+    param($Root, [int]$MaxDepth = 80, [int]$MaxCount = 8000)
+    $list = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Root) { return $list.ToArray() }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push(@($Root, 0))
+    while ($stack.Count -gt 0 -and $list.Count -lt $MaxCount) {
+        $item = $stack.Pop()
+        $el = $item[0]
+        $depth = [int]$item[1]
+        if ($null -eq $el -or $depth -gt $MaxDepth) { continue }
+        $list.Add($el)
+        try {
+            $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($el)
+            for ($i = $count - 1; $i -ge 0; $i--) {
+                $stack.Push(@([System.Windows.Media.VisualTreeHelper]::GetChild($el, $i), ($depth + 1)))
+            }
+        } catch {}
+    }
+    return $list.ToArray()
+}
+
+# Translates the controls that were made at run time (and everything inside them) once a window is loaded.
+function Update-UiLanguageElement {
+    param($Element)
+    if ($null -eq $Element -or $Script:LanguageCode -eq "en") { return }
+    try { $all = Get-UiLanguageVisualList $Element } catch { return }
+    foreach ($el in $all) {
+        try {
+            if ($el -is [System.Windows.Controls.TextBlock] -and $el.Inlines.Count -gt 0) {
+                foreach ($inline in $el.Inlines) { Update-UiLanguageInline $inline }
+                continue
+            }
+            foreach ($prop in @("Content", "Header", "ToolTip", "Text")) {
+                if ($prop -eq "Text" -and ($el -is [System.Windows.Controls.TextBox] -or $el -is [System.Windows.Controls.PasswordBox])) { continue }
+                try {
+                    $v = $el.$prop
+                    if ($v -is [string] -and $v.Length -gt 0) {
+                        $t = Get-UiText $v
+                        if ($t -ne $v) { $el.$prop = $t }
+                    }
+                } catch {}
+            }
+        } catch {}
+    }
+}
+
+function Update-UiLanguageTree {
+    param($Root)
+    if ($null -eq $Root -or $Script:LanguageCode -eq "en") { return }
+    try { Update-UiLanguageElement $Root } catch {}
+}
+
+# Loads a window's XAML and translates the controls it makes at run time once the window is shown.
+function Load-ZeroHookWindow {
+    param([xml]$Xaml)
+    $reader = New-Object System.Xml.XmlNodeReader $Xaml
+    $win = [System.Windows.Markup.XamlReader]::Load($reader)
+    try {
+        if ($win -is [System.Windows.Window]) {
+            $win.Add_Loaded({
+                param($sender, $e)
+                $w = $sender
+                try { Update-UiLanguageTree $w } catch {}
+                # Sub-windows build most of their text after Loaded, so keep translating while the window is open.
+                try {
+                    $timer = New-Object System.Windows.Threading.DispatcherTimer
+                    $timer.Interval = [TimeSpan]::FromSeconds(3)
+                    $timer.Add_Tick({ try { Update-UiLanguageTree $w } catch {} }.GetNewClosure())
+                    $timer.Start()
+                    $w.Add_Closed({ try { $timer.Stop() } catch {} }.GetNewClosure())
+                } catch {}
+            })
+        }
+    } catch {}
+    return $win
+}
+
+# Starts ZeroHook again in the language that was just chosen. It runs as administrator already, so Windows does not
+# ask again; the old window closes right after.
+function Restart-ZeroHookForLanguage {
+    try {
+        $self = $Script:SelfPath
+        if (-not $self -or -not (Test-Path -LiteralPath $self)) { return $false }
+        if ($self -match '(?i)\.ps1$') {
+            Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$self`"")
+        } else {
+            Start-Process -FilePath $self
+        }
+        return $true
+    } catch { return $false }
+}
+
+Initialize-UiLanguage
+
 # --- CONFIGURATION ---
 # The name of Auto-Run's scheduled task. Each Windows account that uses ZeroHook has its own task (see AUTO-RUN
 # TASKS): the first one on a PC has this name, as in every version before 1.2.1.
@@ -6732,7 +7148,7 @@ function Show-ZeroHookMessage {
         $CheckState = $null
     )
     try {
-        [xml]$msgXaml = @"
+        $msgXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="520" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
@@ -6757,8 +7173,9 @@ $ThemeResources
     </StackPanel>
 </Window>
 "@
-        $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $msgXaml))
-        $win.Title = "$Title"
+        [xml]$msgXaml = $msgXamlText
+        $win = (Load-ZeroHookWindow $msgXaml)
+        $win.Title = (Get-UiText $Title)
         # Owned by the window in front (the main window, or a dialog opened from it)
         $owner = $null
         if ($Window -and $Window.IsVisible) {
@@ -6770,19 +7187,19 @@ $ThemeResources
         if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
         $headColor = switch ($Kind) { "Warning" { "#FBBF24" } "Error" { "#F87171" } "Danger" { "#F87171" } default { "#FFFFFF" } }
         $headBox = $win.FindName("MsgHeading")
-        $headBox.Text = $Heading
+        $headBox.Text = (Get-UiText $Heading)
         $headBox.Foreground = (Get-CachedBrush $headColor)
-        $win.FindName("MsgText").Text = $Text
+        $win.FindName("MsgText").Text = (Get-UiText $Text)
         if ([string]::IsNullOrWhiteSpace($Text)) { $win.FindName("MsgScroll").Visibility = [System.Windows.Visibility]::Collapsed }
 
         $ok = $win.FindName("BtnMsgOk"); $cancel = $win.FindName("BtnMsgCancel")
-        $ok.Content = $OkText
+        $ok.Content = (Get-UiText $OkText)
         switch ($Kind) {
             "Danger"   { $ok.Background = (Get-CachedBrush "#2A1215"); $ok.BorderBrush = (Get-CachedBrush "#DC2626"); $ok.Foreground = (Get-CachedBrush "#F87171") }
             "Question" { $ok.Background = (Get-CachedBrush "#1D4ED8"); $ok.BorderBrush = (Get-CachedBrush "#2563EB"); $ok.Foreground = (Get-CachedBrush "#FFFFFF") }
         }
         if ($CancelText) {
-            $cancel.Content = $CancelText
+            $cancel.Content = (Get-UiText $CancelText)
             $cancel.IsCancel = $true
             if ($Kind -eq "Danger") { $cancel.IsDefault = $true } else { $ok.IsDefault = $true }
         } else {
@@ -6792,7 +7209,7 @@ $ThemeResources
         $check = $win.FindName("MsgCheck")
         $useCheck = (-not [string]::IsNullOrWhiteSpace($CheckText)) -and ($null -ne $CheckState)
         if ($useCheck) {
-            $win.FindName("MsgCheckText").Text = $CheckText
+            $win.FindName("MsgCheckText").Text = (Get-UiText $CheckText)
             $check.IsChecked = [bool]$CheckState.Checked
             $check.Visibility = [System.Windows.Visibility]::Visible
         }
@@ -6855,18 +7272,18 @@ function Get-CachedBrush {
 function Update-DebugModeButton {
     if (-not $BtnDebugMode) { return }
     if ($Script:DebugEnabled) {
-        $BtnDebugMode.Content = if ($Script:DebugSource -eq "switch") { "Debug: ON (-DebugLog)" } else { "Debug: ON until $($Script:DebugExpiresUtc.ToLocalTime().ToString('HH:mm'))" }
+        $BtnDebugMode.Content = (Get-UiTextValue $(if ($Script:DebugSource -eq "switch") { "Debug: ON (-DebugLog)" } else { "Debug: ON until $($Script:DebugExpiresUtc.ToLocalTime().ToString('HH:mm'))" }))
         $BtnDebugMode.Background = Get-CachedBrush "#2A2410"
-        $BtnDebugMode.ToolTip = "Detailed logging is on for this session, new sessions and the Auto-Run task. Click to switch it off."
+        $BtnDebugMode.ToolTip = (Get-UiText "Detailed logging is on for this session, new sessions and the Auto-Run task. Click to switch it off.")
     } else {
-        $BtnDebugMode.Content = "Debug Mode"
+        $BtnDebugMode.Content = (Get-UiText "Debug Mode")
         $BtnDebugMode.Background = Get-CachedBrush "#202024"
-        $BtnDebugMode.ToolTip = "Turn on detailed logging for $DebugModeHours hours (also used by the Auto-Run task). No restart needed."
+        $BtnDebugMode.ToolTip = (Get-UiText "Turn on detailed logging for $DebugModeHours hours (also used by the Auto-Run task). No restart needed.")
     }
     # The menu is closed most of the time, so the Diagnostics button shows when debug mode is on
     if ($BtnDiagnostics) {
         $arrow = [string][char]0x25BE
-        $BtnDiagnostics.Content = if ($Script:DebugEnabled) { "Diagnostics (debug on) $arrow" } else { "Diagnostics $arrow" }
+        $BtnDiagnostics.Content = (Get-UiTextValue $(if ($Script:DebugEnabled) { "Diagnostics (debug on) $arrow" } else { "Diagnostics $arrow" }))
         $BtnDiagnostics.Foreground = Get-CachedBrush $(if ($Script:DebugEnabled) { "#FACC15" } else { "#E4E4E7" })
         $BtnDiagnostics.Background = Get-CachedBrush $(if ($Script:DebugEnabled) { "#2A2410" } else { "#202024" })
     }
@@ -15131,10 +15548,10 @@ function Update-DefenderTabTitle {
         $title = if ($Count -gt 0) { "Defender Exclusions ($Count)" } else { "Defender Exclusions" }
         $before = "$($tab.Header)"
         if ($before -ne $title) {
-            $tab.Header = $title
+            $tab.Header = (Get-UiTextValue $($title))
             Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Defender tab title: '$before' -> '$($tab.Header)' | found by $foundBy | on ZeroHook's list=$Count"
         }
-        $tab.ToolTip = if ($Count -gt 0) { "$Count Windows Defender exclusion$(if ($Count -ne 1) { 's' }) added through ZeroHook" } else { $null }
+        $tab.ToolTip = (Get-UiTextValue $(if ($Count -gt 0) { "$Count Windows Defender exclusion$(if ($Count -ne 1) { 's' }) added through ZeroHook" } else { $null }))
     } catch {
         Write-DiagnosticSkip -Source "DEFENDER" -Context "Set the Defender tab's title" -Target "TabDefender" -ErrorRecord $_
         if (-not $Script:DefenderTabTitleWarned) {
@@ -18564,7 +18981,7 @@ function Enable-DarkTitleBar {
     })
 }
 
-$Xaml = @"
+$Xaml = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ZeroHook"
@@ -18664,6 +19081,18 @@ $ThemeResources
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <ComboBox x:Name="CmbLanguage" Width="134" Height="32" Margin="0,0,8,0" VerticalAlignment="Center"
+                          FontSize="11.5" Foreground="#E4E4E7" Background="#1C1C21" BorderBrush="#2C2C33"
+                          ToolTip="Interface language. English is the default; another language is applied when ZeroHook starts again.">
+                    <ComboBox.ItemContainerStyle>
+                        <Style TargetType="ComboBoxItem">
+                            <Setter Property="Foreground" Value="#E4E4E7"/>
+                            <Setter Property="Background" Value="#1C1C21"/>
+                            <Setter Property="Padding" Value="10,5"/>
+                            <Setter Property="FontSize" Value="11.5"/>
+                        </Style>
+                    </ComboBox.ItemContainerStyle>
+                </ComboBox>
                 <Button x:Name="BtnSystemScan" Content="Share System Scan" Foreground="#A78BFA" Margin="0,0,8,0"
                         ToolTip="Save an anonymized scan of your PC for GS (services, programs, tasks, startup entries, apps, drivers, Vulkan layers and recent crashes), so new bloat and hooks can be added"/>
                 <Button x:Name="BtnDiagnostics" Content="Diagnostics &#x25BE;"
@@ -19348,6 +19777,7 @@ $ThemeResources
 
 try {
     $Window = [Windows.Markup.XamlReader]::Parse($Xaml)
+    $Window.Add_Loaded({ param($sender, $e) Update-UiLanguageTree $sender })
     if ($ZeroHookLogo) {
         $Window.Icon = $ZeroHookLogo
     }
@@ -19373,6 +19803,7 @@ $BtnDiagImportProfile = $Window.FindName("BtnDiagImportProfile")
 $BtnSaveBugReport     = $Window.FindName("BtnSaveBugReport")
 $BtnOpenLogs          = $Window.FindName("BtnOpenLogs")
 $BtnSystemScan        = $Window.FindName("BtnSystemScan")
+$CmbLanguage          = $Window.FindName("CmbLanguage")
 $LnkUpdate            = $Window.FindName("LnkUpdate")
 $BtnPatchNotes        = $Window.FindName("BtnPatchNotes")
 $ChkAutoUpdate        = $Window.FindName("ChkAutoUpdate")
@@ -19680,7 +20111,7 @@ $Script:SuppressFilterEvent = $false
 function Set-LinkToolTip {
     param($Link, [string]$Text)
     if ($null -eq $Link -or [string]::IsNullOrEmpty($Text)) { return }
-    $Link.ToolTip = $Text
+    $Link.ToolTip = (Get-UiTextValue $($Text))
     [System.Windows.Controls.ToolTipService]::SetPlacement($Link, [System.Windows.Controls.Primitives.PlacementMode]::Mouse)
     [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($Link, $true)
 }
@@ -19846,7 +20277,7 @@ function Update-AutoRunToggleButton {
     # The task of the account ZeroHook works for (see AUTO-RUN TASKS)
     $task = if ($Known -or $null -ne $ExistingTask) { $ExistingTask } else { Get-AccountAutoRunTask }
     if ($task) {
-        $BtnToggleTask.Content = "Auto-Run: ON"
+        $BtnToggleTask.Content = (Get-UiText "Auto-Run: ON")
         $BtnToggleTask.Foreground = $BrushGreen
         $BtnToggleTask.BorderBrush = Get-CachedBrush "#15803D"
         $BtnToggleTask.ToolTip = if ((Get-AutoRunScope) -eq "OverlaysOnly") {
@@ -19856,10 +20287,10 @@ function Update-AutoRunToggleButton {
         }
     } else {
         # Yellow while off: without it, Steam and app updates turn some blocks back on
-        $BtnToggleTask.Content = "Auto-Run: OFF"
+        $BtnToggleTask.Content = (Get-UiText "Auto-Run: OFF")
         $BtnToggleTask.Foreground = $BrushYellow
         $BtnToggleTask.BorderBrush = Get-CachedBrush "#A16207"
-        $BtnToggleTask.ToolTip = "Auto-Run is off, so Steam and app updates can turn some blocks back on. Click to re-apply your blocks 60 s after each sign-in."
+        $BtnToggleTask.ToolTip = (Get-UiText "Auto-Run is off, so Steam and app updates can turn some blocks back on. Click to re-apply your blocks 60 s after each sign-in.")
     }
 }
 
@@ -20442,7 +20873,7 @@ function Limit-LogBlocks {
 
 function Clear-Log {
     param([string]$HeaderTitle = "ACTIVITY & SCAN LOG")
-    $TxtLogHeader.Text = $HeaderTitle
+    $TxtLogHeader.Text = (Get-UiTextValue $($HeaderTitle))
     $LogBox.Document.Blocks.Clear()
     Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Cleared Blocker log -> '$HeaderTitle'"
 }
@@ -20490,7 +20921,7 @@ function Set-UserNameShown {
                     if ($inline -is [System.Windows.Documents.Hyperlink] -and $inline.Tag -is [hashtable] -and $inline.Tag.ContainsKey('UserNameShown')) {
                         $first = $inline.Inlines.FirstInline
                         if ($first -is [System.Windows.Documents.Run]) {
-                            $first.Text = $(if ($Shown) { [string]$inline.Tag['UserNameShown'] } else { [string]$inline.Tag['UserNameHidden'] })
+                            $first.Text = (Get-UiTextValue $($(if ($Shown) { [string]$inline.Tag['UserNameShown'] } else { [string]$inline.Tag['UserNameHidden'] })))
                         }
                     }
                     $inline = $inline.NextInline
@@ -20630,7 +21061,7 @@ function Set-UserNameText {
     $masked = Hide-Username $Text
     if ($WithToolTip) { $TextBlock.ToolTip = (Get-UserNameDisplayText $Text) }
     if ($Script:UserNameLinksOff -or $masked.IndexOf('%USERNAME%', [System.StringComparison]::Ordinal) -lt 0) {
-        $TextBlock.Text = $masked
+        $TextBlock.Text = (Get-UiTextValue $($masked))
         return
     }
     try {
@@ -20641,7 +21072,7 @@ function Set-UserNameText {
         $TextBlock.Inlines.Add($run)
         Add-UserNameLinks -Paragraph $TextBlock
     } catch {
-        $TextBlock.Text = $masked
+        $TextBlock.Text = (Get-UiTextValue $($masked))
     }
 }
 
@@ -20678,7 +21109,7 @@ function Add-Log {
         $Para.Inlines.Add((New-LogAppToggleLink -App $ToggleApp -Expanded:$ToggleExpanded))
     }
     if ($Badge -ne "") {
-        $RunBadge = New-Object System.Windows.Documents.Run($Badge)
+        $RunBadge = New-Object System.Windows.Documents.Run((Get-UiText $Badge))
         $RunBadge.FontWeight = [System.Windows.FontWeights]::Bold
         switch ($BadgeColor) {
             "Green"  { $RunBadge.Foreground = $BrushGreen }
@@ -20692,7 +21123,7 @@ function Add-Log {
         $Para.Inlines.Add($RunBadge)
     }
     if ($Message -ne "") {
-        $RunMsg = New-Object System.Windows.Documents.Run($Message)
+        $RunMsg = New-Object System.Windows.Documents.Run((Get-UiText $Message))
         switch ($MsgColor) {
             "Green"  { $RunMsg.Foreground = $BrushGreen }
             "Red"    { $RunMsg.Foreground = $BrushRed }
@@ -20704,12 +21135,12 @@ function Add-Log {
         $Para.Inlines.Add($RunMsg)
     }
     if ($Extra -ne "") {
-        $RunExtra = New-Object System.Windows.Documents.Run($Extra)
+        $RunExtra = New-Object System.Windows.Documents.Run((Get-UiText $Extra))
         $RunExtra.Foreground = Get-LogBrush $ExtraColor
         $Para.Inlines.Add($RunExtra)
     }
     if ($Detail -ne "") {
-        $RunDetail = New-Object System.Windows.Documents.Run($Detail)
+        $RunDetail = New-Object System.Windows.Documents.Run((Get-UiText $Detail))
         $RunDetail.Foreground = $BrushMuted
         $Para.Inlines.Add($RunDetail)
     }
@@ -20796,7 +21227,7 @@ function Add-HookLog {
         $Para.Inlines.Add($toggleLink)
     }
     if ($Badge -ne "") {
-        $RunBadge = New-Object System.Windows.Documents.Run($Badge)
+        $RunBadge = New-Object System.Windows.Documents.Run((Get-UiText $Badge))
         $RunBadge.FontWeight = [System.Windows.FontWeights]::Bold
         switch ($BadgeColor) {
             "Green"  { $RunBadge.Foreground = $BrushGreen }
@@ -20810,7 +21241,7 @@ function Add-HookLog {
         $Para.Inlines.Add($RunBadge)
     }
     if ($Message -ne "") {
-        $RunMsg = New-Object System.Windows.Documents.Run($Message)
+        $RunMsg = New-Object System.Windows.Documents.Run((Get-UiText $Message))
         switch ($MsgColor) {
             "Green"  { $RunMsg.Foreground = $BrushGreen }
             "Red"    { $RunMsg.Foreground = $BrushRed }
@@ -20822,7 +21253,7 @@ function Add-HookLog {
         $Para.Inlines.Add($RunMsg)
     }
     if ($Detail -ne "") {
-        $RunDetail = New-Object System.Windows.Documents.Run($Detail)
+        $RunDetail = New-Object System.Windows.Documents.Run((Get-UiText $Detail))
         $RunDetail.Foreground = $BrushMuted
         $Para.Inlines.Add($RunDetail)
     }
@@ -20892,7 +21323,7 @@ function Refresh-HookProcessList {
             if ($game -and $game.Name) { $label = [string]$game.Name }
             $title = if ($label) { " - $label" } else { "" }
             $item = New-Object System.Windows.Controls.ComboBoxItem
-            $item.Content = "$($p.ProcessName) (PID $($p.Id))$title"
+            $item.Content = (Get-UiText "$($p.ProcessName) (PID $($p.Id))$title")
             $item.Tag = [PSCustomObject]@{
                 Id   = [int]$p.Id
                 Name = [string]$p.ProcessName
@@ -20910,7 +21341,7 @@ function Refresh-HookProcessList {
                 if (Get-StoreForPath -FilePath $t.Path) {
                     $CmbHookProcess.SelectedItem = $item
                     if (-not $HookTimer.IsEnabled) {
-                        $TxtLiveHookStatus.Text = "SELECTED: $($t.Name) (PID $($t.Id)) - running game"
+                        $TxtLiveHookStatus.Text = (Get-UiText "SELECTED: $($t.Name) (PID $($t.Id)) - running game")
                         $TxtLiveHookStatus.Foreground = $BrushCyan
                     }
                     break
@@ -20919,7 +21350,7 @@ function Refresh-HookProcessList {
         }
         if ($null -eq $CmbHookProcess.SelectedItem) {
             $hint = New-Object System.Windows.Controls.ComboBoxItem
-            $hint.Content = "Choose a game or program..."
+            $hint.Content = (Get-UiText "Choose a game or program...")
             $hint.IsEnabled = $false
             $hint.Tag = $null
             [void]$CmbHookProcess.Items.Insert(0, $hint)
@@ -21231,7 +21662,7 @@ function Get-HookGameModeView {
                elseif ($gm.List -eq "None") { "It isn't on Windows' game list." }
                elseif ($gm.List -in @("NoPath", "Unknown")) { $listText }
                else { "$listText If it was added while the game was running, restart the game." }
-        $view.Text = "NOT ON. $($gm.Name) was in front for $($gm.NotOnSeconds) seconds and Windows didn't switch to Game Mode. $why"
+        $view.Text = (Get-UiText "NOT ON. $($gm.Name) was in front for $($gm.NotOnSeconds) seconds and Windows didn't switch to Game Mode. $why")
         if ($seenText) { $view.Text += " It was on at $seenText." }
         $view.OfferAdd = ($gm.ModeOn -and $gm.List -eq "None")
         return $view
@@ -21241,7 +21672,7 @@ function Get-HookGameModeView {
         $view.Color = "Green"
         $view.TextColor = "Green"
         $view.Hint = "LAST SEEN $seenText"
-        $view.Text = "ON. Windows was in Game Mode with $($gm.Name) in front, last seen at $seenText."
+        $view.Text = (Get-UiText "ON. Windows was in Game Mode with $($gm.Name) in front, last seen at $seenText.")
         return $view
     }
 
@@ -21250,7 +21681,7 @@ function Get-HookGameModeView {
         $view.Value = "OFF IN WINDOWS"
         $view.Color = "Yellow"
         $view.TextColor = "Yellow"
-        $view.Text = "Game Mode is switched off in Windows (Settings > Gaming > Game Mode), so no game gets it."
+        $view.Text = (Get-UiText "Game Mode is switched off in Windows (Settings > Gaming > Game Mode), so no game gets it.")
         return $view
     }
     $checkText = if (-not $canSee) { "This version of Windows doesn't tell ZeroHook whether Game Mode is on." }
@@ -21263,22 +21694,22 @@ function Get-HookGameModeView {
             # A warning for a detected game; for any other program it is just a fact
             $view.Color = if ($gm.IsGame) { "Yellow" } else { "Gray" }
             $view.TextColor = if ($gm.IsGame) { "Yellow" } else { "Muted" }
-            $view.Text = "$listText $checkText"
+            $view.Text = (Get-UiText "$listText $checkText")
             $view.OfferAdd = $true
         }
         "NoPath" {
             $view.Value = "UNKNOWN"
-            $view.Text = "$listText $checkText"
+            $view.Text = (Get-UiText "$listText $checkText")
         }
         "Unknown" {
             $view.Value = "UNKNOWN"
-            $view.Text = "$listText $checkText"
+            $view.Text = (Get-UiText "$listText $checkText")
         }
         default {
             $view.Value = if ($gm.List -eq "Xbox") { "XBOX APP GAME" } else { "ON THE LIST" }
             $view.Color = "Cyan"
             $view.TextColor = "Gray"
-            $view.Text = if ($gm.AddedNow) { "Added to Windows' game list. If Game Mode doesn't turn on, restart the game: Windows may read its list only when a game starts. $checkText" }
+            $view.Text = (Get-UiTextValue $(if ($gm.AddedNow) { "Added to Windows' game list. If Game Mode doesn't turn on, restart the game: Windows may read its list only when a game starts. $checkText" }))
                          else { "$listText $checkText" }
         }
     }
@@ -21289,9 +21720,9 @@ function Get-HookGameModeView {
 # changed in place: its text, its colours and whether it ends with [Add].
 function Show-HookGameMode {
     $view = Get-HookGameModeView
-    $TxtHookGameMode.Text = $view.Value
+    $TxtHookGameMode.Text = (Get-UiTextValue $($view.Value))
     $TxtHookGameMode.Foreground = Get-LogBrush $view.Color
-    $TxtHookGameModeTitle.Text = if ($view.Hint) { "GAME MODE - $($view.Hint)" } else { "GAME MODE" }
+    $TxtHookGameModeTitle.Text = (Get-UiTextValue $(if ($view.Hint) { "GAME MODE - $($view.Hint)" } else { "GAME MODE" }))
 
     $gm = $Script:HookGameMode
     $line = $Script:HookGameModeLine
@@ -21356,9 +21787,9 @@ function Add-HookFthLine {
                 param($st)
                 $r = Clear-FthTrackedApps
                 if ($r.Success) {
-                    $st.Badge.Text = "  [FTH CLEARED] "
+                    $st.Badge.Text = (Get-UiText "  [FTH CLEARED] ")
                     $st.Badge.Foreground = $BrushGreen
-                    $st.Msg.Text = "Fault Tolerant Heap list cleared. Restart the game for it to run at full speed again."
+                    $st.Msg.Text = (Get-UiText "Fault Tolerant Heap list cleared. Restart the game for it to run at full speed again.")
                     $st.Msg.Foreground = $BrushGreen
                     if ($st.Link) { [void]$st.Para.Inlines.Remove($st.Link); $st.Link = $null }
                 } else {
@@ -21546,7 +21977,7 @@ function Start-HookMonitorStepAsync {
     }
 
     $Script:LiveHookAsyncBusy = $true
-    $TxtLiveHookStatus.Text = "SCANNING $($target.Name) (checking $($uncached.Count) DLL signature$(if ($uncached.Count -ne 1) { 's' }))..."
+    $TxtLiveHookStatus.Text = (Get-UiText "SCANNING $($target.Name) (checking $($uncached.Count) DLL signature$(if ($uncached.Count -ne 1) { 's' }))...")
     $TxtLiveHookStatus.Foreground = $BrushCyan
     $stateObj = [PSCustomObject]@{
         TargetId         = $target.Id
@@ -21674,7 +22105,7 @@ function Invoke-HookMonitorStep {
     }
 
     if (-not $target) {
-        $TxtLiveHookStatus.Text = "NO VALID TARGET - Pick a process or lock onto foreground window"
+        $TxtLiveHookStatus.Text = (Get-UiText "NO VALID TARGET - Pick a process or lock onto foreground window")
         $TxtLiveHookStatus.Foreground = $BrushYellow
         Write-DiagnosticLog -Level "DEBUG" -Source "LIVEHOOK" -Message "Monitor step skipped: no valid target process."
         return
@@ -21690,7 +22121,7 @@ function Invoke-HookMonitorStep {
             }
         }
     } catch {
-        $TxtLiveHookStatus.Text = "TARGET EXITED: $($target.Name) (PID $($target.Id))"
+        $TxtLiveHookStatus.Text = (Get-UiText "TARGET EXITED: $($target.Name) (PID $($target.Id))")
         $TxtLiveHookStatus.Foreground = $BrushRed
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [EXITED] " -Message "$($target.Name) (PID $($target.Id)) is no longer running." -BadgeColor "Red"
         Write-DiagnosticLog -Level "INFO" -Source "LIVEHOOK" -Message "Target exited: $($target.Name) (PID $($target.Id))."
@@ -21740,20 +22171,20 @@ function Invoke-HookMonitorStep {
     $grp = Get-HookGroupCounts $snap
     $review = $grp.Overlay + $grp.Mod
     if ($review -eq 0) {
-        $TxtHookGroupCount.Text = "NONE"
+        $TxtHookGroupCount.Text = (Get-UiText "NONE")
     } else {
         $parts = @()
         if ($grp.Overlay) { $parts += "$($grp.Overlay) OVERLAY$(if ($grp.Overlay -ne 1) { 'S' })" }
         if ($grp.Mod) { $parts += "$($grp.Mod) MOD$(if ($grp.Mod -ne 1) { 'S' }) / THIRD-PARTY" }
-        $TxtHookGroupCount.Text = $parts -join " + "
+        $TxtHookGroupCount.Text = (Get-UiTextValue $($parts -join " + "))
     }
     $TxtHookGroupCount.Foreground = if ($grp.Overlay -gt 0) { $BrushRed } elseif ($grp.Mod -gt 0) { $BrushYellow } else { $BrushGreen }
 
-    $TxtHookModuleTotal.Text = "$($snap.TotalModuleCount)"
+    $TxtHookModuleTotal.Text = (Get-UiText "$($snap.TotalModuleCount)")
     $TxtHookModuleTotal.Foreground = $BrushCyan
 
     # Game Bar's 'Record what happened'. No value means Windows' default, which is off.
-    $TxtHookCaptureState.Text = switch ($snap.HistoricalCapture) { "Enabled" { "ON" } "Off" { "OFF" } default { "OFF (WINDOWS DEFAULT)" } }
+    $TxtHookCaptureState.Text = (Get-UiTextValue $(switch ($snap.HistoricalCapture) { "Enabled" { "ON" } "Off" { "OFF" } default { "OFF (WINDOWS DEFAULT)" } }))
     $TxtHookCaptureState.Foreground = if ($snap.HistoricalCapture -eq "Enabled") { $BrushYellow } else { $BrushGreen }
 
     # Game Mode: the program's place on Windows' game list, and whether Windows is in Game Mode with it in front.
@@ -21766,13 +22197,13 @@ function Invoke-HookMonitorStep {
         if ($acText -and $snap.Message -match '(?i)denied|partial|access') {
             # Expected with anti-cheat; say so instead of showing what looks like a ZeroHook error
             $acName = $snap.AntiCheat[0].Name
-            $TxtLiveHookStatus.Text = "PROTECTED BY $($acName.ToUpper()): $($target.Name) (PID $($target.Id))"
+            $TxtLiveHookStatus.Text = (Get-UiText "PROTECTED BY $($acName.ToUpper()): $($target.Name) (PID $($target.Id))")
             $TxtLiveHookStatus.Foreground = $BrushYellow
             if ($ForceLogSnapshot) {
                 Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [PROTECTED] " -Message "$($target.Name) is protected by anti-cheat ($acText). Windows will not share its module list with other programs, so ZeroHook cannot list its DLLs. This is expected and not a ZeroHook error. Blocks set on the first tab still apply." -BadgeColor "Yellow" -MsgColor "Gray"
             }
         } else {
-            $TxtLiveHookStatus.Text = "INCONCLUSIVE: $($target.Name) (PID $($target.Id))"
+            $TxtLiveHookStatus.Text = (Get-UiText "INCONCLUSIVE: $($target.Name) (PID $($target.Id))")
             $TxtLiveHookStatus.Foreground = $BrushRed
             if ($ForceLogSnapshot) {
                 $acHint = if ($acText) { " Anti-cheat found: $acText." } else { "" }
@@ -21801,8 +22232,8 @@ function Invoke-HookMonitorStep {
     $liveEvents = if ($Script:ModuleEventPid -eq $target.Id) { " | live events" } else { "" }
     $modeLabel = if ($HookTimer -and $HookTimer.IsEnabled) { "WATCHING" } else { "SCANNED" }
     $groupSummary = Format-HookGroupSummary $snap
-    $TxtLiveHookStatus.Text = "${modeLabel}: $groupSummary$liveEvents"
-    $TxtLiveHookStatus.ToolTip = "${modeLabel}: $($target.Name) (PID $($target.Id), $($snap.Bitness)) | $groupSummary$liveEvents"
+    $TxtLiveHookStatus.Text = (Get-UiText "${modeLabel}: $groupSummary$liveEvents")
+    $TxtLiveHookStatus.ToolTip = (Get-UiText "${modeLabel}: $($target.Name) (PID $($target.Id), $($snap.Bitness)) | $groupSummary$liveEvents")
     $TxtLiveHookStatus.Foreground = $BrushGreen
 
     $currentHookKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -21994,7 +22425,7 @@ function Start-LiveHookWatchOn {
     }
     if (-not $matchedItem) {
         $matchedItem = New-Object System.Windows.Controls.ComboBoxItem
-        $matchedItem.Content = "$($TargetObj.Name) (PID $($TargetObj.Id)) [Auto]"
+        $matchedItem.Content = (Get-UiText "$($TargetObj.Name) (PID $($TargetObj.Id)) [Auto]")
         $matchedItem.Tag = [PSCustomObject]@{ Id = $TargetObj.Id; Name = $TargetObj.Name; Path = $TargetObj.Path }
         [void]$CmbHookProcess.Items.Insert(0, $matchedItem)
     }
@@ -22005,7 +22436,7 @@ function Start-LiveHookWatchOn {
     Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [AUTO-ATTACHED] " -Message "$($TargetObj.Name) (PID $($TargetObj.Id)) - $Reason" -BadgeColor "Green"
     if (-not $HookTimer.IsEnabled) {
         $HookTimer.Start()
-        $BtnToggleLiveMonitor.Content = "Stop watching"
+        $BtnToggleLiveMonitor.Content = (Get-UiText "Stop watching")
         $BtnToggleLiveMonitor.Background = Get-CachedBrush "#DC2626"
         $BtnToggleLiveMonitor.BorderBrush = Get-CachedBrush "#EF4444"
     }
@@ -22098,7 +22529,7 @@ function Invoke-CopyLiveHookSummary {
     $snap = $Script:LastHookSnapshot
     $target = $Script:LastHookTargetInfo
     if (-not $snap -or -not $target) {
-        $TxtLiveHookStatus.Text = "NOTHING TO COPY - Click Scan once or Start watching first"
+        $TxtLiveHookStatus.Text = (Get-UiText "NOTHING TO COPY - Click Scan once or Start watching first")
         $TxtLiveHookStatus.Foreground = $BrushYellow
         return
     }
@@ -22152,7 +22583,7 @@ function Invoke-CopyLiveHookSummary {
     }
     try {
         [System.Windows.Clipboard]::SetText(($lines -join "`r`n"))
-        $TxtLiveHookStatus.Text = "COPIED SUMMARY TO CLIPBOARD ($($target.Name))"
+        $TxtLiveHookStatus.Text = (Get-UiText "COPIED SUMMARY TO CLIPBOARD ($($target.Name))")
         $TxtLiveHookStatus.Foreground = $BrushGreen
         Write-DiagnosticLog -Level "INFO" -Source "LIVEHOOK" -Message "Copied Live DLL Hooks summary for $($target.Name) to clipboard."
     } catch {
@@ -22199,7 +22630,7 @@ $OverlayApps = @(
 function New-UiText {
     param([string]$Text, [object]$Color = "#D4D4D8", [double]$Size = 12.5, [switch]$Bold, [switch]$Mono, [string]$Margin = "0")
     $tb = New-Object System.Windows.Controls.TextBlock
-    $tb.Text = $Text
+    $tb.Text = (Get-UiTextValue $($Text))
     $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
     $tb.FontSize = $Size
     # Invariant: ConvertFromString follows the PC's regional format, and where the decimal separator is a comma
@@ -22274,12 +22705,13 @@ function New-GuideLine {
     [void]$grid.ColumnDefinitions.Add($markCol)
     [void]$grid.ColumnDefinitions.Add($textCol)
     $mark = [string][char]0x2022
+    $Text = Get-UiText $Text
     if (-not $Term -and $Text -match '^(\d+)\.\s+(.+)$') { $mark = "$($Matches[1])."; $Text = $Matches[2] }
     $markTb = New-UiText -Text $mark -Color "#71717A"
     $lineTb = New-UiText -Text ""
     $lineTb.Inlines.Clear()
     if ($Term) {
-        $termRun = New-Object System.Windows.Documents.Run("$Term ")
+        $termRun = New-Object System.Windows.Documents.Run(((Get-UiText $Term)) + " ")
         $termRun.FontWeight = [System.Windows.FontWeights]::SemiBold
         $termRun.Foreground = Get-CachedBrush "#FFFFFF"
         [void]$lineTb.Inlines.Add($termRun)
@@ -22316,7 +22748,7 @@ function Add-GuideIntro {
 }
 
 function Show-AboutInfoWindow {
-    [xml]$InfoXaml = @"
+    $InfoXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Guide - ZeroHook"
@@ -22377,7 +22809,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $InfoWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $InfoXaml))
+    [xml]$InfoXaml = $InfoXamlText
+    $InfoWin = (Load-ZeroHookWindow $InfoXaml)
     $InfoWin.Owner = $Window
     Enable-DarkTitleBar $InfoWin
     if ($ZeroHookLogo) { $InfoWin.Icon = $ZeroHookLogo }
@@ -22922,7 +23355,7 @@ function Update-OverlayStatusPanel {
     $noDll = @($rows | Where-Object { $_.Rank -eq 1 -and $_.App.Name -ne "Discord" } | ForEach-Object { $_.App.Name })
     $text = "Overlay DLLs found for $withDlls of $($OverlayApps.Count) apps."
     if ($noDll.Count -gt 0) { $text += " Installed but no DLL found: $($noDll -join ', ')." }
-    $Summary.Text = $text
+    $Summary.Text = (Get-UiTextValue $($text))
     Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Overlay status: $text$gbSummary"
 }
 
@@ -24077,7 +24510,7 @@ function ConvertTo-ProblemEvent {
             $p.AppPath = $appPath
             $p.ProcessId = ConvertTo-EventProcessId (Get-EventPropValue $EventRecord 8)
             $p.StartTime = ConvertTo-EventStartTime (Get-EventPropValue $EventRecord 9)
-            $p.Title = "$(Get-FriendlyProgramName $app $appPath) crashed"
+            $p.Title = (Get-UiText "$(Get-FriendlyProgramName $app $appPath) crashed")
             $p.Explain = if ($CrashCodeExplanations.ContainsKey($code)) { $CrashCodeExplanations[$code] } elseif ($code) { "Error code 0x$code." } else { "Windows recorded a crash." }
             $p.Hint = Get-CrashModuleHint -Module $mod -ModulePath $modPath -AppName $app -AppPath $appPath
             $details.Add("Program: $app $ver"); if ($appPath) { $details.Add("Path: $(Hide-Username $appPath)") }
@@ -24092,7 +24525,7 @@ function ConvertTo-ProblemEvent {
             if ($hangPath -match '^[A-Za-z]:\\') { $p.AppPath = $hangPath }
             $p.ProcessId = ConvertTo-EventProcessId (Get-EventPropValue $EventRecord 2)
             $p.StartTime = ConvertTo-EventStartTime (Get-EventPropValue $EventRecord 3)
-            $p.Title = "$(Get-FriendlyProgramName $app $p.AppPath) stopped responding"
+            $p.Title = (Get-UiText "$(Get-FriendlyProgramName $app $p.AppPath) stopped responding")
             $p.Explain = "It froze and was closed, either by you or by Windows. A freeze is not a crash: the program got stuck, often while loading or waiting on a file, the network or another program."
             $details.Add("Program: $app $ver"); if ($p.AppPath) { $details.Add("Path: $(Hide-Username $p.AppPath)") }
         }
@@ -24100,13 +24533,13 @@ function ConvertTo-ProblemEvent {
             $app = if ($msg -match '(?m)^\s*Application:\s*(.+?)\s*$') { $Matches[1] } else { "" }
             $exc = if ($msgShown -match '(?m)^\s*Exception Info:\s*(.+?)\s*$') { $Matches[1] } else { "" }
             $p.App = $app; $p.Code = $exc
-            $p.Title = "$(if ($app) { Get-FriendlyProgramName $app '' } else { 'A .NET program' }) crashed"
+            $p.Title = (Get-UiText "$(if ($app) { Get-FriendlyProgramName $app '' } else { 'A .NET program' }) crashed")
             $p.Explain = "The program hit an internal error it didn't handle.$(if ($exc) { " Error: $exc" })"
             if ($app) { $details.Add("Program: $app") }
             if ($exc) { $details.Add("Exception: $exc") }
         }
         "GpuReset" {
-            $p.Title = "Graphics driver stopped responding and recovered"
+            $p.Title = (Get-UiText "Graphics driver stopped responding and recovered")
             $p.Explain = "The screen probably went black or a game froze for a few seconds. Common causes: a GPU overclock or undervolt, overheating, an unstable driver, or a game pushing the GPU very hard."
             if ($firstLine) { $details.Add($firstLine.Trim()) }
         }
@@ -24114,7 +24547,7 @@ function ConvertTo-ProblemEvent {
             $vendor = if ($EventRecord.ProviderName -match '(?i)nvlddmkm') { "NVIDIA" } else { "AMD" }
             $p.App = $vendor
             $p.Code = [string]$EventRecord.Id
-            $p.Title = "$vendor graphics driver reported an error"
+            $p.Title = (Get-UiText "$vendor graphics driver reported an error")
             $p.Explain = "The graphics driver logged an error (event $($EventRecord.Id)). It often appears together with a driver reset or a game crash at the same time."
             if ($firstLine) { $details.Add($firstLine.Trim()) }
         }
@@ -24123,7 +24556,7 @@ function ConvertTo-ProblemEvent {
             $code = if ($src -match '0x[0-9a-fA-F]{8}') { $Matches[0].ToLowerInvariant() } else { "" }
             $p.Code = $code
             if ($code -and $StopCodeNames.ContainsKey($code)) {
-                $p.Title = "Blue screen: $($StopCodeNames[$code][0])"
+                $p.Title = (Get-UiText "Blue screen: $($StopCodeNames[$code][0])")
                 $p.Explain = "Windows crashed and restarted. $($StopCodeNames[$code][1])"
             } else {
                 $p.Title = "Blue screen$(if ($code) { " ($code)" })"
@@ -24147,7 +24580,7 @@ function ConvertTo-ProblemEvent {
         }
         "Restart" {
             $bug = Get-EventPropText $EventRecord 0
-            $p.Title = "PC restarted without shutting down properly"
+            $p.Title = (Get-UiText "PC restarted without shutting down properly")
             $p.Explain = "Windows didn't shut down cleanly: a blue screen, a hard freeze that needed the power button, or a power cut.$(if ($bug -and $bug -ne '0') { ' A blue screen was recorded for this restart.' })"
             if ($firstLine) { $details.Add($firstLine.Trim()) }
         }
@@ -24159,10 +24592,10 @@ function ConvertTo-ProblemEvent {
             $p.Code = [string]$EventRecord.Id
             $errText = if ($msgShown -match '(?s)error:\s*(.+?)\s*$') { ($Matches[1] -replace '\s+', ' ').Trim() } else { "" }
             if ($EventRecord.Id -in @(7031, 7034)) {
-                $p.Title = "$svcName service crashed"
+                $p.Title = (Get-UiText "$svcName service crashed")
                 $p.Explain = "The service stopped unexpectedly$(if ($EventRecord.Id -eq 7031) { ' and Windows restarted it' }). Once in a while is harmless; many times in a row means it keeps crashing and restarting, which costs CPU time in the background."
             } else {
-                $p.Title = "$svcName service stopped with an error"
+                $p.Title = (Get-UiText "$svcName service stopped with an error")
                 $p.Explain = "Windows stopped the service because it reported an error.$(if ($errText) { " Error: $errText" }) Once, often at startup, is usually harmless; if it repeats, the program it belongs to may need repairing or reinstalling."
             }
             if ($svcName -match '(?i)^NVIDIA (LocalSystem|Display) Container|^NvContainer') {
@@ -24178,7 +24611,7 @@ function ConvertTo-ProblemEvent {
             if ($errText -and $firstLine -notmatch [regex]::Escape($errText)) { $details.Add("Error: $errText") }
         }
         "LowMemory" {
-            $p.Title = "Windows ran low on memory"
+            $p.Title = (Get-UiText "Windows ran low on memory")
             $p.Explain = "Windows warned that memory was running out and may have closed programs to free some; games crash or stutter when this happens. Closing the programs below, letting Windows manage the page file (Settings > System > About > Advanced system settings > Performance > Advanced > Virtual memory), or more RAM helps."
             $top = @([regex]::Matches($msg, '([^\s,:()]+\.exe)\s*\((\d+)\)\s*consumed\s*(\d+)\s*bytes') | Select-Object -First 3)
             foreach ($t in $top) { $details.Add("Using the most: $($t.Groups[1].Value) ($([Math]::Round([double]$t.Groups[3].Value / 1GB, 1)) GB)") }
@@ -24204,12 +24637,12 @@ function ConvertTo-ProblemEvent {
         }
         "CpuLimit" {
             $p.Code = "37"
-            $p.Title = "The CPU was slowed down by the firmware"
+            $p.Title = (Get-UiText "The CPU was slowed down by the firmware")
             $p.Explain = "The BIOS or firmware held the processor below its normal speed, because of power or heat limits. Right after startup this is normal on many PCs, especially laptops. If it shows up while you play, check CPU temperatures, the Windows power mode, and the BIOS power limits."
             if ($firstLine) { $details.Add($firstLine.Trim()) }
         }
         "Hardware" {
-            $p.Title = "Hardware error reported"
+            $p.Title = (Get-UiText "Hardware error reported")
             $p.Explain = "Windows reported a hardware error. Common causes: a CPU or memory overclock, an XMP/EXPO memory profile, or a failing component."
             if ($firstLine) { $details.Add($firstLine.Trim()) }
             $p.Code = [string]$EventRecord.Id
@@ -26214,7 +26647,7 @@ function Show-PostUpdateNotice {
 
 # Patch notes window, opened from the small button in the bottom-right corner (never on its own)
 function Show-PatchNotesWindow {
-    [xml]$PnXaml = @"
+    $PnXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Patch notes - ZeroHook"
@@ -26245,22 +26678,23 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $PnXaml))
+    [xml]$PnXaml = $PnXamlText
+    $win = (Load-ZeroHookWindow $PnXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $panel = $win.FindName("PnPanel")
-    $win.FindName("TxtPnSub").Text = "You have v$AppDisplayVersion."
+    $win.FindName("TxtPnSub").Text = (Get-UiText "You have v$AppDisplayVersion.")
     $sectionColors = @{ "New" = "#4ADE80"; "Improved" = "#38BDF8"; "Fixed" = "#FBBF24" }
     foreach ($pn in @(Get-PatchNotes)) {
         $head = New-Object System.Windows.Controls.TextBlock
-        $head.Text = "v$($pn.Version)  -  $($pn.Date)"
+        $head.Text = (Get-UiText "v$($pn.Version)  -  $($pn.Date)")
         $head.FontSize = 15; $head.FontWeight = [System.Windows.FontWeights]::Bold
         $head.Foreground = (Get-CachedBrush "#FFFFFF"); $head.Margin = [System.Windows.Thickness]::new(0, 4, 0, 4)
         [void]$panel.Children.Add($head)
         foreach ($section in $pn.Sections.Keys) {
             $st = New-Object System.Windows.Controls.TextBlock
-            $st.Text = $section.ToUpperInvariant()
+            $st.Text = (Get-UiTextValue $($section.ToUpperInvariant()))
             $st.FontSize = 11; $st.FontWeight = [System.Windows.FontWeights]::SemiBold
             $color = if ($sectionColors.ContainsKey($section)) { $sectionColors[$section] } else { "#9CA3AF" }
             $st.Foreground = (Get-CachedBrush $color); $st.Margin = [System.Windows.Thickness]::new(0, 10, 0, 4)
@@ -26348,7 +26782,7 @@ function Initialize-WindowsErrorsTab {
                 $text = (Format-ProblemEventsText -Groups $Script:EvVisibleGroups) -join "`r`n"
                 if (-not $text) { $text = "No crashes, freezes or driver errors found." }
                 [System.Windows.Clipboard]::SetText($text)
-                $TxtEvCopyNote.Text = "Copied to clipboard."
+                $TxtEvCopyNote.Text = (Get-UiText "Copied to clipboard.")
             } catch { $TxtEvCopyNote.Text = "Could not copy." }
         }
     })
@@ -26396,7 +26830,7 @@ function Refresh-WindowsErrorsTab {
             $items = @($c.Items)
         } else {
             # Cold cache or forced refresh: read Windows Event Viewer batches off the UI thread so the window never freezes
-            $TxtEvSummary.Text = "Reading Windows Event Viewer..."
+            $TxtEvSummary.Text = (Get-UiText "Reading Windows Event Viewer...")
             $EvChips.Children.Clear()
             $EvChips.Visibility = [System.Windows.Visibility]::Collapsed
             $EvPanel.Children.Clear()
@@ -26521,7 +26955,7 @@ function Refresh-WindowsErrorsTab {
         $ki = $ProblemKindInfo[$kc.Name]
         $active = ($Script:EvKindFilter -eq $kc.Name)
         $chip = New-Object System.Windows.Controls.Button
-        $chip.Content = & $kindLabel $kc.Name $kc.Count
+        $chip.Content = (Get-UiTextValue $(& $kindLabel $kc.Name $kc.Count))
         $chip.Tag = $kc.Name
         $chip.FontSize = 11.5
         $chip.Padding = [System.Windows.Thickness]::new(10, 2, 10, 2)
@@ -26531,9 +26965,9 @@ function Refresh-WindowsErrorsTab {
             $chip.Background = Get-CachedBrush $ki.Bg
             $chip.BorderBrush = Get-CachedBrush $ki.Fg
             $chip.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $chip.ToolTip = "Showing only these. Click again to show everything."
+            $chip.ToolTip = (Get-UiText "Showing only these. Click again to show everything.")
         } else {
-            $chip.ToolTip = "Show only these"
+            $chip.ToolTip = (Get-UiText "Show only these")
         }
         $chip.Add_Click({
             param($sender, $eventArgs)
@@ -26547,12 +26981,12 @@ function Refresh-WindowsErrorsTab {
     if ($hiddenItems.Count) {
         $hiddenAppCount = @($hiddenItems | ForEach-Object { $_.App.ToLowerInvariant() } | Sort-Object -Unique).Count
         $btnHidden = New-Object System.Windows.Controls.Button
-        $btnHidden.Content = if ($Script:EvShowHidden) { "Stop showing hidden ($($hiddenItems.Count))" } else { "Show hidden ($($hiddenItems.Count))" }
+        $btnHidden.Content = (Get-UiTextValue $(if ($Script:EvShowHidden) { "Stop showing hidden ($($hiddenItems.Count))" } else { "Show hidden ($($hiddenItems.Count))" }))
         $btnHidden.FontSize = 11.5
         $btnHidden.Padding = [System.Windows.Thickness]::new(10, 2, 10, 2)
         $btnHidden.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
         $btnHidden.Foreground = Get-CachedBrush "#9CA3AF"
-        $btnHidden.ToolTip = "$($hiddenItems.Count) problem$(if ($hiddenItems.Count -ne 1) { 's' }) from $hiddenAppCount app$(if ($hiddenAppCount -ne 1) { 's' }) you chose to hide"
+        $btnHidden.ToolTip = (Get-UiText "$($hiddenItems.Count) problem$(if ($hiddenItems.Count -ne 1) { 's' }) from $hiddenAppCount app$(if ($hiddenAppCount -ne 1) { 's' }) you chose to hide")
         $btnHidden.Add_Click({
             Invoke-UiAction "Windows errors: show hidden" -Quiet {
                 $Script:EvShowHidden = -not $Script:EvShowHidden
@@ -26586,21 +27020,21 @@ function Refresh-WindowsErrorsTab {
         $fthStatus.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $fthStatus.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
         $btnClearFth = New-Object System.Windows.Controls.Button
-        $btnClearFth.Content = "Clear FTH list"
+        $btnClearFth.Content = (Get-UiText "Clear FTH list")
         $btnClearFth.FontSize = 11.5
         $btnClearFth.Padding = New-Object System.Windows.Thickness(10, 3, 10, 3)
         $btnClearFth.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $btnClearFth.ToolTip = "Clear Windows' Fault Tolerant Heap tracked program list via rundll32 fthsvc.dll,FthSysprepSpecialize."
+        $btnClearFth.ToolTip = (Get-UiText "Clear Windows' Fault Tolerant Heap tracked program list via rundll32 fthsvc.dll,FthSysprepSpecialize.")
         $btnClearFth.Tag = [PSCustomObject]@{ Status = $fthStatus; Pill = $fthPill }
         $btnClearFth.Add_Click({
             param($sender, $eventArgs)
             Invoke-UiAction "Windows errors: clear FTH list" {
                 $r = Clear-FthTrackedApps
                 if ($r.Success) {
-                    $sender.Tag.Status.Text = "FTH list cleared. Restart any affected game for it to run at full speed again."
+                    $sender.Tag.Status.Text = (Get-UiText "FTH list cleared. Restart any affected game for it to run at full speed again.")
                     $sender.Tag.Status.Foreground = $BrushGreen
                     $sender.Tag.Pill.Background = Get-CachedBrush "#14351F"
-                    $sender.Tag.Pill.Child.Text = "CLEARED"
+                    $sender.Tag.Pill.Child.Text = (Get-UiText "CLEARED")
                     $sender.Tag.Pill.Child.Foreground = $BrushGreen
                     $sender.IsEnabled = $false
                 } else {
@@ -26616,7 +27050,7 @@ function Refresh-WindowsErrorsTab {
 
     $rangeText = ([string]$CmbEvRange.SelectedItem).ToLowerInvariant()
     if ($items.Count -eq 0) {
-        $TxtEvSummary.Text = if ($hiddenItems.Count) { "Nothing to show in the $rangeText, apart from apps you chose to hide." } else { "Nothing found in the $rangeText." }
+        $TxtEvSummary.Text = (Get-UiTextValue $(if ($hiddenItems.Count) { "Nothing to show in the $rangeText, apart from apps you chose to hide." } else { "Nothing found in the $rangeText." }))
         $body = Add-UiCard -Panel $EvPanel -Title "No crashes, freezes or driver errors" -Pill (New-UiPill "ALL CLEAR" "#14351F" $BrushGreen 96)
         [void]$body.Children.Add((New-UiText -Text "Windows hasn't recorded any problems of this kind in the $rangeText." -Margin "0,3,0,0"))
         return
@@ -26663,17 +27097,17 @@ function Refresh-WindowsErrorsTab {
                 $snipText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
                 $snipText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
                 $btnSnip = New-Object System.Windows.Controls.Button
-                $btnSnip.Content = "Close them"
+                $btnSnip.Content = (Get-UiText "Close them")
                 $btnSnip.FontSize = 11
                 $btnSnip.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
                 $btnSnip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                $btnSnip.ToolTip = $SnippingToolCloseToolTip
+                $btnSnip.ToolTip = (Get-UiTextValue $($SnippingToolCloseToolTip))
                 $btnSnip.Tag = $snipText
                 $btnSnip.Add_Click({
                     param($sender, $eventArgs)
                     Invoke-UiAction "Windows errors: close Snipping Tool" {
                         $r = Close-SnippingToolBackgroundCopies
-                        $sender.Tag.Text = Format-SnippingToolClosedText $r
+                        $sender.Tag.Text = (Get-UiTextValue $(Format-SnippingToolClosedText $r))
                         $sender.IsEnabled = $false
                     }
                 })
@@ -26699,11 +27133,11 @@ function Refresh-WindowsErrorsTab {
                 $head = New-Object System.Windows.Controls.DockPanel
                 $head.Margin = New-Object System.Windows.Thickness(0, 7, 0, 0)
                 $btnOpen = New-Object System.Windows.Controls.Button
-                $btnOpen.Content = "Show file"
+                $btnOpen.Content = (Get-UiText "Show file")
                 $btnOpen.FontSize = 11
                 $btnOpen.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
                 $btnOpen.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                $btnOpen.ToolTip = "Show $([IO.Path]::GetFileName($ml.File)) in File Explorer"
+                $btnOpen.ToolTip = (Get-UiText "Show $([IO.Path]::GetFileName($ml.File)) in File Explorer")
                 $btnOpen.Tag = $ml.File
                 $btnOpen.Add_Click({
                     param($sender, $eventArgs)
@@ -26730,7 +27164,7 @@ function Refresh-WindowsErrorsTab {
                     $dumpRow = New-Object System.Windows.Controls.DockPanel
                     $dumpRow.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
                     $btnDump = New-Object System.Windows.Controls.Button
-                    $btnDump.Content = "Show dump"
+                    $btnDump.Content = (Get-UiText "Show dump")
                     $btnDump.FontSize = 11
                     $btnDump.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
                     $btnDump.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -26760,7 +27194,7 @@ function Refresh-WindowsErrorsTab {
         $buttons.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $buttons.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
         $btnDetails = New-Object System.Windows.Controls.Button
-        $btnDetails.Content = "Show details"
+        $btnDetails.Content = (Get-UiText "Show details")
         $btnDetails.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
         $btnDetails.Tag = $detailBox
         $btnDetails.Add_Click({
@@ -26773,7 +27207,7 @@ function Refresh-WindowsErrorsTab {
             }
         })
         $btnCopy = New-Object System.Windows.Controls.Button
-        $btnCopy.Content = "Copy"
+        $btnCopy.Content = (Get-UiText "Copy")
         $btnCopy.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
         $btnCopy.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
         $btnCopy.Tag = ((Format-ProblemEventsText -Groups @($g)) -join "`r`n") + "`r`n`r`n" + $e.Raw
@@ -26786,10 +27220,10 @@ function Refresh-WindowsErrorsTab {
         # A blue screen's crash file, copied to the Desktop for whoever is helping (see Copy-CrashFileToDesktop)
         if ($e.Kind -eq "BlueScreen" -and $e.DumpFile -and [System.IO.File]::Exists($e.DumpFile)) {
             $btnCrashFile = New-Object System.Windows.Controls.Button
-            $btnCrashFile.Content = "Copy crash file to Desktop"
+            $btnCrashFile.Content = (Get-UiText "Copy crash file to Desktop")
             $btnCrashFile.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
             $btnCrashFile.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
-            $btnCrashFile.ToolTip = "Puts a copy of $([IO.Path]::GetFileName($e.DumpFile)) on your Desktop, to send to whoever is helping you with this blue screen. Windows keeps crash files in a folder only admins can open."
+            $btnCrashFile.ToolTip = (Get-UiText "Puts a copy of $([IO.Path]::GetFileName($e.DumpFile)) on your Desktop, to send to whoever is helping you with this blue screen. Windows keeps crash files in a folder only admins can open.")
             $btnCrashFile.Tag = $e.DumpFile
             $btnCrashFile.Add_Click({
                 param($sender, $eventArgs)
@@ -26810,12 +27244,12 @@ function Refresh-WindowsErrorsTab {
             $isSvc = ($e.Kind -eq "Service")
             $appName = if ($isSvc) { $e.App } else { Get-FriendlyProgramName $e.App '' }
             $btnHide = New-Object System.Windows.Controls.Button
-            $btnHide.Content = if ($isHidden) { "Unhide this $(if ($isSvc) { 'service' } else { 'app' })" } else { "Hide this $(if ($isSvc) { 'service' } else { 'app' })" }
+            $btnHide.Content = (Get-UiTextValue $(if ($isHidden) { "Unhide this $(if ($isSvc) { 'service' } else { 'app' })" } else { "Hide this $(if ($isSvc) { 'service' } else { 'app' })" }))
             $btnHide.FontSize = 11
             $btnHide.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
             $btnHide.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $btnHide.Foreground = Get-CachedBrush "#9CA3AF"
-            $btnHide.ToolTip = if ($isHidden) { "Show problems from $appName again" } else { "Stop showing problems from $appName. 'Show hidden' at the top brings them back." }
+            $btnHide.ToolTip = (Get-UiTextValue $(if ($isHidden) { "Show problems from $appName again" } else { "Stop showing problems from $appName. 'Show hidden' at the top brings them back." }))
             $btnHide.Tag = $e.App.ToLowerInvariant()
             $btnHide.Add_Click({
                 param($sender, $eventArgs)
@@ -26838,7 +27272,7 @@ function Refresh-WindowsErrorsTab {
 }
 
 function Show-OverlayStatusWindow {
-    [xml]$StatusXaml = @"
+    $StatusXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Overlay status - ZeroHook"
@@ -26871,7 +27305,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $StatusXaml))
+    [xml]$StatusXaml = $StatusXamlText
+    $win = (Load-ZeroHookWindow $StatusXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -26886,7 +27321,7 @@ $ThemeResources
 
     $win.FindName("BtnStatusRescan").Add_Click({
         $win.Cursor = [System.Windows.Input.Cursors]::Wait
-        $statusSummary.Text = "Rescanning overlays..."
+        $statusSummary.Text = (Get-UiText "Rescanning overlays...")
         Invoke-UiYield
         try {
             Update-Dashboard -Filter "NONE"
@@ -27148,7 +27583,7 @@ function Show-KeepCostInfoWindow {
     )
     $presentSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($pg in @($PresentGroups)) { if ($pg) { [void]$presentSet.Add([string]$pg) } }
-    [xml]$CostXaml = @"
+    $CostXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="What keeping overlays and apps costs - ZeroHook"
@@ -27194,7 +27629,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $costWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $CostXaml))
+    [xml]$CostXaml = $CostXamlText
+    $costWin = (Load-ZeroHookWindow $CostXaml)
     $costWin.Owner = if ($Owner) { $Owner } else { $Window }
     try {
         $wa = [System.Windows.SystemParameters]::WorkArea
@@ -27230,7 +27666,7 @@ $ThemeResources
         $badge.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
         $badge.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $badgeTxt = New-Object System.Windows.Controls.TextBlock
-        $badgeTxt.Text = $entry.Badge
+        $badgeTxt.Text = (Get-UiTextValue $($entry.Badge))
         $badgeTxt.FontSize = 11
         $badgeTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
         $badgeTxt.Foreground = (Get-CachedBrush $entry.BadgeFg)
@@ -27242,7 +27678,7 @@ $ThemeResources
         $leftHdr.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $leftHdr.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $titleTxt = New-Object System.Windows.Controls.TextBlock
-        $titleTxt.Text = $entry.Label
+        $titleTxt.Text = (Get-UiTextValue $($entry.Label))
         $titleTxt.FontSize = 14
         $titleTxt.FontWeight = [System.Windows.FontWeights]::Bold
         $titleTxt.Foreground = (Get-CachedBrush "#FFFFFF")
@@ -27259,7 +27695,7 @@ $ThemeResources
             $pcPill.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
             $pcPill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $pcTxt = New-Object System.Windows.Controls.TextBlock
-            $pcTxt.Text = "On this PC"
+            $pcTxt.Text = (Get-UiText "On this PC")
             $pcTxt.FontSize = 10.5
             $pcTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
             $pcTxt.Foreground = (Get-CachedBrush "#38BDF8")
@@ -27295,7 +27731,7 @@ $ThemeResources
             $topPad = if ($rIdx -eq 0) { 0 } else { 4 }
 
             $kTxt = New-Object System.Windows.Controls.TextBlock
-            $kTxt.Text = [string]$pair.K
+            $kTxt.Text = (Get-UiTextValue $([string]$pair.K))
             $kTxt.FontSize = 12
             $kTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
             $kTxt.Foreground = (Get-CachedBrush "#D4D4D8")
@@ -27306,7 +27742,7 @@ $ThemeResources
             [void]$grid.Children.Add($kTxt)
 
             $vTxt = New-Object System.Windows.Controls.TextBlock
-            $vTxt.Text = [string]$pair.V
+            $vTxt.Text = (Get-UiTextValue $([string]$pair.V))
             $vTxt.FontSize = 12
             $vTxt.Foreground = (Get-CachedBrush "#F4F4F5")
             $vTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -27324,10 +27760,10 @@ $ThemeResources
         $whyTxt.LineHeight = 17
         $whyTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $whyTxt.Margin = [System.Windows.Thickness]::new(0, 7, 0, 0)
-        $whyLbl = [System.Windows.Documents.Run]::new("Why: ")
+        $whyLbl = [System.Windows.Documents.Run]::new(((Get-UiText "Why:")) + " ")
         $whyLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
         $whyLbl.Foreground = (Get-CachedBrush "#A1A1AA")
-        $whyVal = [System.Windows.Documents.Run]::new($entry.Why)
+        $whyVal = [System.Windows.Documents.Run]::new((Get-UiText ([string]$entry.Why)))
         $whyVal.Foreground = (Get-CachedBrush "#A1A1AA")
         $whyTxt.Inlines.Add($whyLbl)
         $whyTxt.Inlines.Add($whyVal)
@@ -27339,10 +27775,10 @@ $ThemeResources
         $tipTxt.LineHeight = 17
         $tipTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $tipTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
-        $tipLbl = [System.Windows.Documents.Run]::new("Tip: ")
+        $tipLbl = [System.Windows.Documents.Run]::new(((Get-UiText "Tip:")) + " ")
         $tipLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
         $tipLbl.Foreground = (Get-CachedBrush "#38BDF8")
-        $tipVal = [System.Windows.Documents.Run]::new($entry.Tip)
+        $tipVal = [System.Windows.Documents.Run]::new((Get-UiText ([string]$entry.Tip)))
         $tipVal.Foreground = (Get-CachedBrush "#D4D4D8")
         $tipTxt.Inlines.Add($tipLbl)
         $tipTxt.Inlines.Add($tipVal)
@@ -27355,12 +27791,12 @@ $ThemeResources
             $noteTxt.LineHeight = 17
             $noteTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $noteTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
-            $noteLbl = [System.Windows.Documents.Run]::new("Note: ")
+            $noteLbl = [System.Windows.Documents.Run]::new(((Get-UiText "Note:")) + " ")
             $noteLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
             $noteLbl.Foreground = (Get-CachedBrush "#4ADE80")
             $noteTxt.Inlines.Add($noteLbl)
             if ($entry.NotePrefix) {
-                $pRun = [System.Windows.Documents.Run]::new($entry.NotePrefix)
+                $pRun = [System.Windows.Documents.Run]::new((Get-UiText ([string]$entry.NotePrefix)))
                 $pRun.Foreground = (Get-CachedBrush "#D4D4D8")
                 $noteTxt.Inlines.Add($pRun)
             }
@@ -27370,8 +27806,8 @@ $ThemeResources
                 $hl.FontWeight = [System.Windows.FontWeights]::SemiBold
                 $hl.Cursor = [System.Windows.Input.Cursors]::Hand
                 $hl.Tag = [string]$entry.NoteLinkUrl
-                $hl.ToolTip = [string]$entry.NoteLinkUrl
-                [void]$hl.Inlines.Add([System.Windows.Documents.Run]::new([string]$entry.NoteLinkText))
+                $hl.ToolTip = (Get-UiTextValue $([string]$entry.NoteLinkUrl))
+                [void]$hl.Inlines.Add([System.Windows.Documents.Run]::new((Get-UiText ([string]$entry.NoteLinkText))))
                 $hl.Add_Click({
                     param($linkSender, $e)
                     $e.Handled = $true
@@ -27381,7 +27817,7 @@ $ThemeResources
                 $noteTxt.Inlines.Add($hl)
             }
             if ($entry.NoteSuffix) {
-                $sRun = [System.Windows.Documents.Run]::new($entry.NoteSuffix)
+                $sRun = [System.Windows.Documents.Run]::new((Get-UiText ([string]$entry.NoteSuffix)))
                 $sRun.Foreground = (Get-CachedBrush "#D4D4D8")
                 $noteTxt.Inlines.Add($sRun)
             }
@@ -28828,7 +29264,7 @@ function Refresh-PcHealthCheckTab {
     if (-not $PSBoundParameters.ContainsKey('Preloaded')) {
         $HcPanel.Children.Clear()
         if ($TxtHcCopyNote) { $TxtHcCopyNote.Text = "" }
-        $TxtHcSummary.Text = "Checking hardware and Windows gaming settings..."
+        $TxtHcSummary.Text = (Get-UiText "Checking hardware and Windows gaming settings...")
         $TxtHcSummary.Foreground = Get-CachedBrush "#E4E4E7"
         $Script:PcHealthTabLoaded = $true
         # Pre-compiled inside ZeroHook.exe (0ms); standalone .ps1 compiles once here so the background runspace sees the type
@@ -28911,7 +29347,7 @@ function Refresh-PcHealthCheckTab {
     $infoCnt = @($items | Where-Object { $_.Level -in @("Info", "Unknown") }).Count
     $warnTitles = @($items | Where-Object { $_.Level -eq "Warn" } | ForEach-Object { "$($_.Title) ($($_.Status))" })
     Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "PC Health Check completed in ${totalMs}ms: $goodCnt good, $warnCnt warn, $infoCnt info$(if ($warnTitles.Count) { ' | Warnings: ' + ($warnTitles -join ', ') })."
-    $TxtHcSummary.Text = "$goodCnt good   |   $warnCnt worth checking   |   $infoCnt info"
+    $TxtHcSummary.Text = (Get-UiText "$goodCnt good   |   $warnCnt worth checking   |   $infoCnt info")
     $TxtHcSummary.Foreground = Get-CachedBrush $(if ($warnCnt -gt 0) { "#FBBF24" } else { "#4ADE80" })
 
     # Show warnings first so actionable issues are immediately visible
@@ -28944,7 +29380,7 @@ function Refresh-PcHealthCheckTab {
         $pill.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
         [System.Windows.Controls.DockPanel]::SetDock($pill, [System.Windows.Controls.Dock]::Right)
         $pTxt = New-Object System.Windows.Controls.TextBlock
-        $pTxt.Text = $it.Status
+        $pTxt.Text = (Get-UiTextValue $($it.Status))
         $pTxt.FontSize = 11.5
         $pTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
         $pTxt.Foreground = Get-CachedBrush $pillFg
@@ -28952,7 +29388,7 @@ function Refresh-PcHealthCheckTab {
         [void]$hdr.Children.Add($pill)
 
         $tTxt = New-Object System.Windows.Controls.TextBlock
-        $tTxt.Text = $it.Title
+        $tTxt.Text = (Get-UiTextValue $($it.Title))
         $tTxt.FontSize = 13.5
         $tTxt.FontWeight = [System.Windows.FontWeights]::Bold
         $tTxt.Foreground = Get-CachedBrush "#FFFFFF"
@@ -28961,7 +29397,7 @@ function Refresh-PcHealthCheckTab {
         [void]$st.Children.Add($hdr)
 
         $sTxt = New-Object System.Windows.Controls.TextBlock
-        $sTxt.Text = (Hide-Username $it.Summary)
+        $sTxt.Text = (Get-UiTextValue $((Hide-Username $it.Summary)))
         $sTxt.FontSize = 12
         $sTxt.Foreground = Get-CachedBrush "#F4F4F5"
         $sTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -28970,7 +29406,7 @@ function Refresh-PcHealthCheckTab {
 
         if ($it.Tip) {
             $tipTxt = New-Object System.Windows.Controls.TextBlock
-            $tipTxt.Text = $it.Tip
+            $tipTxt.Text = (Get-UiTextValue $($it.Tip))
             $tipTxt.FontSize = 11.5
             $tipTxt.Foreground = Get-CachedBrush "#A1A1AA"
             $tipTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -29537,7 +29973,7 @@ function Complete-DpcLatencyCapture {
     $ctx = $Script:DpcCtx
     $snapB = $null
     try {
-        $TxtDpcStatus.Text = "Stopping trace and analyzing drivers..."
+        $TxtDpcStatus.Text = (Get-UiText "Stopping trace and analyzing drivers...")
         $PrgDpc.IsIndeterminate = $true
         try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
         [ZeroHook.DpcBench.ZhDpcTimer]::Join()
@@ -29561,7 +29997,7 @@ function Complete-DpcLatencyCapture {
         [void]$lines.Add("")
 
         if ($tRes -and $tRes.Count -gt 0) {
-            $TxtDpcCardTimer.Text = ("{0:0} us / {1:0.00} ms" -f $tRes.P99ExtraUs, ($tRes.WorstExtraUs / 1000.0))
+            $TxtDpcCardTimer.Text = (Get-UiTextValue $(("{0:0} us / {1:0.00} ms" -f $tRes.P99ExtraUs, ($tRes.WorstExtraUs / 1000.0))))
             $TxtDpcCardTimer.Foreground = (Get-CachedBrush $(if ($tRes.WorstExtraUs -ge 2000 -or $tRes.Over1000 -ge 5) { "#F87171" } elseif ($tRes.P99ExtraUs -ge 250 -or $tRes.Over500 -ge 3) { "#FBBF24" } else { "#4ADE80" }))
             [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1.25 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
             $resPart = if ($tRes.TimerResMs -gt 0) { ("  |  System timer res: {0:0.000} ms" -f $tRes.TimerResMs) } else { "" }
@@ -29579,7 +30015,7 @@ function Complete-DpcLatencyCapture {
                 if ($cr.IrqPerSec -gt $busiest.IrqPerSec) { $busiest = $cr }
             }
             $share = if ($totIrq -gt 0) { [math]::Round(100.0 * $busiest.IrqPerSec / $totIrq, 0) } else { 0 }
-            $TxtDpcCardCpu.Text = "CPU $($busiest.Cpu) ($share%)"
+            $TxtDpcCardCpu.Text = (Get-UiText "CPU $($busiest.Cpu) ($share%)")
             $TxtDpcCardCpu.Foreground = (Get-CachedBrush $(if ($share -ge 65 -and $cpuRows.Length -ge 4) { "#FBBF24" } else { "#4ADE80" }))
             [void]$lines.Add("2. PER-CPU INTERRUPT & DPC LOAD")
             [void]$lines.Add(("   {0,-6} {1,7} {2,11} {3,12} {4,10} {5,11}" -f "CPU", "DPC %", "Interrupt %", "Int/s", "DPC/s", "Switches/s"))
@@ -29595,10 +30031,10 @@ function Complete-DpcLatencyCapture {
         if ($etlRes -and $etlRes.Ok) {
             if ($etlRes.WorstSpikes.Length -gt 0) {
                 $w = $etlRes.WorstSpikes[0]
-                $TxtDpcCardDriver.Text = ("{0} ({1:0} us {2})" -f $w.Driver, $w.Us, $w.Kind)
+                $TxtDpcCardDriver.Text = (Get-UiTextValue $(("{0} ({1:0} us {2})" -f $w.Driver, $w.Us, $w.Kind)))
                 $TxtDpcCardDriver.Foreground = (Get-CachedBrush $(if ($w.Us -ge 1000) { "#F87171" } elseif ($w.Us -ge 250) { "#FBBF24" } else { "#4ADE80" }))
             } else {
-                $TxtDpcCardDriver.Text = "Clean (< 100 us)"
+                $TxtDpcCardDriver.Text = (Get-UiText "Clean (< 100 us)")
                 $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#4ADE80")
             }
             [void]$lines.Add(("3. TOP DRIVERS BY DPC TIME (span {0:0.0} s, {1} kernel images, {2} events; limit: 100 us)" -f $etlRes.SpanSeconds, $etlRes.KernelImages, $etlRes.TotalEvents))
@@ -29624,25 +30060,25 @@ function Complete-DpcLatencyCapture {
                 }
             }
         } else {
-            $TxtDpcCardDriver.Text = "No kernel trace"
+            $TxtDpcCardDriver.Text = (Get-UiText "No kernel trace")
             $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#FBBF24")
             [void]$lines.Add("3. PER-DRIVER DPC/ISR TRACE")
             [void]$lines.Add("   $(if ($etlRes -and $etlRes.Error) { $etlRes.Error } else { 'Kernel trace did not start (requires administrator and a free NT Kernel Logger or WPR session).' })")
         }
 
         $ctx.ReportText = ($lines -join "`r`n")
-        $TxtDpcOutput.Text = $ctx.ReportText
+        $TxtDpcOutput.Text = (Get-UiTextValue $($ctx.ReportText))
         $BtnDpcCopy.IsEnabled = $true
         $BtnDpcSave.IsEnabled = $true
         if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
-        $TxtDpcStatus.Text = "Done. Click 'Copy report' and paste it into any AI for an explanation."
+        $TxtDpcStatus.Text = (Get-UiText "Done. Click 'Copy report' and paste it into any AI for an explanation.")
         $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
         Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "DPC & Latency Check completed: duration=$($ctx.Seconds)s | trace=$(if ($traceUsed) { $traceUsed } else { 'none' }) | timer=$($TxtDpcCardTimer.Text) | worstDriver=$($TxtDpcCardDriver.Text) | busiestCpu=$($TxtDpcCardCpu.Text)"
     } catch {
         [void](Write-DiagnosticError -Source "DIAG" -Context "Complete DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
-        $TxtDpcStatus.Text = "Failed: $($_.Exception.Message)"
+        $TxtDpcStatus.Text = (Get-UiText "Failed: $(        $TxtDpcStatus.Text = "Failed: $($_.Exception.Message)".Exception.Message)")
         $TxtDpcStatus.Foreground = (Get-CachedBrush "#F87171")
-        $TxtDpcOutput.Text = "DPC & Latency Check failed: $($_.Exception.Message)"
+        $TxtDpcOutput.Text = (Get-UiText "DPC & Latency Check failed: $(        $TxtDpcOutput.Text = "DPC & Latency Check failed: $($_.Exception.Message)".Exception.Message)")
         if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
     } finally {
         if ($ctx.SnapA) { $ctx.SnapA.Dispose(); $ctx.SnapA = $null }
@@ -29652,7 +30088,7 @@ function Complete-DpcLatencyCapture {
         $PrgDpc.Visibility = [System.Windows.Visibility]::Collapsed
         $BtnDpcStart.IsEnabled = $true
         $CmbDpcSeconds.IsEnabled = $true
-        $BtnDpcStart.Content = "Start check"
+        $BtnDpcStart.Content = (Get-UiText "Start check")
     }
 }
 
@@ -29662,7 +30098,7 @@ function Start-DpcLatencyMeasurement {
     try {
         $ctx.Phase = "Measuring"
         $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
-        $TxtDpcStatus.Text = "Starting kernel trace - leave your PC idle..."
+        $TxtDpcStatus.Text = (Get-UiText "Starting kernel trace - leave your PC idle...")
         $PrgDpc.IsIndeterminate = $true
         try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
 
@@ -29728,7 +30164,7 @@ function Start-DpcLatencyMeasurement {
         $Script:DpcPollTimer.Start()
     } catch {
         [void](Write-DiagnosticError -Source "DIAG" -Context "Start DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
-        $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)"
+        $TxtDpcStatus.Text = (Get-UiText "Could not start: $(        $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)".Exception.Message)")
         $TxtDpcStatus.Foreground = Get-CachedBrush "#F87171"
         Stop-ActiveDpcTrace -SaveEtl $false
         $PrgDpc.IsIndeterminate = $false
@@ -29748,7 +30184,7 @@ function Initialize-DpcLatencyTab {
     $CmbDpcSeconds.Items.Clear()
     foreach ($secOpt in @(15, 30, 60, 120)) {
         $ci = New-Object System.Windows.Controls.ComboBoxItem
-        $ci.Content = "$secOpt seconds"
+        $ci.Content = (Get-UiText "$secOpt seconds")
         $ci.Tag = $secOpt
         [void]$CmbDpcSeconds.Items.Add($ci)
     }
@@ -29764,7 +30200,7 @@ function Initialize-DpcLatencyTab {
             $left = ($ctx.CountdownEndUtc - [DateTime]::UtcNow).TotalSeconds
             if ($left -gt 0.05) {
                 $secLeft = [math]::Max(1, [math]::Ceiling($left))
-                $TxtDpcStatus.Text = "Hands off mouse & keyboard... starting in ${secLeft}s"
+                $TxtDpcStatus.Text = (Get-UiText "Hands off mouse & keyboard... starting in ${secLeft}s")
                 return
             }
             $Script:DpcPollTimer.Stop()
@@ -29799,7 +30235,7 @@ function Initialize-DpcLatencyTab {
         $TxtDpcCardCpu.Foreground = Get-CachedBrush "#E4E4E7"
         $PrgDpc.IsIndeterminate = $true
         $PrgDpc.Visibility = [System.Windows.Visibility]::Visible
-        $TxtDpcStatus.Text = "Preparing native latency sampler..."
+        $TxtDpcStatus.Text = (Get-UiText "Preparing native latency sampler...")
         $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
         try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
 
@@ -29810,11 +30246,11 @@ function Initialize-DpcLatencyTab {
             $PrgDpc.IsIndeterminate = $false
             $PrgDpc.Value = 0
             $TxtDpcStatus.Foreground = Get-CachedBrush "#FBBF24"
-            $TxtDpcStatus.Text = "Hands off mouse & keyboard... starting in 3s"
+            $TxtDpcStatus.Text = (Get-UiText "Hands off mouse & keyboard... starting in 3s")
             $Script:DpcPollTimer.Start()
         } catch {
             [void](Write-DiagnosticError -Source "DIAG" -Context "Prepare DPC & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
-            $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)"
+            $TxtDpcStatus.Text = (Get-UiText "Could not start: $(            $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)".Exception.Message)")
             $TxtDpcStatus.Foreground = Get-CachedBrush "#F87171"
             Stop-ActiveDpcTrace -SaveEtl $false
             $PrgDpc.IsIndeterminate = $false
@@ -29829,7 +30265,7 @@ function Initialize-DpcLatencyTab {
         if (-not $ctx.ReportText) { return }
         try {
             [System.Windows.Clipboard]::SetText($ctx.ReportText)
-            $TxtDpcStatus.Text = "Report copied to clipboard."
+            $TxtDpcStatus.Text = (Get-UiText "Report copied to clipboard.")
             $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
         } catch { }
     })
@@ -29839,7 +30275,7 @@ function Initialize-DpcLatencyTab {
             $ctx = $Script:DpcCtx
             if ($ctx.Running) { return }
             $ctx.ReportText = ""
-            $TxtDpcOutput.Text = $Script:DpcDefaultOutputText
+            $TxtDpcOutput.Text = (Get-UiTextValue $($Script:DpcDefaultOutputText))
             $TxtDpcCardTimer.Text = "-"; $TxtDpcCardDriver.Text = "-"; $TxtDpcCardCpu.Text = "-"
             $TxtDpcCardTimer.Foreground = (Get-CachedBrush "#FFFFFF")
             $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#FFFFFF")
@@ -29847,7 +30283,7 @@ function Initialize-DpcLatencyTab {
             $BtnDpcCopy.IsEnabled = $false
             $BtnDpcSave.IsEnabled = $false
             $BtnDpcClear.IsEnabled = $false
-            $TxtDpcStatus.Text = $Script:DpcDefaultStatusText
+            $TxtDpcStatus.Text = (Get-UiTextValue $($Script:DpcDefaultStatusText))
             $TxtDpcStatus.Foreground = (Get-CachedBrush "#38BDF8")
         })
     }
@@ -29856,14 +30292,14 @@ function Initialize-DpcLatencyTab {
         $ctx = $Script:DpcCtx
         if (-not $ctx.ReportText) { return }
         $dlg = New-Object Microsoft.Win32.SaveFileDialog
-        $dlg.Title = "Save DPC & Latency Report"
+        $dlg.Title = (Get-UiText "Save DPC & Latency Report")
         $dlg.Filter = "Text files (*.txt)|*.txt"
         $dlg.FileName = "ZeroHook-DpcLatency-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
         try { $dlg.InitialDirectory = [Environment]::GetFolderPath("Desktop") } catch { }
         if ($dlg.ShowDialog($Window) -eq $true) {
             try {
                 [System.IO.File]::WriteAllText($dlg.FileName, $ctx.ReportText, (New-Object System.Text.UTF8Encoding($false)))
-                $TxtDpcStatus.Text = "Saved to $(Hide-Username $dlg.FileName)"
+                $TxtDpcStatus.Text = (Get-UiText "Saved to $(Hide-Username $dlg.FileName)")
                 $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
             } catch {
                 [void](Show-ZeroHookMessage -Title "Save report" -Kind Error -Heading "Could not save file" -Text "$($_.Exception.Message)")
@@ -30021,7 +30457,7 @@ function Refresh-MsiAffinityTab {
     if (-not $PSBoundParameters.ContainsKey('PreloadedPresentIds')) {
         $MsiPanel.Children.Clear()
         if ($TxtMsiNote) { $TxtMsiNote.Text = "" }
-        $TxtMsiSummary.Text = "Reading PCI devices..."
+        $TxtMsiSummary.Text = (Get-UiText "Reading PCI devices...")
         $TxtMsiSummary.Foreground = Get-CachedBrush "#E4E4E7"
         $Script:MsiTabLoaded = $true
         $msiState = [PSCustomObject]@{ Sw = [System.Diagnostics.Stopwatch]::StartNew() }
@@ -30054,12 +30490,12 @@ function Refresh-MsiAffinityTab {
     $msiOnCnt = @($devs | Where-Object { $_.MsiOn }).Count
     $irqCnt = $devs.Count - $msiOnCnt
     Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "MSI Mode check completed in ${totalMs}ms: $($devs.Count) PCI devices ($msiOnCnt MSI, $irqCnt legacy Line IRQ)."
-    $TxtMsiSummary.Text = "$($devs.Count) PCI devices   |   $msiOnCnt using MSI   |   $irqCnt using legacy Line IRQ"
+    $TxtMsiSummary.Text = (Get-UiText "$($devs.Count) PCI devices   |   $msiOnCnt using MSI   |   $irqCnt using legacy Line IRQ")
     $TxtMsiSummary.Foreground = Get-CachedBrush $(if ($irqCnt -gt 0) { "#FBBF24" } else { "#4ADE80" })
 
     if ($devs.Count -eq 0) {
         $empty = New-Object System.Windows.Controls.TextBlock
-        $empty.Text = "No PCI GPU, network, storage, USB or audio controllers could be enumerated."
+        $empty.Text = (Get-UiText "No PCI GPU, network, storage, USB or audio controllers could be enumerated.")
         $empty.Foreground = Get-CachedBrush "#A1A1AA"
         $empty.Margin = [System.Windows.Thickness]::new(4, 8, 4, 8)
         [void]$MsiPanel.Children.Add($empty)
@@ -30077,7 +30513,7 @@ function Refresh-MsiAffinityTab {
     $hdrLabels = @("TYPE", "DEVICE", "MSI MODE", "INTERRUPT AFFINITY")
     for ($hi = 0; $hi -lt $hdrLabels.Count; $hi++) {
         $ht = New-Object System.Windows.Controls.TextBlock
-        $ht.Text = $hdrLabels[$hi]
+        $ht.Text = (Get-UiTextValue $($hdrLabels[$hi]))
         $ht.FontSize = 10.5; $ht.FontWeight = [System.Windows.FontWeights]::SemiBold
         $ht.Foreground = Get-CachedBrush "#71717A"
         if ($hi -eq 0) { $ht.MinWidth = 72; $ht.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0) }
@@ -30105,7 +30541,7 @@ function Refresh-MsiAffinityTab {
         [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1); [void]$g.ColumnDefinitions.Add($c2); [void]$g.ColumnDefinitions.Add($c3)
 
         $catTxt = New-Object System.Windows.Controls.TextBlock
-        $catTxt.Text = $d.Category
+        $catTxt.Text = (Get-UiTextValue $($d.Category))
         $catTxt.FontSize = 11.5; $catTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
         $catTxt.Foreground = Get-CachedBrush "#38BDF8"
         $catTxt.MinWidth = 72
@@ -30115,7 +30551,7 @@ function Refresh-MsiAffinityTab {
         [void]$g.Children.Add($catTxt)
 
         $nameTxt = New-Object System.Windows.Controls.TextBlock
-        $nameTxt.Text = $d.Name
+        $nameTxt.Text = (Get-UiTextValue $($d.Name))
         $nameTxt.FontSize = 12.5; $nameTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
         $nameTxt.Foreground = Get-CachedBrush "#F4F4F5"
         $nameTxt.MaxWidth = 520
@@ -30142,7 +30578,7 @@ function Refresh-MsiAffinityTab {
         [void]$g.Children.Add($msiPill)
 
         $polTxt = New-Object System.Windows.Controls.TextBlock
-        $polTxt.Text = $d.PolicyText
+        $polTxt.Text = (Get-UiTextValue $($d.PolicyText))
         $polTxt.FontSize = 11.5; $polTxt.Foreground = Get-CachedBrush "#D4D4D8"
         $polTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $polTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -30252,7 +30688,7 @@ function Get-ZeroHookProfileObject {
 
 function Invoke-ExportProfile {
     $dlg = New-Object Microsoft.Win32.SaveFileDialog
-    $dlg.Title = "Export ZeroHook Profile"
+    $dlg.Title = (Get-UiText "Export ZeroHook Profile")
     $dlg.Filter = "ZeroHook Profile (*.json)|*.json"
     $dlg.FileName = "ZeroHook-Profile-$(Get-Date -Format 'yyyy-MM-dd').json"
     try { $dlg.InitialDirectory = [Environment]::GetFolderPath("Desktop") } catch { }
@@ -30272,7 +30708,7 @@ function Invoke-ExportProfile {
 
 function Invoke-ImportProfile {
     $dlg = New-Object Microsoft.Win32.OpenFileDialog
-    $dlg.Title = "Import ZeroHook Profile"
+    $dlg.Title = (Get-UiText "Import ZeroHook Profile")
     $dlg.Filter = "ZeroHook Profile (*.json)|*.json"
     try { $dlg.InitialDirectory = [Environment]::GetFolderPath("Desktop") } catch { }
     if ($dlg.ShowDialog($Window) -ne $true) { return }
@@ -30421,7 +30857,7 @@ function Show-ItemPicker {
         # Show 'FPS cost' button (used by Exclusions List)
         [switch]$ShowCostButton
     )
-    [xml]$PickerXaml = @"
+    $PickerXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Height="760" Width="1040" MinHeight="500" MinWidth="760"
@@ -30471,7 +30907,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $picker = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $PickerXaml))
+    [xml]$PickerXaml = $PickerXamlText
+    $picker = (Load-ZeroHookWindow $PickerXaml)
     $picker.Owner = $Window
     $picker.Title = $Title
     if ($ZeroHookLogo) { $picker.Icon = $ZeroHookLogo }
@@ -30484,7 +30921,7 @@ $ThemeResources
     $itemsPanel   = $picker.FindName("ItemsPanel")
     $countText    = $picker.FindName("TxtPickCount")
     $btnConfirm   = $picker.FindName("BtnConfirm")
-    $btnConfirm.Content = $ConfirmLabel
+    $btnConfirm.Content = (Get-UiTextValue $($ConfirmLabel))
     $btnConfirm.Background = (Get-CachedBrush $ConfirmColor)
 
     $entries = [System.Collections.Generic.List[object]]::new()
@@ -30498,7 +30935,7 @@ $ThemeResources
     $updateState = {
         $checked = 0
         foreach ($e in $entries) { if ($e.CheckBox.IsChecked) { $checked++ } }
-        $countText.Text = if ($ActiveOnly) { "$checked $CheckedWord  |  $($entries.Count) still active" }
+        $countText.Text = (Get-UiTextValue $(if ($ActiveOnly) { "$checked $CheckedWord  |  $($entries.Count) still active" }))
                           else { "$checked $CheckedWord  |  $blockedTotal currently blocked  |  $($entries.Count) total" }
         foreach ($g in $groups) {
             $on = 0
@@ -30525,11 +30962,11 @@ $ThemeResources
         $toggle = New-Object System.Windows.Controls.CheckBox
         $toggle.Margin = New-Object System.Windows.Thickness(0, 8, 0, 2)
         $header = New-Object System.Windows.Controls.TextBlock
-        $header.Text = "$($group.Name)  ($(@($group.Items).Count))"
+        $header.Text = (Get-UiText "$($group.Name)  ($(@($group.Items).Count))")
         $header.Foreground = if ($group.Pinned) { $BrushYellow } else { $BrushCyan }
         $header.FontWeight = [System.Windows.FontWeights]::Bold
         $header.FontSize = 12.5
-        $toggle.Content = $header
+        $toggle.Content = (Get-UiTextValue $($header))
         if ($group.Pinned) { $toggle.ToolTip = "Already on your Exclusions List: Block actions and Auto-Run leave these alone. Uncheck one to have it blocked again." }
         [void]$itemsPanel.Children.Add($toggle)
 
@@ -30550,20 +30987,20 @@ $ThemeResources
             # Restore Selected marks a blocked item that was already off before ZeroHook (see Show-SelectiveRestoreDialog)
             $wasOff = [bool]($c.IsBlocked -and $c.PSObject.Properties['WasOff'] -and $c.WasOff)
             if ($wasOff) {
-                $stateText.Text = "Was off"
+                $stateText.Text = (Get-UiText "Was off")
                 $stateText.Foreground = $BrushMuted
             } elseif ($c.IsBlocked) {
-                $stateText.Text = "Blocked"
+                $stateText.Text = (Get-UiText "Blocked")
                 $stateText.Foreground = $BrushGreen
             } elseif ($group.Pinned) {
                 # Under ALREADY EXCLUDED an item that is on was kept that way on purpose, so it gets no red pill
-                $stateText.Text = "Kept"
+                $stateText.Text = (Get-UiText "Kept")
                 $stateText.Foreground = $BrushYellow
             } else {
                 $state.CornerRadius = New-Object System.Windows.CornerRadius(4)
                 $state.Padding = New-Object System.Windows.Thickness(0, 1, 0, 1)
                 $state.Background = $brushActiveBg
-                $stateText.Text = "ACTIVE"
+                $stateText.Text = (Get-UiText "ACTIVE")
                 $stateText.Foreground = $BrushRed
                 $stateText.FontWeight = [System.Windows.FontWeights]::Bold
             }
@@ -30595,8 +31032,8 @@ $ThemeResources
             [void]$row.Children.Add($detail)
 
             $box = New-Object System.Windows.Controls.CheckBox
-            $box.Content = $row
-            $box.ToolTip = if ($wasOff) { "Already off before ZeroHook first saw it, so ZeroHook didn't change it. Ticking it here switches it on.`n$($txt.Tip)" } else { $txt.Tip }
+            $box.Content = (Get-UiTextValue $($row))
+            $box.ToolTip = (Get-UiTextValue $(if ($wasOff) { "Already off before ZeroHook first saw it, so ZeroHook didn't change it. Ticking it here switches it on.`n$($txt.Tip)" } else { $txt.Tip }))
             $box.Margin = New-Object System.Windows.Thickness(22, 2, 0, 2)
             $box.IsChecked = [bool]($PrecheckExcluded -and $c.IsExcluded)
             [void]$itemsPanel.Children.Add($box)
@@ -30648,7 +31085,7 @@ $ThemeResources
         $hits = @($Candidates | Where-Object { & $presetMatch $_ }).Count
         if ($hits -eq 0 -and -not $ShowAllApps) { continue }
         $button = New-Object System.Windows.Controls.Button
-        $button.Content = "$($preset.Label) ($hits)"
+        $button.Content = (Get-UiText "$($preset.Label) ($hits)")
         if ($preset.ContainsKey('Tip')) { $button.ToolTip = $preset.Tip }
         $button.Tag = $preset.Match
         $button.Height = 28
@@ -30994,7 +31431,7 @@ function Show-TaskStatus {
     Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Showing scheduled task status."
 
     if (-not $task) {
-        $TxtCardTaskStatus.Text = "NOT SET"
+        $TxtCardTaskStatus.Text = (Get-UiText "NOT SET")
         $TxtCardTaskStatus.Foreground = $BrushYellow
         & $line "Task" "No Auto-Run task is registered for this Windows account." "Yellow"
         & $line "How to enable" "Click 'Auto-Run: OFF' above to re-apply your blocks 60 s after each sign-in."
@@ -31002,7 +31439,7 @@ function Show-TaskStatus {
         return
     }
     $taskStateName = Get-ScheduledTaskStateName $task.State
-    $TxtCardTaskStatus.Text = "ENABLED ($taskStateName)"
+    $TxtCardTaskStatus.Text = (Get-UiText "ENABLED ($taskStateName)")
     $TxtCardTaskStatus.Foreground = $BrushGreen
 
     try {
@@ -31373,7 +31810,7 @@ function Render-PerAppSummary {
         default     { "ALL ITEMS" }
     }
     $HeaderTitle = "ACTIVITY & SCAN LOG - $AppFilter  [$CatLabel]"
-    $TxtLogHeader.Text = $HeaderTitle
+    $TxtLogHeader.Text = (Get-UiTextValue $($HeaderTitle))
     $LogBox.Document.Blocks.Clear()
     $render = [PSCustomObject]@{ AppFilter = $AppFilter; CategoryFilter = $CategoryFilter; Expanded = @{} }
     $Script:LastPerAppRender = $render
@@ -31690,7 +32127,7 @@ function Render-PerAppSummary {
                             Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Disabled MSI Afterburner auto-close after sign-in." -ForceTrim
                             if ($BtnOcGpuTools) {
                                 $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
-                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Content = (Get-UiTextValue $(if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }))
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -31704,7 +32141,7 @@ function Render-PerAppSummary {
                             Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Enabled MSI Afterburner auto-close after sign-in (Auto-Run)"
                             Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Enabled MSI Afterburner auto-close after sign-in (SwAutoFanControl=$($pInfo.SwAutoFanControl), StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             if ($BtnOcGpuTools) {
-                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Content = (Get-UiText "OC / UV & GPU tools: On")
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -31749,7 +32186,7 @@ function Render-PerAppSummary {
                             Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Disabled ASUS GPU Tweak III auto-close after sign-in." -ForceTrim
                             if ($BtnOcGpuTools) {
                                 $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
-                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Content = (Get-UiTextValue $(if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }))
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -31763,7 +32200,7 @@ function Render-PerAppSummary {
                             Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Enabled ASUS GPU Tweak III auto-close after sign-in (Auto-Run)"
                             Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Enabled ASUS GPU Tweak III auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             if ($BtnOcGpuTools) {
-                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Content = (Get-UiText "OC / UV & GPU tools: On")
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -31802,7 +32239,7 @@ function Render-PerAppSummary {
                             Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Disabled EVGA Precision X1 auto-close after sign-in." -ForceTrim
                             if ($BtnOcGpuTools) {
                                 $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
-                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Content = (Get-UiTextValue $(if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }))
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -31816,7 +32253,7 @@ function Render-PerAppSummary {
                             Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Enabled EVGA Precision X1 auto-close after sign-in (Auto-Run)"
                             Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Enabled EVGA Precision X1 auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             if ($BtnOcGpuTools) {
-                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Content = (Get-UiText "OC / UV & GPU tools: On")
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -31855,7 +32292,7 @@ function Render-PerAppSummary {
                             Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Disabled NV-UV Play auto-close after sign-in." -ForceTrim
                             if ($BtnOcGpuTools) {
                                 $anyOc = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
-                                $BtnOcGpuTools.Content = if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+                                $BtnOcGpuTools.Content = (Get-UiTextValue $(if ($anyOc) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }))
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOc) { "#4ADE80" } else { "#38BDF8" })
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -31869,7 +32306,7 @@ function Render-PerAppSummary {
                             Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Enabled NV-UV Play auto-close after sign-in (Auto-Run)"
                             Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Enabled NV-UV Play auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             if ($BtnOcGpuTools) {
-                                $BtnOcGpuTools.Content = "OC / UV & GPU tools: On"
+                                $BtnOcGpuTools.Content = (Get-UiText "OC / UV & GPU tools: On")
                                 $BtnOcGpuTools.Foreground = Get-CachedBrush "#4ADE80"
                             }
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -31945,7 +32382,7 @@ function Start-UiProgress {
     param([string]$Text, [int]$Total = 0)
     $Script:UiBusy = $true
     try {
-        $TxtProgress.Text = $Text
+        $TxtProgress.Text = (Get-UiText $Text)
         $PrgAction.IsIndeterminate = ($Total -le 0)
         $PrgAction.Maximum = [Math]::Max(1, $Total)
         $PrgAction.Value = 0
@@ -31999,10 +32436,10 @@ function Step-UiProgress {
     param([string]$Text, [int]$Done = -1, [switch]$NoCount)
     if (-not $Script:UiBusy) { return }
     if ($Done -ge 0) { $PrgAction.Value = [Math]::Min($Done, $PrgAction.Maximum) }
-    $TxtProgress.Text = if ($NoCount -or $PrgAction.IsIndeterminate) { $Text } else { "$Text  ($([int]$PrgAction.Value + 1) / $([int]$PrgAction.Maximum))" }
+    $TxtProgress.Text = (Get-UiTextValue $(if ($NoCount -or $PrgAction.IsIndeterminate) { $Text } else { "$Text  ($([int]$PrgAction.Value + 1) / $([int]$PrgAction.Maximum))" }))
     if ($Script:DefProgressShown) {
         $PrgDefAction.Value = $PrgAction.Value
-        $TxtDefBanner.Text = $TxtProgress.Text
+        $TxtDefBanner.Text = (Get-UiTextValue $($TxtProgress.Text))
     }
     if ($Script:ProgressYieldSw.ElapsedMilliseconds -ge 40) {
         Invoke-UiYield
@@ -32023,10 +32460,10 @@ function Set-UiProgressWaiting {
     param([string]$Text)
     if (-not $Script:UiBusy) { return }
     $PrgAction.IsIndeterminate = $true
-    $TxtProgress.Text = $Text
+    $TxtProgress.Text = (Get-UiTextValue $($Text))
     if ($Script:DefProgressShown) {
         $PrgDefAction.IsIndeterminate = $true
-        $TxtDefBanner.Text = $Text
+        $TxtDefBanner.Text = (Get-UiTextValue $($Text))
     }
     Invoke-UiYield
     $Script:ProgressYieldSw.Restart()
@@ -32130,11 +32567,11 @@ function Update-TotalLine {
         elseif ($stillOn -le 0) { $TxtTotalStatus.Text = "$blocked / $total BLOCKED"; $TxtTotalStatus.Foreground = $BrushGreen }
         else { $TxtTotalStatus.Text = "$blocked / $total BLOCKED - $stillOn STILL ON"; $TxtTotalStatus.Foreground = $BrushYellow }
         $dot = [string][char]0x00B7
-        $TxtTotalParts.Text = ($texts -join "  $dot  ")
-        $TxtTotalKept.Text = if ($Kept -gt 0) { "$Kept kept (Exclusions)" } else { "" }
+        $TxtTotalParts.Text = (Get-UiTextValue $(($texts -join "  $dot  ")))
+        $TxtTotalKept.Text = (Get-UiTextValue $(if ($Kept -gt 0) { "$Kept kept (Exclusions)" } else { "" }))
         $tip = "Everything ZeroHook found on this PC that it blocks, and how much of it is blocked now:`n" + (@($texts | ForEach-Object { "  $_" }) -join "`n")
         $tip += "`n`nNot counted: items on your Exclusions List and items whose option is unticked."
-        $TotalBar.ToolTip = $tip
+        $TotalBar.ToolTip = (Get-UiTextValue $($tip))
         $TotalBar.Visibility = [System.Windows.Visibility]::Visible
     } catch {
         Write-DiagnosticSkip -Source "UI" -Context "Fill the total line" -Target "TotalBar" -ErrorRecord $_
@@ -32240,7 +32677,7 @@ function Update-Dashboard {
     $dvrOk = ($GameBarOff -or $GameBarKept)
     if ($Dlls.Count -eq 0) { $TxtCardDllStatus.Text = "NO DLLS + DVR $dvrText"; $TxtCardDllStatus.Foreground = $(if ($dvrOk) { $BrushGreen } else { $BrushRed }) }
     else {
-        $TxtCardDllStatus.Text = "$BlockedDlls / $TotalDlls BLOCKED + DVR $dvrText"
+        $TxtCardDllStatus.Text = (Get-UiText "$BlockedDlls / $TotalDlls BLOCKED + DVR $dvrText")
         $TxtCardDllStatus.Foreground = $(if ($BlockedDlls -eq $TotalDlls -and $dvrOk) { $BrushGreen } else { $BrushRed })
     }
     & $setSub $TxtCardDllSub "Steam, Discord, NVIDIA, OBS, Game DVR..." ($KeptDlls + [int]$GameBarKept)
@@ -32484,7 +32921,7 @@ function Set-RunningCardText {
         }
     } catch { }
     if ($BtnRunningApps) {
-        $BtnRunningApps.Content = "Running apps ($apps)"
+        $BtnRunningApps.Content = (Get-UiText "Running apps ($apps)")
         if ($warns.Count -gt 0) {
             $BtnRunningApps.Foreground = $BrushYellow
         } elseif ($apps -gt 0) {
@@ -32493,11 +32930,11 @@ function Set-RunningCardText {
             $BtnRunningApps.Foreground = $BrushMuted
         }
         if ($apps -eq 0) {
-            $BtnRunningApps.ToolTip = "No watched apps are open right now. Click to check. ZeroHook never closes open apps on its own."
+            $BtnRunningApps.ToolTip = (Get-UiText "No watched apps are open right now. Click to check. ZeroHook never closes open apps on its own.")
         } else {
             $tip = "Open now: $($appNames -join ', ') ($count process$(if ($count -ne 1) { 'es' })). Click for tips - ZeroHook never closes open apps on its own."
             if ($warns.Count -gt 0) { $tip += "`n`nWorth checking: $($warns -join '; ')." }
-            $BtnRunningApps.ToolTip = $tip
+            $BtnRunningApps.ToolTip = (Get-UiTextValue $($tip))
         }
     }
     return [PSCustomObject]@{ Apps = $apps; Processes = $count }
@@ -32523,7 +32960,7 @@ function Update-RunningAfterClose {
 
 # Plain-language explanation behind the ? next to 'Block Steam Fossilize', in ZeroHook's own window style
 function Show-SteamFossilizeInfo {
-    [xml]$FzXaml = @"
+    $FzXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Steam Fossilize - ZeroHook"
@@ -32560,7 +32997,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $FzXaml))
+    [xml]$FzXaml = $FzXamlText
+    $win = (Load-ZeroHookWindow $FzXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -32571,7 +33009,7 @@ $ThemeResources
     # Current state in the top-right corner
     $blocked = [bool](Get-BlockSteamFossilize)
     $pill = $win.FindName("FzPill"); $pillText = $win.FindName("FzPillText")
-    $pillText.Text = if ($blocked) { "BLOCKED" } else { "ALLOWED" }
+    $pillText.Text = (Get-UiTextValue $(if ($blocked) { "BLOCKED" } else { "ALLOWED" }))
     $pillText.Foreground = (Get-CachedBrush $(if ($blocked) { "#4ADE80" } else { "#FBBF24" }))
     $pill.BorderBrush = (Get-CachedBrush $(if ($blocked) { "#166534" } else { "#854D0E" }))
     $pill.Background = (Get-CachedBrush $(if ($blocked) { "#0F2A1A" } else { "#2A2110" }))
@@ -32579,14 +33017,14 @@ $ThemeResources
     $addHeading = {
         param([string]$Text, [string]$Color)
         $t = New-Object System.Windows.Controls.TextBlock
-        $t.Text = $Text; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $t.Text = (Get-UiTextValue $Text); $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
         $t.Foreground = (Get-CachedBrush $Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
         [void]$panel.Children.Add($t)
     }
     $addText = {
         param([string]$Text, [switch]$Bullet)
         $t = New-Object System.Windows.Controls.TextBlock
-        $t.Text = if ($Bullet) { "$dotChar  $Text" } else { $Text }
+        $t.Text = $(if ($Bullet) { "$dotChar  " + (Get-UiTextValue $Text) } else { Get-UiTextValue $Text })
         $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.FontSize = 13; $t.LineHeight = 19
         $t.Foreground = (Get-CachedBrush "#D4D4D8")
         $t.Margin = if ($Bullet) { [System.Windows.Thickness]::new(6, 2, 0, 4) } else { [System.Windows.Thickness]::new(0, 0, 0, 6) }
@@ -32627,7 +33065,7 @@ $ThemeResources
     $box.Child = $grid
     [void]$panel.Children.Add($box)
     $note = New-Object System.Windows.Controls.TextBlock
-    $note.Text = "Measured by testing Valve's own Fossilize code on a small test machine. Gaming PCs with more cores should see less, but the pattern is the same."
+    $note.Text = (Get-UiText "Measured by testing Valve's own Fossilize code on a small test machine. Gaming PCs with more cores should see less, but the pattern is the same.")
     $note.FontSize = 11.5; $note.TextWrapping = [System.Windows.TextWrapping]::Wrap
     $note.Foreground = (Get-CachedBrush "#6B7280"); $note.Margin = [System.Windows.Thickness]::new(0, 2, 0, 4)
     [void]$panel.Children.Add($note)
@@ -32645,7 +33083,7 @@ $ThemeResources
 # The options-row button shows how many games ZeroHook added to Windows' game list; the rest is in its window
 function Update-GameModeButton {
     $n = @(Get-GameModeAddedGuids).Count
-    $BtnGameMode.Content = if ($n -gt 0) { "Game Mode list: $n added" } else { "Game Mode list" }
+    $BtnGameMode.Content = (Get-UiTextValue $(if ($n -gt 0) { "Game Mode list: $n added" } else { "Game Mode list" }))
     $BtnGameMode.Foreground = Get-CachedBrush $(if ($n -gt 0) { "#4ADE80" } else { "#38BDF8" })
 }
 
@@ -32661,7 +33099,7 @@ function Update-GameModeButton {
 # work on the rows the search box leaves.
 function Show-GameModeListWindow {
     if (-not $Script:StoreScanCompleted) { $null = Get-InstalledStoreGames }
-    [xml]$GmXaml = @"
+    $GmXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Game Mode list - ZeroHook"
@@ -32731,7 +33169,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $GmXaml))
+    [xml]$GmXaml = $GmXamlText
+    $win = (Load-ZeroHookWindow $GmXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -32750,14 +33189,14 @@ $ThemeResources
     $btnClose = $win.FindName("BtnGmClose")
     if (-not (Test-WindowsGameModeOn)) {
         $txtWarn = $win.FindName("TxtGmWarn")
-        $txtWarn.Text = "Game Mode is switched off in Windows (Settings > Gaming > Game Mode), so this list does nothing until you switch it on."
+        $txtWarn.Text = (Get-UiText "Game Mode is switched off in Windows (Settings > Gaming > Game Mode), so this list does nothing until you switch it on.")
         $txtWarn.Visibility = [System.Windows.Visibility]::Visible
     }
 
     # The line under the list: what the last click did
     $setStatus = {
         param([string]$Text, [string]$Color = "#4ADE80")
-        $txtStatus.Text = $Text
+        $txtStatus.Text = (Get-UiTextValue $($Text))
         $txtStatus.Foreground = (Get-CachedBrush $Color)
         $txtStatus.Visibility = if ($Text) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
     }
@@ -32872,7 +33311,7 @@ $ThemeResources
         $notListed = @($rows | Where-Object { $_.Group -eq 1 }).Count
         $notInstalled = @($rows | Where-Object { $_.NotInstalled }).Count
         $goneText = if ($notInstalled -gt 0) { ", $notInstalled NOT INSTALLED" } else { "" }
-        $txtCount.Text = "$($rows.Count) GAMES AND PROGRAMS: $onList ON WINDOWS' LIST ($byZeroHook ADDED BY ZEROHOOK$goneText), $notListed NOT ON THE LIST"
+        $txtCount.Text = (Get-UiText "$($rows.Count) GAMES AND PROGRAMS: $onList ON WINDOWS' LIST ($byZeroHook ADDED BY ZEROHOOK$goneText), $notListed NOT ON THE LIST")
         $txtGone.Visibility = if ($notInstalled -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $launcherOnly = @($rows | Where-Object { $_.Group -eq 1 -and @($_.Launchers).Count -gt 0 }).Count
         $txtLauncher.Visibility = if ($launcherOnly -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -32900,17 +33339,17 @@ $ThemeResources
                 $btn.Tag = $r
                 [System.Windows.Controls.DockPanel]::SetDock($btn, [System.Windows.Controls.Dock]::Right)
                 if ($r.Group -eq 1) {
-                    $btn.Content = "Add"
+                    $btn.Content = (Get-UiText "Add")
                     $btn.Foreground = (Get-CachedBrush "#4ADE80")
-                    $btn.ToolTip = "Put this game on Windows' game list. ZeroHook shows the program first and asks."
+                    $btn.ToolTip = (Get-UiText "Put this game on Windows' game list. ZeroHook shows the program first and asks.")
                     $btn.Add_Click({
                         param($clicked)
                         Invoke-UiAction "Add a game to Windows' game list" { & $addGame $clicked.Tag }
                     })
                 } else {
-                    $btn.Content = "Remove"
+                    $btn.Content = (Get-UiText "Remove")
                     $btn.Foreground = (Get-CachedBrush "#F87171")
-                    $btn.ToolTip = if ($r.Group -eq 0) { "Take the program ZeroHook added off Windows' game list again" } else { "Take this program off Windows' game list. ZeroHook didn't add it, so it asks first." }
+                    $btn.ToolTip = (Get-UiTextValue $(if ($r.Group -eq 0) { "Take the program ZeroHook added off Windows' game list again" } else { "Take this program off Windows' game list. ZeroHook didn't add it, so it asks first." }))
                     $btn.Add_Click({
                         param($clicked)
                         Invoke-UiAction "Remove a game from Windows' game list" { & $removeRow $clicked.Tag }
@@ -32927,44 +33366,44 @@ $ThemeResources
             switch ($r.Group) {
                 0 {
                     $statePill = New-DefenderCompactPill "ADDED BY ZEROHOOK" "#14351F" "#4ADE80"
-                    $statePill.ToolTip = "ZeroHook put this game on Windows' game list. Remove takes it off again."
+                    $statePill.ToolTip = (Get-UiText "ZeroHook put this game on Windows' game list. Remove takes it off again.")
                 }
                 1 {
                     $statePill = New-DefenderCompactPill "NOT ON THE LIST" "#27272A" "#FACC15"
-                    $statePill.ToolTip = "Windows hasn't listed this game: you haven't played it yet, or Windows doesn't recognise it. A game it doesn't recognise gets no Game Mode."
+                    $statePill.ToolTip = (Get-UiText "Windows hasn't listed this game: you haven't played it yet, or Windows doesn't recognise it. A game it doesn't recognise gets no Game Mode.")
                 }
                 2 {
                     $statePill = New-DefenderCompactPill "ADDED BY HAND" "#261838" "#C084FC"
-                    $statePill.ToolTip = "Put on Windows' game list with 'Remember this is a game' in Game Bar or by another tool, not by ZeroHook."
+                    $statePill.ToolTip = (Get-UiText "Put on Windows' game list with 'Remember this is a game' in Game Bar or by another tool, not by ZeroHook.")
                 }
                 3 {
                     $statePill = New-DefenderCompactPill "ON WINDOWS' LIST" "#0F293A" "#38BDF8"
-                    $statePill.ToolTip = "Windows recognised this game by itself, so it gets Game Mode."
+                    $statePill.ToolTip = (Get-UiText "Windows recognised this game by itself, so it gets Game Mode.")
                 }
                 default {
                     $statePill = New-DefenderCompactPill "XBOX APP GAME" "#27272A" "#9CA3AF"
-                    $statePill.ToolTip = "Installed through the Xbox app. Windows knows those games from the app, so they don't need an entry here."
+                    $statePill.ToolTip = (Get-UiText "Installed through the Xbox app. Windows knows those games from the app, so they don't need an entry here.")
                 }
             }
             [void]$top.Children.Add($statePill)
             if ($r.NotInstalled) {
                 $gonePill = New-DefenderCompactPill "NOT INSTALLED" "#3F2312" "#FBBF24"
-                $gonePill.ToolTip = "No longer on your PC. Windows keeps a game on its list after it is uninstalled, and the entry does nothing while the program is gone. Remove takes it off, and Remove not installed takes off all of them."
+                $gonePill.ToolTip = (Get-UiText "No longer on your PC. Windows keeps a game on its list after it is uninstalled, and the entry does nothing while the program is gone. Remove takes it off, and Remove not installed takes off all of them.")
                 [void]$top.Children.Add($gonePill)
             }
             if ($r.Group -eq 1 -and @($r.Launchers).Count -gt 0) {
                 $launcherNames = Join-NameList @($r.Launchers | ForEach-Object { [System.IO.Path]::GetFileName([string]$_.ExePath) })
                 $launcherPill = New-DefenderCompactPill "LAUNCHER LISTED" "#3F2312" "#FBBF24"
-                $launcherPill.ToolTip = "Windows' list has $launcherNames from this game's folder, but that only starts the game, which runs as another program. Windows turns Game Mode on per program, so Add puts the game's own program on the list."
+                $launcherPill.ToolTip = (Get-UiText "Windows' list has $launcherNames from this game's folder, but that only starts the game, which runs as another program. Windows turns Game Mode on per program, so Add puts the game's own program on the list.")
                 [void]$top.Children.Add($launcherPill)
             }
             if (@($r.Entries).Count -gt 1) {
                 $morePill = New-DefenderCompactPill "$(@($r.Entries).Count) PROGRAMS" "#27272A" "#D4D4D8"
-                $morePill.ToolTip = (@($r.Entries | ForEach-Object { "$(Get-UserNameDisplayText $_.ExePath)$(if (@($r.Launchers) -contains $_) { ' (launcher)' })" }) -join "`n")
+                $morePill.ToolTip = (Get-UiTextValue $((@($r.Entries | ForEach-Object { "$(Get-UserNameDisplayText $_.ExePath)$(if (@($r.Launchers) -contains $_) { ' (launcher)' })" }) -join "`n")))
                 [void]$top.Children.Add($morePill)
             }
             $nameTb = New-Object System.Windows.Controls.TextBlock
-            $nameTb.Text = $r.Name
+            $nameTb.Text = (Get-UiTextValue $($r.Name))
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
             $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
@@ -33106,14 +33545,14 @@ $ThemeResources
     $updateBulkButtons = {
         $canAdd = @($st.Shown | Where-Object { $_.Group -eq 1 }).Count
         $canRemove = @($st.Shown | Where-Object { $_.Group -eq 0 }).Count
-        $btnAddAll.Content = if ($canAdd -gt 0) { "Add all ($canAdd)" } else { "Add all" }
+        $btnAddAll.Content = (Get-UiTextValue $(if ($canAdd -gt 0) { "Add all ($canAdd)" } else { "Add all" }))
         $btnAddAll.IsEnabled = ($canAdd -gt 0 -and -not $st.Busy)
-        $btnRemoveAll.Content = if ($canRemove -gt 0) { "Remove all added ($canRemove)" } else { "Remove all added" }
+        $btnRemoveAll.Content = (Get-UiTextValue $(if ($canRemove -gt 0) { "Remove all added ($canRemove)" } else { "Remove all added" }))
         $btnRemoveAll.IsEnabled = ($canRemove -gt 0 -and -not $st.Busy)
         $canRemoveGone = @($st.Shown | Where-Object { $_.NotInstalled }).Count
         $anyGone = (@(@($st.Rows) | Where-Object { $_.NotInstalled }).Count -gt 0)
         $btnRemoveGone.Visibility = if ($anyGone) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-        $btnRemoveGone.Content = if ($canRemoveGone -gt 0) { "Remove not installed ($canRemoveGone)" } else { "Remove not installed" }
+        $btnRemoveGone.Content = (Get-UiTextValue $(if ($canRemoveGone -gt 0) { "Remove not installed ($canRemoveGone)" } else { "Remove not installed" }))
         $btnRemoveGone.IsEnabled = ($canRemoveGone -gt 0 -and -not $st.Busy)
     }
 
@@ -33352,7 +33791,7 @@ $ThemeResources
     $btnAddExe.Add_Click({
         Invoke-UiAction "Add a program to Windows' game list" {
             $dlg = New-Object Microsoft.Win32.OpenFileDialog
-            $dlg.Title = "Choose the game's program"
+            $dlg.Title = (Get-UiText "Choose the game's program")
             $dlg.Filter = "Programs (*.exe)|*.exe"
             $dlg.CheckFileExists = $true
             if (-not $dlg.ShowDialog($win)) { return }
@@ -33386,7 +33825,7 @@ $ThemeResources
 # --- GAME LAUNCHERS UI ---
 function Update-GameLaunchersButton {
     $n = @(Get-BlockedGameLaunchers).Count
-    $BtnGameLaunchers.Content = if ($n -gt 0) { "Game launchers: $n off" } else { "Game launchers: Off" }
+    $BtnGameLaunchers.Content = (Get-UiTextValue $(if ($n -gt 0) { "Game launchers: $n off" } else { "Game launchers: Off" }))
     $BtnGameLaunchers.Foreground = Get-CachedBrush $(if ($n -gt 0) { "#4ADE80" } else { "#38BDF8" })
 }
 
@@ -33394,7 +33833,7 @@ function Update-GameLaunchersButton {
 # unticked ones and switches off a ticked one that starts with Windows again, all straight away; Block Everything
 # and Auto-Run follow the same choice afterwards.
 function Show-GameLaunchersWindow {
-    [xml]$GlXaml = @"
+    $GlXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Game launchers - ZeroHook"
@@ -33418,7 +33857,8 @@ $ThemeResources
     </StackPanel>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $GlXaml))
+    [xml]$GlXaml = $GlXamlText
+    $win = (Load-ZeroHookWindow $GlXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -33923,7 +34363,7 @@ function Invoke-ControllerSetKeepState {
 }
 
 function Show-ControllersWindow {
-    [xml]$CtrlXaml = @"
+    $CtrlXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Controllers &amp; Steam Input - ZeroHook"
@@ -33955,7 +34395,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $CtrlXaml))
+    [xml]$CtrlXaml = $CtrlXamlText
+    $win = (Load-ZeroHookWindow $CtrlXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -33976,7 +34417,7 @@ $ThemeResources
         param([bool]$ForceRescan = $false, [string]$StatusMsg = "", [string]$StatusColor = "#9CA3AF")
         $panel.Children.Clear()
         $btnRefresh.IsEnabled = $false
-        $txtStatus.Text = "Checking controllers and settings..."
+        $txtStatus.Text = (Get-UiText "Checking controllers and settings...")
         $txtStatus.Foreground = Get-CachedBrush "#9CA3AF"
         Invoke-UiYield
         try {
@@ -34118,7 +34559,7 @@ $ThemeResources
                     $chkVk = $null
                     if ($steamVulkanTargets.Count -gt 0) {
                         $chkVk = New-Object System.Windows.Controls.CheckBox
-                        $chkVk.Content = "Also keep Steam Vulkan overlay ($($steamVulkanTargets.Count) hooks - only needed for Shift+Tab or Steam Input menus in Vulkan games)"
+                        $chkVk.Content = (Get-UiText "Also keep Steam Vulkan overlay ($($steamVulkanTargets.Count) hooks - only needed for Shift+Tab or Steam Input menus in Vulkan games)")
                         $chkVk.FontSize = 11.5
                         $chkVk.Foreground = Get-CachedBrush "#D4D4D8"
                         $chkVk.IsChecked = [bool]$steamVulkanAllowed
@@ -34137,7 +34578,7 @@ $ThemeResources
                         param($b)
                         $m = $b.Tag
                         $withVk = ($null -ne $m.ChkVk -and [bool]$m.ChkVk.IsChecked)
-                        $b.Content = if ($withVk) { "Keep Steam Input + Vulkan overlay ($(@($m.AllTargets).Count))" } else { "Keep Steam Input DLLs ($(@($m.InputTargets).Count))" }
+                        $b.Content = (Get-UiTextValue $(if ($withVk) { "Keep Steam Input + Vulkan overlay ($(@($m.AllTargets).Count))" } else { "Keep Steam Input DLLs ($(@($m.InputTargets).Count))" }))
                     }
                     & $updateSteamBtnLabel $btnSteam
                     if ($chkVk) {
@@ -34146,7 +34587,7 @@ $ThemeResources
                             param($sender, $e)
                             $b = $sender.Tag
                             $m = $b.Tag
-                            $b.Content = if ([bool]$sender.IsChecked) { "Keep Steam Input + Vulkan overlay ($(@($m.AllTargets).Count))" } else { "Keep Steam Input DLLs ($(@($m.InputTargets).Count))" }
+                            $b.Content = (Get-UiTextValue $(if ([bool]$sender.IsChecked) { "Keep Steam Input + Vulkan overlay ($(@($m.AllTargets).Count))" } else { "Keep Steam Input DLLs ($(@($m.InputTargets).Count))" }))
                         })
                     }
                     $btnSteam.Add_Click({
@@ -34185,7 +34626,7 @@ $ThemeResources
                         $btnBlockSteam.Foreground = Get-CachedBrush "#FBBF24"
                         $blkKind = if ($steamInputAllowed -and $steamVulkanAllowed) { "SteamOverlay" } elseif ($steamVulkanAllowed) { "SteamVulkanOverlay" } else { "SteamInputDlls" }
                         $blkTargets = if ($steamInputAllowed -and $steamVulkanAllowed) { $steamTargets } elseif ($steamVulkanAllowed) { $steamVulkanTargets } else { $steamInputTargets }
-                        $btnBlockSteam.Content = if ($steamInputAllowed -and $steamVulkanAllowed) { "Block all Steam overlay hooks again" } elseif ($steamVulkanAllowed) { "Block Steam Vulkan overlay again" } else { "Block Steam Input DLLs again" }
+                        $btnBlockSteam.Content = (Get-UiTextValue $(if ($steamInputAllowed -and $steamVulkanAllowed) { "Block all Steam overlay hooks again" } elseif ($steamVulkanAllowed) { "Block Steam Vulkan overlay again" } else { "Block Steam Input DLLs again" }))
                         $btnBlockSteam.Tag = @{ Kind = $blkKind; Targets = $blkTargets }
                         $btnBlockSteam.Add_Click({
                             param($sender, $e)
@@ -34211,11 +34652,11 @@ $ThemeResources
                         $btnVkToggle.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
                         $btnVkToggle.FontWeight = [System.Windows.FontWeights]::SemiBold
                         if ($steamVulkanAllowed) {
-                            $btnVkToggle.Content = "Block Vulkan overlay only (keep Steam Input)"
+                            $btnVkToggle.Content = (Get-UiText "Block Vulkan overlay only (keep Steam Input)")
                             $btnVkToggle.Foreground = Get-CachedBrush "#38BDF8"
                             $btnVkToggle.Tag = @{ Keep = $false; Targets = $steamVulkanTargets }
                         } else {
-                            $btnVkToggle.Content = "Also keep Vulkan overlay ($($steamVulkanTargets.Count))"
+                            $btnVkToggle.Content = (Get-UiText "Also keep Vulkan overlay ($($steamVulkanTargets.Count))")
                             $btnVkToggle.Foreground = Get-CachedBrush "#4ADE80"
                             $btnVkToggle.Tag = @{ Keep = $true; Targets = $steamVulkanTargets }
                         }
@@ -34278,11 +34719,11 @@ $ThemeResources
                 $btnXb.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
                 $btnXb.FontWeight = [System.Windows.FontWeights]::SemiBold
                 if ($xbAllExcluded) {
-                    $btnXb.Content = "Block Xbox button again"
+                    $btnXb.Content = (Get-UiText "Block Xbox button again")
                     $btnXb.Foreground = Get-CachedBrush "#FBBF24"
                     $btnXb.Tag = @{ Kind = "XboxButton"; Keep = $false; Targets = $xboxBtnTargets }
                 } else {
-                    $btnXb.Content = if ($xbBlocked.Count -gt 0) { "Allow Xbox button for Game Bar" } else { "Keep Xbox button on Exclusions List" }
+                    $btnXb.Content = (Get-UiTextValue $(if ($xbBlocked.Count -gt 0) { "Allow Xbox button for Game Bar" } else { "Keep Xbox button on Exclusions List" }))
                     $btnXb.Foreground = Get-CachedBrush "#4ADE80"
                     $btnXb.Tag = @{ Kind = "XboxButton"; Keep = $true; Targets = $xboxBtnTargets }
                 }
@@ -34355,11 +34796,11 @@ $ThemeResources
                 $btnSw.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
                 $btnSw.FontWeight = [System.Windows.FontWeights]::SemiBold
                 if ($swAllExcluded) {
-                    $btnSw.Content = "Block controller software again"
+                    $btnSw.Content = (Get-UiText "Block controller software again")
                     $btnSw.Foreground = Get-CachedBrush "#FBBF24"
                     $btnSw.Tag = @{ Kind = "ControllerSoftware"; Keep = $false; Targets = $swTargets }
                 } else {
-                    $btnSw.Content = "Keep controller software"
+                    $btnSw.Content = (Get-UiText "Keep controller software")
                     $btnSw.Foreground = Get-CachedBrush "#4ADE80"
                     $btnSw.Tag = @{ Kind = "ControllerSoftware"; Keep = $true; Targets = $swTargets }
                 }
@@ -34415,10 +34856,10 @@ $ThemeResources
             [void]$c5.Children.Add((New-UiText -Text "Idle XInput polling: leaving an unused controller plugged in can make some games poll all 4 XInput slots every frame. Unplugging controllers when playing with mouse & keyboard avoids that extra CPU work." -Color "#9CA3AF" -Size 11.5 -Margin "0,7,0,0"))
 
             if ($StatusMsg) {
-                $txtStatus.Text = $StatusMsg
+                $txtStatus.Text = (Get-UiTextValue $($StatusMsg))
                 $txtStatus.Foreground = Get-CachedBrush $StatusColor
             } else {
-                $txtStatus.Text = "Changes here stay in sync with your Exclusions List and Auto-Run."
+                $txtStatus.Text = (Get-UiText "Changes here stay in sync with your Exclusions List and Auto-Run.")
                 $txtStatus.Foreground = Get-CachedBrush "#9CA3AF"
             }
         } finally {
@@ -34437,14 +34878,14 @@ $ThemeResources
 # --- WINDOWS TWEAKS UI ---
 function Update-WindowsTweaksButton {
     $n = @(Get-EnabledWindowsTweaks).Count
-    $BtnWindowsTweaks.Content = if ($n -gt 0) { "Windows tweaks: $n on" } else { "Windows tweaks: Off" }
+    $BtnWindowsTweaks.Content = (Get-UiTextValue $(if ($n -gt 0) { "Windows tweaks: $n on" } else { "Windows tweaks: Off" }))
     $BtnWindowsTweaks.Foreground = Get-CachedBrush $(if ($n -gt 0) { "#4ADE80" } else { "#38BDF8" })
 }
 
 # Optional, reversible Windows tweaks (all off by default). Save applies newly ticked tweaks, re-applies any
 # ticked tweak that drifted back on, and puts unticked tweaks back the way they were recorded in undo-record.txt.
 function Show-WindowsTweaksWindow {
-    [xml]$WtXaml = @"
+    $WtXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows tweaks - ZeroHook"
@@ -34479,7 +34920,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $WtXaml))
+    [xml]$WtXaml = $WtXamlText
+    $win = (Load-ZeroHookWindow $WtXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -34561,7 +35003,7 @@ $ThemeResources
         }
 
         $stBlock = New-Object System.Windows.Controls.TextBlock
-        $stBlock.Text = $stateText
+        $stBlock.Text = (Get-UiTextValue $($stateText))
         $stBlock.FontSize = 11.5
         $stBlock.FontWeight = [System.Windows.FontWeights]::SemiBold
         $stBlock.Foreground = (Get-CachedBrush $stateColor)
@@ -34575,22 +35017,25 @@ $ThemeResources
         $tagBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $tagBlock.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
         $shortNote = [string]$prof.ShortNote
-        $nrMatch = [regex]::Match($shortNote, '(?i)needs restart')
+        # Translate the whole bracketed note first, then re-find the restart hint inside the translated text so the
+        # amber highlight still works for every language pack.
+        $fullNote = Get-UiTextValue "($shortNote)"
+        $nrMatch = [regex]::Match($fullNote, '(?i)needs restart|\u9700\u8981\u91cd\u542f')
         if ($nrMatch.Success) {
-            $rPre = New-Object System.Windows.Documents.Run ("(" + $shortNote.Substring(0, $nrMatch.Index))
+            $rPre = New-Object System.Windows.Documents.Run ($fullNote.Substring(0, $nrMatch.Index))
             $rMid = New-Object System.Windows.Documents.Run $nrMatch.Value
             $rMid.Foreground = (Get-CachedBrush "#FBBF24")
-            $rPost = New-Object System.Windows.Documents.Run ($shortNote.Substring($nrMatch.Index + $nrMatch.Length) + ")")
+            $rPost = New-Object System.Windows.Documents.Run ($fullNote.Substring($nrMatch.Index + $nrMatch.Length))
             [void]$tagBlock.Inlines.Add($rPre)
             [void]$tagBlock.Inlines.Add($rMid)
             [void]$tagBlock.Inlines.Add($rPost)
         } else {
-            $tagBlock.Text = "($shortNote)"
+            $tagBlock.Text = $fullNote
         }
         [System.Windows.Controls.DockPanel]::SetDock($tagBlock, [System.Windows.Controls.Dock]::Right)
 
         $chk = New-Object System.Windows.Controls.CheckBox
-        $chk.Content = $prof.Name
+        $chk.Content = (Get-UiTextValue $($prof.Name))
         $chk.FontSize = 13.5
         $chk.FontWeight = [System.Windows.FontWeights]::SemiBold
         $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -34603,7 +35048,7 @@ $ThemeResources
         [void]$stack.Children.Add($head)
 
         $desc = New-Object System.Windows.Controls.TextBlock
-        $desc.Text = $prof.Description
+        $desc.Text = (Get-UiTextValue $($prof.Description))
         $desc.FontSize = 12
         $desc.Foreground = (Get-CachedBrush "#D4D4D8")
         $desc.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -34613,7 +35058,7 @@ $ThemeResources
         if ($key -eq "FTH" -and $fthInfo.Supported -and $fthInfo.Readable -and @($fthInfo.Entries).Count -gt 0) {
             $extra = New-Object System.Windows.Controls.TextBlock
             $names = @($fthInfo.Entries | Select-Object -First 5 | ForEach-Object { $_.ExeName }) -join ", "
-            $extra.Text = "Currently tracked by FTH on this PC ($(@($fthInfo.Entries).Count)): $names"
+            $extra.Text = (Get-UiText "Currently tracked by FTH on this PC ($(@($fthInfo.Entries).Count)): $names")
             $extra.FontSize = 11.5
             $extra.Foreground = (Get-CachedBrush "#FBBF24")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -34647,7 +35092,7 @@ $ThemeResources
                 $curText = "Current AC setting: $curLabel"
             }
             $extra = New-Object System.Windows.Controls.TextBlock
-            $extra.Text = "Active plan: $($pObj.SchemeName)  |  $curText"
+            $extra.Text = (Get-UiText "Active plan: $($pObj.SchemeName)  |  $curText")
             $extra.FontSize = 11.5
             $extra.Foreground = (Get-CachedBrush "#93C5FD")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -34658,7 +35103,7 @@ $ThemeResources
                         elseif ($fastStartupInfo.Active) { "Current state: On (Shut down hibernates kernel/drivers; Hibernate available)" }
                         else { "Current state: Off (clean cold boots; Hibernate still available)" }
             $extra = New-Object System.Windows.Controls.TextBlock
-            $extra.Text = $fsDetail
+            $extra.Text = (Get-UiTextValue $($fsDetail))
             $extra.FontSize = 11.5
             $extra.Foreground = (Get-CachedBrush "#93C5FD")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -34677,7 +35122,7 @@ $ThemeResources
         } | ForEach-Object { $_.Name })
         if ($pending.Count -gt 0) {
             $changeWord = if ($pending.Count -eq 1) { "this change" } else { "these changes" }
-            $txtWtRestartNotice.Text = "Restart Windows after saving for $changeWord to take full effect: $($pending -join ', ')."
+            $txtWtRestartNotice.Text = (Get-UiText "Restart Windows after saving for $changeWord to take full effect: $($pending -join ', ').")
             $txtWtRestartNotice.Visibility = [System.Windows.Visibility]::Visible
         } else {
             $txtWtRestartNotice.Text = ""
@@ -34774,19 +35219,19 @@ $ThemeResources
 
 function Update-RgbProtectorButton {
     $on = [bool](Get-RgbProtectorEnabled)
-    $BtnRgbProtector.Content = "RGB protector: $(if ($on) { 'On' } else { 'Off' })"
+    $BtnRgbProtector.Content = (Get-UiText "RGB protector: $(if ($on) { 'On' } else { 'Off' })")
     $BtnRgbProtector.Foreground = Get-CachedBrush $(if ($on) { "#4ADE80" } else { "#C084FC" })
 }
 
 function Update-OcGpuToolsButton {
     if (-not $BtnOcGpuTools) { return }
     $anyOn = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
-    $BtnOcGpuTools.Content = if ($anyOn) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }
+    $BtnOcGpuTools.Content = (Get-UiTextValue $(if ($anyOn) { "OC / UV & GPU tools: On" } else { "OC / UV & GPU tools" }))
     $BtnOcGpuTools.Foreground = Get-CachedBrush $(if ($anyOn) { "#4ADE80" } else { "#38BDF8" })
 }
 
 function Show-OcGpuToolsWindow {
-    [xml]$OcXaml = @"
+    $OcXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="OC / UV &amp; GPU tools - ZeroHook"
@@ -34824,7 +35269,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $OcXaml))
+    [xml]$OcXaml = $OcXamlText
+    $win = (Load-ZeroHookWindow $OcXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -34897,14 +35343,16 @@ $ThemeResources
     $addHeading = {
         param([string]$Text, [string]$Color)
         $t = New-Object System.Windows.Controls.TextBlock
-        $t.Text = $Text; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $t.Text = (Get-UiTextValue $Text); $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
         $t.Foreground = (Get-CachedBrush $Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
         [void]$panel.Children.Add($t)
     }
     $addText = {
         param([string]$Text)
         $t = New-Object System.Windows.Controls.TextBlock
-        $t.Text = "$dotChar  $Text"
+        # Translate the sentence on its own first: looking the whole "$dotChar  $Text" string up in the language pack
+        # never matches a key stored without the bullet prefix, so long English bullets stayed untranslated.
+        $t.Text = "$dotChar  " + (Get-UiTextValue $Text)
         $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.FontSize = 12.5; $t.LineHeight = 18
         $t.Foreground = (Get-CachedBrush "#D4D4D8"); $t.Margin = [System.Windows.Thickness]::new(6, 2, 0, 4)
         [void]$panel.Children.Add($t)
@@ -34916,7 +35364,7 @@ $ThemeResources
         $warnCard.BorderThickness = [System.Windows.Thickness]::new(1); $warnCard.CornerRadius = [System.Windows.CornerRadius]::new(8)
         $warnCard.Padding = [System.Windows.Thickness]::new(12, 9, 12, 9); $warnCard.Margin = [System.Windows.Thickness]::new(0, 0, 0, 10)
         $wt = New-Object System.Windows.Controls.TextBlock
-        $wt.Text = "Multiple GPU / hardware monitors are running right now ($($activeMonTools -join ', ')). Running two tools together contends on NVAPI/I2C/SMBus sensor locks and causes heavier 1% / 0.1% low hitches - keep only one open while gaming."
+        $wt.Text = (Get-UiText "Multiple GPU / hardware monitors are running right now ($($activeMonTools -join ', ')). Running two tools together contends on NVAPI/I2C/SMBus sensor locks and causes heavier 1% / 0.1% low hitches - keep only one open while gaming.")
         $wt.TextWrapping = [System.Windows.TextWrapping]::Wrap; $wt.FontSize = 12; $wt.LineHeight = 17
         $wt.Foreground = (Get-CachedBrush "#FCD34D")
         $warnCard.Child = $wt
@@ -34924,7 +35372,7 @@ $ThemeResources
     }
 
     $autoRunNote = New-Object System.Windows.Controls.TextBlock
-    $autoRunNote.Text = "Auto-Run is currently off. Sign-in auto-close runs as part of Auto-Run (~60 s after sign-in), so turn Auto-Run on as well."
+    $autoRunNote.Text = (Get-UiText "Auto-Run is currently off. Sign-in auto-close runs as part of Auto-Run (~60 s after sign-in), so turn Auto-Run on as well.")
     $autoRunNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $autoRunNote.FontSize = 12; $autoRunNote.LineHeight = 17
     $autoRunNote.Foreground = (Get-CachedBrush "#FBBF24"); $autoRunNote.Margin = [System.Windows.Thickness]::new(2, 0, 0, 8)
     $syncAutoRunNote = {
@@ -34963,7 +35411,7 @@ $ThemeResources
         $nameRow = New-Object System.Windows.Controls.WrapPanel
         $nameRow.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $nm = New-Object System.Windows.Controls.TextBlock
-        $nm.Text = $Title; $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $nm.Text = (Get-UiTextValue $Title); $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
         $nm.Foreground = (Get-CachedBrush $(if ($Installed -or $Checked) { "#FFFFFF" } else { "#9CA3AF" }))
         $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$nameRow.Children.Add($nm)
@@ -34983,7 +35431,7 @@ $ThemeResources
                 [void]$nameRow.Children.Add($ep)
             }
         }
-        $chk.Content = $nameRow
+        $chk.Content = (Get-UiTextValue $($nameRow))
         $chk.IsChecked = $Checked
         $chk.IsEnabled = ($Installed -or $Checked)
         [System.Windows.Controls.Grid]::SetColumn($chk, 0)
@@ -34991,7 +35439,7 @@ $ThemeResources
         $right = New-Object System.Windows.Controls.StackPanel
         $right.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $right.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $lbl = New-Object System.Windows.Controls.TextBlock
-        $lbl.Text = "Min wait"; $lbl.FontSize = 11.5; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $lbl.Text = (Get-UiTextValue "Min wait"); $lbl.FontSize = 11.5; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $lbl.Foreground = (Get-CachedBrush "#9CA3AF"); $lbl.Margin = [System.Windows.Thickness]::new(8, 0, 6, 0)
         $box = New-Object System.Windows.Controls.TextBox
         $box.Text = "$WaitSec"; $box.Width = 56; $box.Height = 24; $box.MaxLength = 3
@@ -34999,7 +35447,7 @@ $ThemeResources
         $box.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Center
         $box.TextAlignment = [System.Windows.TextAlignment]::Center
         $box.IsEnabled = ($Installed -or $Checked)
-        $box.ToolTip = "Minimum seconds the app must have been running before Auto-Run closes it ($OcAutoCloseMinWait to $OcAutoCloseMaxWait)."
+        $box.ToolTip = (Get-UiText "Minimum seconds the app must have been running before Auto-Run closes it ($OcAutoCloseMinWait to $OcAutoCloseMaxWait).")
         $sec = New-Object System.Windows.Controls.TextBlock
         $sec.Text = "s"; $sec.FontSize = 11.5; $sec.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $sec.Foreground = (Get-CachedBrush "#9CA3AF"); $sec.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
@@ -35010,21 +35458,21 @@ $ThemeResources
         [void]$stack.Children.Add($topGrid)
 
         $descTb = New-Object System.Windows.Controls.TextBlock
-        $descTb.Text = $Desc; $descTb.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $descTb.Text = (Get-UiTextValue $Desc); $descTb.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $descTb.FontSize = 12; $descTb.LineHeight = 17
         $descTb.Foreground = (Get-CachedBrush "#A1A1AA"); $descTb.Margin = [System.Windows.Thickness]::new(24, 6, 0, 0)
         [void]$stack.Children.Add($descTb)
 
         if ($ExtraWarn) {
             $ewTb = New-Object System.Windows.Controls.TextBlock
-            $ewTb.Text = $ExtraWarn; $ewTb.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $ewTb.Text = (Get-UiTextValue $ExtraWarn); $ewTb.TextWrapping = [System.Windows.TextWrapping]::Wrap
             $ewTb.FontSize = 11.5; $ewTb.LineHeight = 16
             $ewTb.Foreground = (Get-CachedBrush "#FBBF24"); $ewTb.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
             [void]$stack.Children.Add($ewTb)
         }
         if ($Installed -and -not $StartupFound) {
             $stTb = New-Object System.Windows.Controls.TextBlock
-            $stTb.Text = "Startup check: no Windows startup task or shortcut detected for $Title yet - enable 'Start with Windows' inside the app if you want it to apply at boot."
+            $stTb.Text = (Get-UiText "Startup check: no Windows startup task or shortcut detected for $Title yet - enable 'Start with Windows' inside the app if you want it to apply at boot.")
             $stTb.TextWrapping = [System.Windows.TextWrapping]::Wrap; $stTb.FontSize = 11.5; $stTb.LineHeight = 16
             $stTb.Foreground = (Get-CachedBrush "#9CA3AF"); $stTb.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
             [void]$stack.Children.Add($stTb)
@@ -35068,20 +35516,20 @@ $ThemeResources
         $syncPpBtn = {
             $cur = Get-AfterburnerPowerStatus
             if ($cur.PowerPercentOn.Count -gt 0) {
-                $btnPp.Content = "Disable GPU Power percent polling"
+                $btnPp.Content = (Get-UiText "Disable GPU Power percent polling")
                 $btnPp.Foreground = (Get-CachedBrush "#FBBF24")
                 $btnPp.Tag = "disable"
-                $ppMsg.Text = "Active: $($cur.PowerPercentOn -join ', ') (can add 10+ ms GPU driver stalls)."
+                $ppMsg.Text = (Get-UiText "Active: $($cur.PowerPercentOn -join ', ') (can add 10+ ms GPU driver stalls).")
                 $ppMsg.Foreground = (Get-CachedBrush "#FBBF24")
             } elseif ($cur.DisabledByZeroHook.Count -gt 0) {
-                $btnPp.Content = "Restore GPU Power percent polling"
+                $btnPp.Content = (Get-UiText "Restore GPU Power percent polling")
                 $btnPp.Foreground = (Get-CachedBrush "#38BDF8")
                 $btnPp.Tag = "restore"
-                $ppMsg.Text = "Disabled by ZeroHook ($($cur.DisabledByZeroHook -join ', '))."
+                $ppMsg.Text = (Get-UiText "Disabled by ZeroHook ($($cur.DisabledByZeroHook -join ', ')).")
                 $ppMsg.Foreground = (Get-CachedBrush "#4ADE80")
             } else {
                 $btnPp.Visibility = [System.Windows.Visibility]::Collapsed
-                $ppMsg.Text = "GPU Power percent polling is off."
+                $ppMsg.Text = (Get-UiText "GPU Power percent polling is off.")
                 $ppMsg.Foreground = (Get-CachedBrush "#4ADE80")
             }
         }
@@ -35097,7 +35545,7 @@ $ThemeResources
                     if (-not $ok) { return }
                     $r = Invoke-SetAfterburnerPowerPercent -Disable -AllowCloseRunning
                     if (-not $r.Ok) { Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Warning -Heading "Could not update MSI Afterburner" -Text "$($r.Error)"; return }
-                    $status.Text = "Disabled Power percent polling in Profiles\MSIAfterburner.cfg."
+                    $status.Text = (Get-UiText "Disabled Power percent polling in Profiles\MSIAfterburner.cfg.")
                     $status.Foreground = (Get-CachedBrush "#4ADE80")
                 } elseif ($mode -eq "restore" -and $cur.DisabledByZeroHook.Count -gt 0) {
                     $ok = Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Question -Heading "Restore Power percent polling?" `
@@ -35106,7 +35554,7 @@ $ThemeResources
                     if (-not $ok) { return }
                     $r = Invoke-SetAfterburnerPowerPercent -AllowCloseRunning
                     if (-not $r.Ok) { Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Warning -Heading "Could not restore MSI Afterburner" -Text "$($r.Error)"; return }
-                    $status.Text = "Restored Power percent polling in Profiles\MSIAfterburner.cfg."
+                    $status.Text = (Get-UiText "Restored Power percent polling in Profiles\MSIAfterburner.cfg.")
                     $status.Foreground = (Get-CachedBrush "#38BDF8")
                 }
                 & $syncPpBtn
@@ -35150,13 +35598,13 @@ $ThemeResources
                 Set-CloseAfterburnerAtStartup -Enabled $true
                 Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Enabled MSI Afterburner auto-close after sign-in (Auto-Run)"
                 Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Enabled MSI Afterburner auto-close after sign-in (SwAutoFanControl=$($pInfo.SwAutoFanControl), StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
-                $status.Text = "Saved: MSI Afterburner will be closed automatically after sign-in (Auto-Run)."
+                $status.Text = (Get-UiText "Saved: MSI Afterburner will be closed automatically after sign-in (Auto-Run).")
                 $status.Foreground = (Get-CachedBrush "#4ADE80")
             } else {
                 Set-CloseAfterburnerAtStartup -Enabled $false
                 Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "MSI AFTERBURNER" -Detail "Disabled MSI Afterburner auto-close after sign-in"
                 Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Disabled MSI Afterburner auto-close after sign-in." -ForceTrim
-                $status.Text = "Saved: MSI Afterburner auto-close at sign-in turned off."
+                $status.Text = (Get-UiText "Saved: MSI Afterburner auto-close at sign-in turned off.")
                 $status.Foreground = (Get-CachedBrush "#9CA3AF")
             }
             & $updateHeaderPill
@@ -35175,13 +35623,13 @@ $ThemeResources
                 Set-CloseGpuTweakAtStartup -Enabled $true
                 Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Enabled ASUS GPU Tweak III auto-close after sign-in (Auto-Run)"
                 Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Enabled ASUS GPU Tweak III auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
-                $status.Text = "Saved: ASUS GPU Tweak III will be closed automatically after sign-in (Auto-Run)."
+                $status.Text = (Get-UiText "Saved: ASUS GPU Tweak III will be closed automatically after sign-in (Auto-Run).")
                 $status.Foreground = (Get-CachedBrush "#4ADE80")
             } else {
                 Set-CloseGpuTweakAtStartup -Enabled $false
                 Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "GPU TWEAK III" -Detail "Disabled ASUS GPU Tweak III auto-close after sign-in"
                 Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Disabled ASUS GPU Tweak III auto-close after sign-in." -ForceTrim
-                $status.Text = "Saved: ASUS GPU Tweak III auto-close at sign-in turned off."
+                $status.Text = (Get-UiText "Saved: ASUS GPU Tweak III auto-close at sign-in turned off.")
                 $status.Foreground = (Get-CachedBrush "#9CA3AF")
             }
             & $updateHeaderPill
@@ -35200,13 +35648,13 @@ $ThemeResources
                 Set-ClosePrecisionX1AtStartup -Enabled $true
                 Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Enabled EVGA Precision X1 auto-close after sign-in (Auto-Run)"
                 Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Enabled EVGA Precision X1 auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
-                $status.Text = "Saved: EVGA Precision X1 will be closed automatically after sign-in (Auto-Run)."
+                $status.Text = (Get-UiText "Saved: EVGA Precision X1 will be closed automatically after sign-in (Auto-Run).")
                 $status.Foreground = (Get-CachedBrush "#4ADE80")
             } else {
                 Set-ClosePrecisionX1AtStartup -Enabled $false
                 Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "EVGA PRECISION X1" -Detail "Disabled EVGA Precision X1 auto-close after sign-in"
                 Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Disabled EVGA Precision X1 auto-close after sign-in." -ForceTrim
-                $status.Text = "Saved: EVGA Precision X1 auto-close at sign-in turned off."
+                $status.Text = (Get-UiText "Saved: EVGA Precision X1 auto-close at sign-in turned off.")
                 $status.Foreground = (Get-CachedBrush "#9CA3AF")
             }
             & $updateHeaderPill
@@ -35225,13 +35673,13 @@ $ThemeResources
                 Set-CloseNvUvPlayAtStartup -Enabled $true
                 Write-ChangeLog -Action "BLOCK" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Enabled NV-UV Play auto-close after sign-in (Auto-Run)"
                 Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Enabled NV-UV Play auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
-                $status.Text = "Saved: NV-UV Play will be closed automatically after sign-in (Auto-Run)."
+                $status.Text = (Get-UiText "Saved: NV-UV Play will be closed automatically after sign-in (Auto-Run).")
                 $status.Foreground = (Get-CachedBrush "#4ADE80")
             } else {
                 Set-CloseNvUvPlayAtStartup -Enabled $false
                 Write-ChangeLog -Action "RESTORE" -Kind "SETTING" -App "NV-UV PLAY" -Detail "Disabled NV-UV Play auto-close after sign-in"
                 Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Disabled NV-UV Play auto-close after sign-in." -ForceTrim
-                $status.Text = "Saved: NV-UV Play auto-close at sign-in turned off."
+                $status.Text = (Get-UiText "Saved: NV-UV Play auto-close at sign-in turned off.")
                 $status.Foreground = (Get-CachedBrush "#9CA3AF")
             }
             & $updateHeaderPill
@@ -35261,7 +35709,7 @@ $ThemeResources
         $ih = New-Object System.Windows.Controls.StackPanel
         $ih.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $inm = New-Object System.Windows.Controls.TextBlock
-        $inm.Text = $is.Name; $inm.FontSize = 13; $inm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $inm.Text = (Get-UiTextValue $is.Name); $inm.FontSize = 13; $inm.FontWeight = [System.Windows.FontWeights]::SemiBold
         $inm.Foreground = (Get-CachedBrush $(if ($is.Found) { "#E4E4E7" } else { "#9CA3AF" }))
         $inm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$ih.Children.Add($inm)
@@ -35279,7 +35727,7 @@ $ThemeResources
         }
         [void]$ib.Children.Add($ih)
         $id = New-Object System.Windows.Controls.TextBlock
-        $id.Text = $is.Desc; $id.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $id.Text = (Get-UiTextValue $is.Desc); $id.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $id.FontSize = 12; $id.LineHeight = 17; $id.Foreground = (Get-CachedBrush "#9CA3AF")
         $id.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
         [void]$ib.Children.Add($id)
@@ -35293,10 +35741,10 @@ $ThemeResources
                 $n = 0
                 if (-not [int]::TryParse($r.Box.Text.Trim(), [ref]$n)) { $n = $DefaultOcAutoCloseWait }
                 $clamped = Set-OcAutoCloseWait -Key $r.Key -Seconds $n
-                $r.Box.Text = "$clamped"
+                $r.Box.Text = (Get-UiText "$clamped")
                 $savedMsgs += "$($r.Key) ${clamped}s"
             }
-            $status.Text = "Saved minimum wait times ($($savedMsgs -join ', '))."
+            $status.Text = (Get-UiText "Saved minimum wait times ($($savedMsgs -join ', ')).")
             $status.Foreground = (Get-CachedBrush "#4ADE80")
         }
     })
@@ -35457,7 +35905,7 @@ function Invoke-MoveRgbAppToProtector {
 }
 
 function Show-RgbProtectorWindow {
-    [xml]$RgbXaml = @"
+    $RgbXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="RGB protector - ZeroHook"
@@ -35497,7 +35945,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $RgbXaml))
+    [xml]$RgbXaml = $RgbXamlText
+    $win = (Load-ZeroHookWindow $RgbXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -35512,17 +35961,17 @@ $ThemeResources
     $onBox.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10)
     $onStack = New-Object System.Windows.Controls.StackPanel
     $chkOn = New-Object System.Windows.Controls.CheckBox
-    $chkOn.Content = "Turn on RGB protector"; $chkOn.FontSize = 14; $chkOn.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $chkOn.Content = (Get-UiTextValue "Turn on RGB protector"); $chkOn.FontSize = 14; $chkOn.FontWeight = [System.Windows.FontWeights]::SemiBold
     $chkOn.IsChecked = [bool](Get-RgbProtectorEnabled)
     $onNote = New-Object System.Windows.Controls.TextBlock
     $onNote.FontSize = 11.5; $onNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $onNote.Margin = [System.Windows.Thickness]::new(26, 3, 0, 0)
     $setOnNote = {
         $hasTask = [bool](Get-AccountAutoRunTask)
         if ($chkOn.IsChecked -and -not $hasTask) {
-            $onNote.Text = "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well."
+            $onNote.Text = (Get-UiText "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well.")
             $onNote.Foreground = (Get-CachedBrush "#FBBF24")
         } else {
-            $onNote.Text = if ($chkOn.IsChecked) { "On: the apps ticked below are started at sign-in." } else { "Off: your RGB apps stay blocked and are not started at sign-in." }
+            $onNote.Text = (Get-UiTextValue $(if ($chkOn.IsChecked) { "On: the apps ticked below are started at sign-in." } else { "Off: your RGB apps stay blocked and are not started at sign-in." }))
             $onNote.Foreground = (Get-CachedBrush "#9CA3AF")
         }
     }
@@ -35540,14 +35989,16 @@ $ThemeResources
     $addHeading = {
         param([string]$Text, [string]$Color)
         $t = New-Object System.Windows.Controls.TextBlock
-        $t.Text = $Text; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $t.Text = (Get-UiTextValue $Text); $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold
         $t.Foreground = (Get-CachedBrush $Color); $t.Margin = [System.Windows.Thickness]::new(0, 14, 0, 6)
         [void]$panel.Children.Add($t)
     }
     $addText = {
         param([string]$Text)
         $t = New-Object System.Windows.Controls.TextBlock
-        $t.Text = "$dotChar  $Text"
+        # Translate the sentence on its own first: looking the whole "$dotChar  $Text" string up in the language pack
+        # never matches a key stored without the bullet prefix, so long English bullets stayed untranslated.
+        $t.Text = "$dotChar  " + (Get-UiTextValue $Text)
         $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.FontSize = 13; $t.LineHeight = 19
         $t.Foreground = (Get-CachedBrush "#D4D4D8"); $t.Margin = [System.Windows.Thickness]::new(6, 2, 0, 4)
         [void]$panel.Children.Add($t)
@@ -35587,7 +36038,7 @@ $ThemeResources
         if ($ticked -contains "SIGNALRGB" -and $ticked -contains "OPENRGB") {
             $notes += "SignalRGB and OpenRGB both control the same RGB devices, so whichever sets the lighting last wins and the other may report a conflict. Keep only one ticked unless each one handles different devices."
         }
-        $conflictNote.Text = $notes -join "`n`n"
+        $conflictNote.Text = (Get-UiTextValue $($notes -join "`n`n"))
         $conflictNote.Visibility = if ($notes.Count) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
     }
     # Fills one app's status line, adding a [Move to RGB protector] link when it is on the Exclusions List
@@ -35613,7 +36064,7 @@ $ThemeResources
                 Invoke-UiAction "RGB protector: move kept app" {
                     $res = Invoke-MoveRgbAppToProtector -Key $targetRow.Key
                     if ($res.Reason) {
-                        $status.Text = $res.Reason
+                        $status.Text = (Get-UiTextValue $($res.Reason))
                         $status.Foreground = (Get-CachedBrush "#FBBF24")
                         return
                     }
@@ -35633,13 +36084,13 @@ $ThemeResources
                     $statusMsg = if ($chkOn.IsChecked) { "$($targetRow.Name) moved to RGB protector and ticked." }
                                  else { "$($targetRow.Name) moved to RGB protector and ticked. Turn on RGB protector at the top to use it at sign-in." }
                     if ($res.StillRunning) { $statusMsg += " Close it before clicking Test now." }
-                    $status.Text = $statusMsg
+                    $status.Text = (Get-UiTextValue $($statusMsg))
                     $status.Foreground = (Get-CachedBrush "#4ADE80")
                 }
             })
             [void]$Row.Info.Inlines.Add($moveLink)
         } else {
-            $Row.Info.Text = Get-RgbProtectorAppStatus $App
+            $Row.Info.Text = (Get-UiTextValue $(Get-RgbProtectorAppStatus $App))
         }
     }
     # Apps found on this PC first; apps that aren't installed are shown unticked and greyed out below them
@@ -35660,11 +36111,11 @@ $ThemeResources
         $nameRow = New-Object System.Windows.Controls.StackPanel
         $nameRow.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $nameText = New-Object System.Windows.Controls.TextBlock
-        $nameText.Text = $a.Name; $nameText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $nameText.Text = (Get-UiTextValue $a.Name); $nameText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$nameRow.Children.Add($nameText)
         $pill = if ($a.Profile.Tested) { New-UiPill -Text "TESTED" -Background "#14532D" -Foreground "#4ADE80" -Width 64 } else { New-UiPill -Text "SHOULD WORK" -Background "#27272A" -Foreground "#A1A1AA" -Width 94 }
         $pill.Margin = [System.Windows.Thickness]::new(10, 2, 0, 0); $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $pill.ToolTip = if ($a.Profile.Tested) { "Confirmed working on real PCs." } else { "Should work the same way, but hasn't been confirmed on a real PC yet. Use Test now to check." }
+        $pill.ToolTip = (Get-UiTextValue $(if ($a.Profile.Tested) { "Confirmed working on real PCs." } else { "Should work the same way, but hasn't been confirmed on a real PC yet. Use Test now to check." }))
         [void]$nameRow.Children.Add($pill)
         $chk.Content = $nameRow; $chk.IsChecked = ($a.Selected -and $a.Installed); $chk.IsEnabled = $a.Installed
         $chk.FontSize = 13.5; $chk.FontWeight = [System.Windows.FontWeights]::SemiBold
@@ -35674,14 +36125,14 @@ $ThemeResources
         $right = New-Object System.Windows.Controls.StackPanel
         $right.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $right.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
         $lbl = New-Object System.Windows.Controls.TextBlock
-        $lbl.Text = "Close after"; $lbl.FontSize = 12; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $lbl.Text = (Get-UiTextValue "Close after"); $lbl.FontSize = 12; $lbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $lbl.Foreground = (Get-CachedBrush "#9CA3AF"); $lbl.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
         $box = New-Object System.Windows.Controls.TextBox
         $box.Text = "$($a.Wait)"; $box.Width = 56; $box.Height = 24; $box.MaxLength = 3
         $box.Padding = [System.Windows.Thickness]::new(2, 0, 2, 0)
         $box.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Center
         $box.TextAlignment = [System.Windows.TextAlignment]::Center; $box.IsEnabled = $a.Installed
-        $box.ToolTip = "Seconds the app gets to set your lighting ($RgbProtectorMinWait to $RgbProtectorMaxWait). Raise it if your lights are not set in time."
+        $box.ToolTip = (Get-UiText "Seconds the app gets to set your lighting ($RgbProtectorMinWait to $RgbProtectorMaxWait). Raise it if your lights are not set in time.")
         $sec = New-Object System.Windows.Controls.TextBlock
         $sec.Text = "s"; $sec.FontSize = 12; $sec.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $sec.Foreground = (Get-CachedBrush "#9CA3AF"); $sec.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
@@ -35700,7 +36151,7 @@ $ThemeResources
                 Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($keys)
                 Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "RGB protector apps: $(if ($keys.Count) { $keys -join ', ' } else { 'none' })."
                 $shown = @($rows | Where-Object { $_.Installed -and $_.Check.IsChecked } | ForEach-Object { $_.Name })
-                $status.Text = "Saved: $(if ($shown.Count) { $shown -join ', ' } else { 'no apps ticked' })."
+                $status.Text = (Get-UiText "Saved: $(if ($shown.Count) { $shown -join ', ' } else { 'no apps ticked' }).")
                 $status.Foreground = (Get-CachedBrush "#4ADE80")
             }
         })
@@ -35712,14 +36163,17 @@ $ThemeResources
     if ($Script:UserContext.Other -and @($allApps | Where-Object { $_.Installed -and $_.Launch }).Count) {
         $noAdminApps = @($allApps | Where-Object { $_.Installed -and (Test-RgbAppNeedsAdminForAccount $_) } | ForEach-Object { $_.Name })
         $noAdminNote = New-Object System.Windows.Controls.TextBlock
-        $noAdminNote.Text = "This Windows account has no admin rights. An RGB app whose program needs them can't be started for it, so ZeroHook skips that app and its lighting isn't set.$(if ($noAdminApps.Count) { " Here that is $($noAdminApps -join ', ')." }) Test now shows what was skipped."
+        $noAdminText = (Get-UiTextValue "This Windows account has no admin rights. An RGB app whose program needs them can't be started for it, so ZeroHook skips that app and its lighting isn't set.")
+        if ($noAdminApps.Count) { $noAdminText += " " + (Get-UiTextValue "Here that is $($noAdminApps -join ', ').") }
+        $noAdminText += " " + (Get-UiTextValue "Test now shows what was skipped.")
+        $noAdminNote.Text = $noAdminText
         $noAdminNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $noAdminNote.FontSize = 12; $noAdminNote.LineHeight = 17
         $noAdminNote.Foreground = (Get-CachedBrush "#FBBF24"); $noAdminNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
         [void]$panel.Children.Add($noAdminNote)
     }
     if (@($allApps | Where-Object { $_.Key -eq "MSI" -and $_.Installed -and -not (Test-RgbAppNeedsAdminForAccount $_) }).Count) {
         $msiNote = New-Object System.Windows.Controls.TextBlock
-        $msiNote.Text = $RgbMsiNote
+        $msiNote.Text = (Get-UiTextValue $($RgbMsiNote))
         $msiNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $msiNote.FontSize = 12; $msiNote.LineHeight = 17
         $msiNote.Foreground = (Get-CachedBrush "#9CA3AF"); $msiNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
         [void]$panel.Children.Add($msiNote)
@@ -35728,7 +36182,7 @@ $ThemeResources
     # RGB apps RGB protector doesn't start, with the reason, so nobody thinks they were forgotten (no tick box)
     & $addHeading "OTHER RGB APPS" "#9CA3AF"
     $infoIntro = New-Object System.Windows.Controls.TextBlock
-    $infoIntro.Text = "RGB protector doesn't start these. Here's why, and what to do instead."
+    $infoIntro.Text = (Get-UiText "RGB protector doesn't start these. Here's why, and what to do instead.")
     $infoIntro.TextWrapping = [System.Windows.TextWrapping]::Wrap; $infoIntro.FontSize = 12.5
     $infoIntro.Foreground = (Get-CachedBrush "#D4D4D8"); $infoIntro.Margin = [System.Windows.Thickness]::new(6, 0, 0, 6)
     [void]$panel.Children.Add($infoIntro)
@@ -35749,30 +36203,30 @@ $ThemeResources
         $infoHead = New-Object System.Windows.Controls.StackPanel
         $infoHead.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $nm = New-Object System.Windows.Controls.TextBlock
-        $nm.Text = $ia.Name; $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $nm.Text = (Get-UiTextValue $ia.Name); $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
         $nm.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#E4E4E7" } else { "#9CA3AF" })); $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$infoHead.Children.Add($nm)
         $kc = $kindColors[$ia.Kind]
         $kp = New-UiPill -Text $ia.Kind -Background $kc.Bg -Foreground $kc.Fg -Width 96
-        $kp.Margin = [System.Windows.Thickness]::new(10, 2, 0, 0); $kp.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $kp.ToolTip = $kc.Tip
+        $kp.Margin = [System.Windows.Thickness]::new(10, 2, 0, 0); $kp.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $kp.ToolTip = (Get-UiTextValue $kc.Tip)
         [void]$infoHead.Children.Add($kp)
         $fd = New-Object System.Windows.Controls.TextBlock
-        $fd.Text = if ($ir.Found) { "Found on this PC" } else { "Not found on this PC" }
+        $fd.Text = (Get-UiTextValue $(if ($ir.Found) { "Found on this PC" } else { "Not found on this PC" }))
         $fd.FontSize = 11.5; $fd.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0); $fd.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $fd.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#4ADE80" } else { "#6B7280" }))
         [void]$infoHead.Children.Add($fd)
         [void]$infoBox.Children.Add($infoHead)
         $why = New-Object System.Windows.Controls.TextBlock
-        $why.Text = $ia.Text; $why.TextWrapping = [System.Windows.TextWrapping]::Wrap; $why.FontSize = 12; $why.LineHeight = 17
+        $why.Text = (Get-UiTextValue $ia.Text); $why.TextWrapping = [System.Windows.TextWrapping]::Wrap; $why.FontSize = 12; $why.LineHeight = 17
         $why.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#A1A1AA" } else { "#71717A" })); $why.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
         [void]$infoBox.Children.Add($why)
         # Opt-in block for an app ZeroHook leaves alone by default (NZXT CAM)
         if ($ia.OptKey -and $ir.Found) {
             $optChk = New-Object System.Windows.Controls.CheckBox
-            $optChk.Content = $OptionalBlockCategories[$ia.OptKey].Label
+            $optChk.Content = (Get-UiTextValue $($OptionalBlockCategories[$ia.OptKey].Label))
             $optChk.IsChecked = [bool](Get-OptionalCategoryEnabled $ia.OptKey)
             $optChk.FontSize = 12.5; $optChk.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
-            $optChk.ToolTip = "Blocks it from starting with Windows, like the other RGB apps. Untick to put it back."
+            $optChk.ToolTip = (Get-UiText "Blocks it from starting with Windows, like the other RGB apps. Untick to put it back.")
             $optChk.Tag = $ia.OptKey
             $optChk.Add_Click({
                 param($sender, $eventArgs)
@@ -35791,7 +36245,7 @@ $ThemeResources
                     }
                     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
                     Update-Dashboard -Filter "NONE" -RefreshKinds @(Get-OptionalCategoryKinds -Key $key)
-                    $status.Text = "Saved: $($OptionalBlockCategories[$key].Label) $(if ($on) { 'on' } else { 'off' })."
+                    $status.Text = (Get-UiText "Saved: $($OptionalBlockCategories[$key].Label) $(if ($on) { 'on' } else { 'off' }).")
                     $status.Foreground = (Get-CachedBrush "#4ADE80")
                 }
             })
@@ -35807,7 +36261,7 @@ $ThemeResources
             $n = 0
             if (-not [int]::TryParse($r.Box.Text.Trim(), [ref]$n)) { $n = [int]$RgbProtectorProfiles[$r.Key].Wait }
             $n = [Math]::Max($RgbProtectorMinWait, [Math]::Min($RgbProtectorMaxWait, $n))
-            $r.Box.Text = "$n"
+            $r.Box.Text = (Get-UiText "$n")
             Save-ZeroHookSetting -Name "RgbWait_$($r.Key)" -Value $n
         }
         Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($keys)
@@ -35817,7 +36271,7 @@ $ThemeResources
     $win.FindName("BtnRgbSave").Add_Click({
         Invoke-UiAction "Save RGB protector apps" {
             & $save
-            $status.Text = "Saved."
+            $status.Text = (Get-UiText "Saved.")
             $status.Foreground = (Get-CachedBrush "#4ADE80")
         }
     })
@@ -35826,7 +36280,7 @@ $ThemeResources
         Invoke-UiAction "Test RGB protector" {
             # One test at a time: one started before this window was closed and opened again may still be running
             if ($Script:RgbTestProc -and -not $Script:RgbTestProc.HasExited) {
-                $status.Text = "A test is still running. Wait until it has closed the apps, then try again."
+                $status.Text = (Get-UiText "A test is still running. Wait until it has closed the apps, then try again.")
                 $status.Foreground = (Get-CachedBrush "#FBBF24")
                 return
             }
@@ -35845,7 +36299,7 @@ $ThemeResources
                 $proc = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$($hostInfo.SourceScriptPath)`" -RgbTest" -WindowStyle Hidden -PassThru -ErrorAction Stop
             }
             $btnTest.IsEnabled = $false
-            $status.Text = "Testing: watch your lights. ZeroHook closes the apps after up to $maxWait s."
+            $status.Text = (Get-UiText "Testing: watch your lights. ZeroHook closes the apps after up to $maxWait s.")
             $status.Foreground = (Get-CachedBrush "#C084FC")
             Clear-Log "ACTIVITY LOG - RGB PROTECTOR TEST"
             Add-Log -Badge "[TEST] " -Message "Starting $(@($chosen | ForEach-Object { $_.Name }) -join ', '). They are closed again after up to $maxWait s." -BadgeColor "Purple"
@@ -35889,7 +36343,7 @@ $ThemeResources
                         $statusText = "Test finished. Your lights now show what you will get after sign-in."; $statusColor = "#4ADE80"
                         if ($failed) { $statusText = "Test finished with $failed problem(s). See the activity log."; $statusColor = "#F87171" }
                         elseif ($appliedCount -eq 0) { $statusText = "Nothing was tested. See the activity log."; $statusColor = "#FBBF24" }
-                        $status.Text = $statusText
+                        $status.Text = (Get-UiTextValue $($statusText))
                         $status.Foreground = (Get-CachedBrush $statusColor)
                         $btnTest.IsEnabled = $true
                     } catch { }
@@ -35918,7 +36372,7 @@ function Show-DefenderBanner {
     # A message can hold a path: the user name is hidden as in the lists, unless the user chose to show it
     $Script:DefBannerReplacedByAction = $true
     $Script:DefenderBannerMessage = $Message
-    $TxtDefBanner.Text = (Get-UserNameDisplayText $Message)
+    $TxtDefBanner.Text = (Get-UiTextValue $((Get-UserNameDisplayText $Message)))
     $DefBanner.BorderBrush = Get-CachedBrush $borderHex
     $DefBanner.Visibility = [System.Windows.Visibility]::Visible
 }
@@ -35936,7 +36390,7 @@ function New-DefenderCompactPill {
     $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $pill.Background = Get-CachedBrush $Background
     $lbl = New-Object System.Windows.Controls.TextBlock
-    $lbl.Text = $Text
+    $lbl.Text = (Get-UiTextValue $($Text))
     $lbl.FontSize = 10
     $lbl.FontWeight = [System.Windows.FontWeights]::Bold
     $lbl.Foreground = Get-CachedBrush $Foreground
@@ -36147,7 +36601,7 @@ function Show-GameExecutablesWindow {
         return
     }
 
-    [xml]$ExeXaml = @"
+    $ExeXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Game Executables - Defender Exclusions"
@@ -36197,12 +36651,13 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $ExeXaml))
+    [xml]$ExeXaml = $ExeXamlText
+    $win = (Load-ZeroHookWindow $ExeXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
 
-    $win.FindName("TxtExeTitle").Text = "$GameName - Executables"
+    $win.FindName("TxtExeTitle").Text = (Get-UiText "$GameName - Executables")
     $win.FindName("TxtExePath").Text  = (Get-UserNameDisplayText $GamePath)
     $win.FindName("TxtExePath").ToolTip = (Get-UserNameDisplayText $GamePath)
     $panel = $win.FindName("ExeListPanel")
@@ -36242,19 +36697,19 @@ $ThemeResources
             $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $lblStack = New-Object System.Windows.Controls.StackPanel
             $nameLine = New-Object System.Windows.Controls.TextBlock
-            $nameLine.Text = "$($exe.Name)  ($($exe.SizeMB) MB)"
+            $nameLine.Text = (Get-UiText "$($exe.Name)  ($($exe.SizeMB) MB)")
             $nameLine.FontSize = 13
             $nameLine.FontWeight = [System.Windows.FontWeights]::SemiBold
             $nameLine.Foreground = (Get-CachedBrush "#F4F4F5")
             $relLine = New-Object System.Windows.Controls.TextBlock
-            $relLine.Text = $exe.RelativePath
+            $relLine.Text = (Get-UiTextValue $($exe.RelativePath))
             $relLine.FontSize = 11
             $relLine.Foreground = (Get-CachedBrush "#9CA3AF")
             $relLine.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-            $relLine.ToolTip = (Get-UserNameDisplayText $exe.FullPath)
+            $relLine.ToolTip = (Get-UiTextValue $((Get-UserNameDisplayText $exe.FullPath)))
             [void]$lblStack.Children.Add($nameLine)
             [void]$lblStack.Children.Add($relLine)
-            $chk.Content = $lblStack
+            $chk.Content = (Get-UiTextValue $($lblStack))
             [void]$dp.Children.Add($chk)
 
             $rowBorder.Child = $dp
@@ -36270,7 +36725,7 @@ $ThemeResources
 
     $win.FindName("BtnExeBrowse").Add_Click({
         $dlg = New-Object Microsoft.Win32.OpenFileDialog
-        $dlg.Title = "Choose executable for $GameName"
+        $dlg.Title = (Get-UiText "Choose executable for $GameName")
         $dlg.Filter = "Game executables (*.exe)|*.exe"
         $dlg.Multiselect = $true
         $dlg.CheckFileExists = $true
@@ -36386,7 +36841,7 @@ function Show-DefenderGameExecutablesPicker {
         })
     }
 
-    [xml]$GexXaml = @"
+    $GexXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Exclude Game Executables - Defender Exclusions"
@@ -36431,7 +36886,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $GexXaml))
+    [xml]$GexXaml = $GexXamlText
+    $win = (Load-ZeroHookWindow $GexXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -36448,9 +36904,9 @@ $ThemeResources
 
     $updateCount = {
         $ticked = @($rows | Where-Object { $_.Check.IsChecked }).Count
-        $btnApply.Content = if ($ticked -gt 0) { "Exclude ticked ($ticked)" } else { "Exclude ticked" }
+        $btnApply.Content = (Get-UiTextValue $(if ($ticked -gt 0) { "Exclude ticked ($ticked)" } else { "Exclude ticked" }))
         $btnApply.IsEnabled = ($ticked -gt 0)
-        $txtCount.Text = "$ticked of $($rows.Count) ticked"
+        $txtCount.Text = (Get-UiText "$ticked of $($rows.Count) ticked")
     }
 
     $sections = @(
@@ -36472,7 +36928,7 @@ $ThemeResources
             if ($entry.Group -eq 1) { [void]$pills.Children.Add((New-DefenderCompactPill "EXE EXCLUDED" "#14351F" "#4ADE80")) }
             if ($entry.FolderExcluded) { [void]$pills.Children.Add((New-DefenderCompactPill "FOLDER EXCLUDED" "#0F293A" "#38BDF8")) }
             $nameTb = New-Object System.Windows.Controls.TextBlock
-            $nameTb.Text = $entry.Name
+            $nameTb.Text = (Get-UiTextValue $($entry.Name))
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
             $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
@@ -36487,14 +36943,14 @@ $ThemeResources
             $lineTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
             if ($null -ne $entry.Exe) {
                 $moreText = if ($entry.More -gt 0) { "   +$($entry.More) more .exe in this game" } else { "" }
-                $lineTb.Text = "$($entry.Exe.RelativePath)  ($($entry.Exe.SizeMB) MB)$moreText"
-                $lineTb.ToolTip = (Get-UserNameDisplayText $entry.Exe.FullPath)
+                $lineTb.Text = (Get-UiText "$($entry.Exe.RelativePath)  ($($entry.Exe.SizeMB) MB)$moreText")
+                $lineTb.ToolTip = (Get-UiTextValue $((Get-UserNameDisplayText $entry.Exe.FullPath)))
             } else {
-                $lineTb.Text = "No game .exe was found in $(Get-UserNameDisplayText $entry.GamePath). Use this game's Executables button and Browse .exe... to choose one."
-                $lineTb.ToolTip = (Get-UserNameDisplayText $entry.GamePath)
+                $lineTb.Text = (Get-UiText "No game .exe was found in $(Get-UserNameDisplayText $entry.GamePath). Use this game's Executables button and Browse .exe... to choose one.")
+                $lineTb.ToolTip = (Get-UiTextValue $((Get-UserNameDisplayText $entry.GamePath)))
             }
             [void]$info.Children.Add($lineTb)
-            $chk.Content = $info
+            $chk.Content = (Get-UiTextValue $($info))
 
             if ($entry.Group -eq 0) {
                 $chk.Add_Click({ & $updateCount })
@@ -36511,8 +36967,8 @@ $ThemeResources
     # Quick select: one button that ticks every game that can be ticked, left out when there is none
     if ($rows.Count -gt 0) {
         $button = New-Object System.Windows.Controls.Button
-        $button.Content = "All games ($($rows.Count))"
-        $button.ToolTip = "Tick every game whose executable isn't excluded yet"
+        $button.Content = (Get-UiText "All games ($($rows.Count))")
+        $button.ToolTip = (Get-UiText "Tick every game whose executable isn't excluded yet")
         $button.Height = 28
         $button.FontSize = 12
         $button.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
@@ -36621,7 +37077,7 @@ function Show-DefenderProcessExclusionWindow {
     $procAlready   = $state.ProcessLookup.Contains($normExe)
     $fileAlready   = $state.PathLookup.Contains($normExe)
 
-    [xml]$ProcXaml = @"
+    $ProcXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Exclude Running Game in Defender - ZeroHook"
@@ -36662,12 +37118,13 @@ $ThemeResources
     </StackPanel>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $ProcXaml))
+    [xml]$ProcXaml = $ProcXamlText
+    $win = (Load-ZeroHookWindow $ProcXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
 
-    $win.FindName("TxtDpTitle").Text = "Defender Exclusions - $ProcessName"
+    $win.FindName("TxtDpTitle").Text = (Get-UiText "Defender Exclusions - $ProcessName")
     $chkFolder = $win.FindName("ChkDpFolder")
     $txtFPath  = $win.FindName("TxtDpFolderPath")
     $txtFNote  = $win.FindName("TxtDpFolderNote")
@@ -36681,43 +37138,43 @@ $ThemeResources
     $notGame = [string]::IsNullOrWhiteSpace($gameStore) -or ($ProcessName -in $LauncherProcesses)
     if ($notGame) {
         $txtNotGame = $win.FindName("TxtDpNotGame")
-        $txtNotGame.Text = "$ProcessName isn't one of your detected games. Only exclude it if it is a game. For another program, such as a browser, an exclusion means Defender stops checking the files it opens and saves."
+        $txtNotGame.Text = (Get-UiText "$ProcessName isn't one of your detected games. Only exclude it if it is a game. For another program, such as a browser, an exclusion means Defender stops checking the files it opens and saves.")
         $txtNotGame.Visibility = [System.Windows.Visibility]::Visible
     }
     $folderDbg = if (-not $folderCheck.Allowed) { "can't be excluded" } elseif ($folderAlready) { "already excluded" } elseif ($folderCovered) { "inside an excluded folder" } else { "can be excluded" }
     $exeDbg = if (-not $exeCheck.Allowed) { "can't be excluded" } elseif ($procAlready) { "already excluded" } else { "can be excluded" }
     Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Defender Exclude dialog for $ProcessName | exe=$normExe ($exeDbg) | folder=$gameFolder ($folderDbg) | detected game=$(if ($gameStore) { $gameStore } else { 'no' })$(if ($xboxGame) { ' (matched by its Xbox package)' }) | warning shown=$notGame"
 
-    $chkFolder.Content = "Exclude the game's folder"
-    $txtFPath.Text = if ($gameFolder) { Get-UserNameDisplayText $gameFolder } else { "(No game folder found)" }
+    $chkFolder.Content = (Get-UiText "Exclude the game's folder")
+    $txtFPath.Text = (Get-UiTextValue $(if ($gameFolder) { Get-UserNameDisplayText $gameFolder } else { "(No game folder found)" }))
     if (-not $folderCheck.Allowed) {
         $chkFolder.IsEnabled = $false; $chkFolder.IsChecked = $false
-        $txtFNote.Text = (Get-UserNameDisplayText $folderCheck.Reason)
+        $txtFNote.Text = (Get-UiTextValue $((Get-UserNameDisplayText $folderCheck.Reason)))
     } elseif ($folderAlready) {
         $chkFolder.IsEnabled = $false; $chkFolder.IsChecked = $true
-        $txtFNote.Text = "Already excluded in Windows Defender."
+        $txtFNote.Text = (Get-UiText "Already excluded in Windows Defender.")
     } elseif ($folderCovered) {
         $chkFolder.IsEnabled = $false; $chkFolder.IsChecked = $true
-        $txtFNote.Text = "Already excluded: it is inside $(Get-UserNameDisplayText $folderCovered)"
+        $txtFNote.Text = (Get-UiText "Already excluded: it is inside $(Get-UserNameDisplayText $folderCovered)")
     } else {
         $chkFolder.IsChecked = $true
-        $txtFNote.Text = "Defender stops scanning every file in this folder and its subfolders."
+        $txtFNote.Text = (Get-UiText "Defender stops scanning every file in this folder and its subfolders.")
     }
 
-    $chkProc.Content = "Exclude the game's executable (as a process)"
-    $txtEPath.Text = (Get-UserNameDisplayText $normExe)
+    $chkProc.Content = (Get-UiText "Exclude the game's executable (as a process)")
+    $txtEPath.Text = (Get-UiTextValue $((Get-UserNameDisplayText $normExe)))
     if (-not $exeCheck.Allowed) {
         $chkProc.IsEnabled = $false; $chkProc.IsChecked = $false
         $chkEFile.IsEnabled = $false; $chkEFile.IsChecked = $false
-        $txtPNote.Text = (Get-UserNameDisplayText $exeCheck.Reason)
+        $txtPNote.Text = (Get-UiTextValue $((Get-UserNameDisplayText $exeCheck.Reason)))
     } elseif ($procAlready) {
         $chkProc.IsEnabled = $false; $chkProc.IsChecked = $true
-        $txtPNote.Text = if ($fileAlready) { "Already excluded, as a process and as a file." } else { "Already excluded as a process." }
+        $txtPNote.Text = (Get-UiTextValue $(if ($fileAlready) { "Already excluded, as a process and as a file." } else { "Already excluded as a process." }))
         $chkEFile.IsChecked = $fileAlready
         if ($fileAlready -or $folderAlready -or $folderCovered) { $chkEFile.IsEnabled = $false }
     } else {
         $chkProc.IsChecked = $true
-        $txtPNote.Text = "Defender stops scanning the files this game opens while it runs, such as shader caches and saves."
+        $txtPNote.Text = (Get-UiText "Defender stops scanning the files this game opens while it runs, such as shader caches and saves.")
         $chkEFile.IsChecked = [bool]$ChkDefAlsoExcludeFile.IsChecked
     }
 
@@ -36792,7 +37249,7 @@ function Show-DefenderRunningGamePicker {
         return
     }
 
-    [xml]$PickXaml = @"
+    $PickXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Pick Running Game - Defender Exclusions"
@@ -36825,7 +37282,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $PickXaml))
+    [xml]$PickXaml = $PickXamlText
+    $win = (Load-ZeroHookWindow $PickXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -36838,7 +37296,7 @@ $ThemeResources
         $dp = New-Object System.Windows.Controls.DockPanel
 
         $btn = New-Object System.Windows.Controls.Button
-        $btn.Content = "Select"
+        $btn.Content = (Get-UiText "Select")
         $btn.Height = 26
         $btn.Padding = New-Object System.Windows.Thickness(12, 0, 12, 0)
         $btn.FontSize = 11.5
@@ -36861,7 +37319,7 @@ $ThemeResources
         }
         $nameTb = New-Object System.Windows.Controls.TextBlock
         $titleSuffix = if ($it.Title -and $it.Title -ne $it.Name) { " - $($it.Title)" } else { "" }
-        $nameTb.Text = "$($it.Name) (PID $($it.Id))$titleSuffix"
+        $nameTb.Text = (Get-UiText "$($it.Name) (PID $($it.Id))$titleSuffix")
         $nameTb.FontSize = 12.5
         $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
         $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
@@ -36870,11 +37328,11 @@ $ThemeResources
         [void]$info.Children.Add($topLine)
 
         $pathTb = New-Object System.Windows.Controls.TextBlock
-        $pathTb.Text = (Get-UserNameDisplayText $it.Path)
+        $pathTb.Text = (Get-UiTextValue $((Get-UserNameDisplayText $it.Path)))
         $pathTb.FontSize = 11
         $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
         $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-        $pathTb.ToolTip = (Get-UserNameDisplayText $it.Path)
+        $pathTb.ToolTip = (Get-UiTextValue $((Get-UserNameDisplayText $it.Path)))
         $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
         [void]$info.Children.Add($pathTb)
 
@@ -36930,7 +37388,7 @@ function Render-DefenderGamesPanel {
         }
     }
 
-    $TxtDefGamesHeader.Text = "DETECTED GAMES & LIBRARIES ($($shownLibs.Count) libraries, $($shownGames.Count) games)"
+    $TxtDefGamesHeader.Text = (Get-UiText "DETECTED GAMES & LIBRARIES ($($shownLibs.Count) libraries, $($shownGames.Count) games)")
 
     # Section 1: Game library root folders
     if ($shownLibs.Count -gt 0) {
@@ -36942,7 +37400,7 @@ function Render-DefenderGamesPanel {
         })
         if ($unexcludedLibs.Count -gt 0) {
             $btnAllLibs = New-Object System.Windows.Controls.Button
-            $btnAllLibs.Content = "Exclude All Libraries ($($unexcludedLibs.Count))"
+            $btnAllLibs.Content = (Get-UiText "Exclude All Libraries ($($unexcludedLibs.Count))")
             $btnAllLibs.Height = 24
             $btnAllLibs.FontSize = 11
             $btnAllLibs.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
@@ -37055,7 +37513,7 @@ function Render-DefenderGamesPanel {
             elseif ($coveredBy) { [void]$top.Children.Add((New-DefenderCompactPill "IN EXCLUDED FOLDER" "#0F293A" "#38BDF8")) }
             $titleTb = New-Object System.Windows.Controls.TextBlock
             $gameWord = if ($lib.GameCount -eq 1) { "1 game" } else { "$($lib.GameCount) games" }
-            $titleTb.Text = "$($lib.Name)  ($gameWord)"
+            $titleTb.Text = (Get-UiText "$($lib.Name)  ($gameWord)")
             $titleTb.FontSize = 12.5; $titleTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $titleTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $titleTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($titleTb)
@@ -37130,12 +37588,12 @@ function Render-DefenderGamesPanel {
         $gamesHead.Margin = New-Object System.Windows.Thickness(2, 8, 6, 6)
         if ($canModify) {
             $btnAllExes = New-Object System.Windows.Controls.Button
-            $btnAllExes.Content = "Exclude Game Executables..."
+            $btnAllExes.Content = (Get-UiText "Exclude Game Executables...")
             $btnAllExes.Height = 24
             $btnAllExes.FontSize = 11
             $btnAllExes.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
             $btnAllExes.Foreground = (Get-CachedBrush "#38BDF8")
-            $btnAllExes.ToolTip = "Lists these games with their most likely .exe, for you to tick the ones to exclude"
+            $btnAllExes.ToolTip = (Get-UiText "Lists these games with their most likely .exe, for you to tick the ones to exclude")
             $btnAllExes.Tag = $shownGames.ToArray()
             [System.Windows.Controls.DockPanel]::SetDock($btnAllExes, [System.Windows.Controls.Dock]::Right)
             $btnAllExes.Add_Click({
@@ -37172,12 +37630,12 @@ function Render-DefenderGamesPanel {
             [System.Windows.Controls.DockPanel]::SetDock($actions, [System.Windows.Controls.Dock]::Right)
 
             $btnExes = New-Object System.Windows.Controls.Button
-            $btnExes.Content = if ($exeCount -gt 0) { "Executables ($exeCount)" } else { "Executables" }
+            $btnExes.Content = (Get-UiTextValue $(if ($exeCount -gt 0) { "Executables ($exeCount)" } else { "Executables" }))
             $btnExes.Height = 26; $btnExes.FontSize = 11; $btnExes.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
             $btnExes.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
             $btnExes.Foreground = (Get-CachedBrush $(if ($exeCount -gt 0) { "#FACC15" } else { "#38BDF8" }))
             $btnExes.IsEnabled = $canModify
-            $btnExes.ToolTip = "Choose which of this game's .exe files to exclude"
+            $btnExes.ToolTip = (Get-UiText "Choose which of this game's .exe files to exclude")
             $btnExes.Tag = [PSCustomObject]@{ Name = $g.Name; Path = $gp }
             $btnExes.Add_Click({
                 param($clicked)
@@ -37206,7 +37664,7 @@ function Render-DefenderGamesPanel {
                 [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($btnFolder, $true)
             } else {
                 $btnFolder.Content = "+ Folder"; $btnFolder.Foreground = (Get-CachedBrush "#4ADE80")
-                $btnFolder.ToolTip = "Exclude this game's install folder in Windows Defender"
+                $btnFolder.ToolTip = (Get-UiText "Exclude this game's install folder in Windows Defender")
                 $btnFolder.Tag = [PSCustomObject]@{ Name = $g.Name; Path = $gp }
                 $btnFolder.Add_Click({
                     param($clicked)
@@ -37227,7 +37685,7 @@ function Render-DefenderGamesPanel {
             if ($exeCount -gt 0) { [void]$top.Children.Add((New-DefenderCompactPill "$exeCount EXE" "#332610" "#FACC15")) }
 
             $nameTb = New-Object System.Windows.Controls.TextBlock
-            $nameTb.Text = $g.Name
+            $nameTb.Text = (Get-UiTextValue $($g.Name))
             $nameTb.FontSize = 12.5; $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($nameTb)
@@ -37263,7 +37721,7 @@ function Render-DefenderActivePanel {
     $state = $Script:DefenderState
     if (-not $state -or -not $state.Available) {
         $err = if ($state -and $state.ErrorMessage) { $state.ErrorMessage } else { "Windows Defender is not available on this PC." }
-        $TxtDefActiveHeader.Text = "ACTIVE WINDOWS DEFENDER EXCLUSIONS (UNAVAILABLE)"
+        $TxtDefActiveHeader.Text = (Get-UiText "ACTIVE WINDOWS DEFENDER EXCLUSIONS (UNAVAILABLE)")
         [void]$DefActivePanel.Children.Add((New-UiText -Text $err -Color "#F87171" -Size 12.5 -Margin "6,10,6,6"))
         return
     }
@@ -37292,7 +37750,7 @@ function Render-DefenderActivePanel {
         [void]$shown.Add($item)
     }
 
-    $TxtDefActiveHeader.Text = "ACTIVE WINDOWS DEFENDER EXCLUSIONS ($($shown.Count) of $($all.Count))"
+    $TxtDefActiveHeader.Text = (Get-UiText "ACTIVE WINDOWS DEFENDER EXCLUSIONS ($($shown.Count) of $($all.Count))")
 
     if ($shown.Count -eq 0) {
         $msg = if ($all.Count -eq 0) {
@@ -37309,7 +37767,7 @@ function Render-DefenderActivePanel {
         $dp = New-Object System.Windows.Controls.DockPanel
 
         $btnRem = New-Object System.Windows.Controls.Button
-        $btnRem.Content = "Remove"
+        $btnRem.Content = (Get-UiText "Remove")
         $btnRem.Height = 26; $btnRem.FontSize = 11; $btnRem.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
         $btnRem.Foreground = (Get-CachedBrush "#F87171")
         $btnRem.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -37343,7 +37801,7 @@ function Render-DefenderActivePanel {
         try { $leaf = [System.IO.Path]::GetFileName($item.Normalized) } catch {}
         if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = $item.Normalized }
         $primaryTb = New-Object System.Windows.Controls.TextBlock
-        $primaryTb.Text = (Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)
+        $primaryTb.Text = (Get-UiTextValue $((Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)))
         $primaryTb.FontSize = 12.5; $primaryTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $primaryTb.Foreground = (Get-CachedBrush "#FFFFFF")
         $primaryTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$pills.Children.Add($primaryTb)
@@ -37382,23 +37840,23 @@ function Refresh-DefenderExclusionsTab {
         "Yellow" { "#FACC15" }
         default  { "#F87171" }
     }
-    $TxtDefStatus.Text = $state.StatusLabel
+    $TxtDefStatus.Text = (Get-UiTextValue $($state.StatusLabel))
     $TxtDefStatus.Foreground = (Get-CachedBrush $statusColorHex)
-    $TxtDefStatusSub.Text = $state.StatusDetail
-    $TxtDefStatusSub.ToolTip = $state.StatusDetail
+    $TxtDefStatusSub.Text = (Get-UiTextValue $($state.StatusDetail))
+    $TxtDefStatusSub.ToolTip = (Get-UiTextValue $($state.StatusDetail))
 
     if ($state.Available) {
         $folderCnt = @($state.Paths | Where-Object { $_.Kind -eq "Folder" }).Count
         $fileCnt   = @($state.Paths | Where-Object { $_.Kind -eq "File" }).Count
-        $TxtDefPathCount.Text = "$($state.Paths.Count) excluded"
-        $TxtDefPathSub.Text   = "$folderCnt folder$(if ($folderCnt -ne 1) { 's' }), $fileCnt file$(if ($fileCnt -ne 1) { 's' })  |  $($state.ManagedPathCount) added by ZeroHook"
-        $TxtDefProcCount.Text = "$($state.Processes.Count) process$(if ($state.Processes.Count -ne 1) { 'es' } else { '' })"
-        $TxtDefProcSub.Text   = "$($state.ManagedProcessCount) added by ZeroHook"
+        $TxtDefPathCount.Text = (Get-UiText "$($state.Paths.Count) excluded")
+        $TxtDefPathSub.Text   = (Get-UiText "$folderCnt folder$(if ($folderCnt -ne 1) { 's' }), $fileCnt file$(if ($fileCnt -ne 1) { 's' })  |  $($state.ManagedPathCount) added by ZeroHook")
+        $TxtDefProcCount.Text = (Get-UiText "$($state.Processes.Count) process$(if ($state.Processes.Count -ne 1) { 'es' } else { '' })")
+        $TxtDefProcSub.Text   = (Get-UiText "$($state.ManagedProcessCount) added by ZeroHook")
     } else {
-        $TxtDefPathCount.Text = "-"
-        $TxtDefPathSub.Text   = "Windows Defender unavailable"
-        $TxtDefProcCount.Text = "-"
-        $TxtDefProcSub.Text   = "Windows Defender unavailable"
+        $TxtDefPathCount.Text = (Get-UiText "-")
+        $TxtDefPathSub.Text   = (Get-UiText "Windows Defender unavailable")
+        $TxtDefProcCount.Text = (Get-UiText "-")
+        $TxtDefProcSub.Text   = (Get-UiText "Windows Defender unavailable")
     }
 
     $BtnDefAddFolder.IsEnabled     = [bool]$state.Available
@@ -37406,10 +37864,10 @@ function Refresh-DefenderExclusionsTab {
     $BtnDefPickRunning.IsEnabled   = [bool]$state.Available
     $BtnDefRemoveManaged.IsEnabled = ($state.Available -and $state.ManagedTotalCount -gt 0)
     $BtnDefRemoveSelected.IsEnabled = ($state.Available -and (@($state.Paths).Count + @($state.Processes).Count) -gt 0)
-    $BtnDefRemoveManaged.Content   = if ($state.ManagedTotalCount -gt 0) { "Remove ZeroHook Exclusions ($($state.ManagedTotalCount))" } else { "Remove ZeroHook Exclusions" }
+    $BtnDefRemoveManaged.Content = (Get-UiTextValue $(if ($state.ManagedTotalCount -gt 0) { "Remove ZeroHook Exclusions ($($state.ManagedTotalCount))" } else { "Remove ZeroHook Exclusions" }))
     $staleInfo = if ($state.Available -and $state.ManagedTotalCount -gt 0) { Get-StaleManagedDefenderExclusions -State $state } else { [PSCustomObject]@{ Stale = @(); OfflineDrives = 0 } }
     $BtnDefCleanStale.IsEnabled    = ($state.Available -and $state.ManagedTotalCount -gt 0)
-    $BtnDefCleanStale.Content      = if (@($staleInfo.Stale).Count -gt 0) { "Clean up uninstalled ($(@($staleInfo.Stale).Count))" } else { "Clean up uninstalled" }
+    $BtnDefCleanStale.Content = (Get-UiTextValue $(if (@($staleInfo.Stale).Count -gt 0) { "Clean up uninstalled ($(@($staleInfo.Stale).Count))" } else { "Clean up uninstalled" }))
 
     Render-DefenderGamesPanel
     Render-DefenderActivePanel
@@ -37432,7 +37890,7 @@ function Show-DefenderRemoveSelectedWindow {
         return
     }
 
-    [xml]$RemXaml = @"
+    $RemXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Remove Selected - Defender Exclusions"
@@ -37472,7 +37930,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $RemXaml))
+    [xml]$RemXaml = $RemXamlText
+    $win = (Load-ZeroHookWindow $RemXaml)
     $win.Owner = $Window
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
@@ -37486,9 +37945,9 @@ $ThemeResources
 
     $updateCount = {
         $ticked = @($rows | Where-Object { $_.Check.IsChecked }).Count
-        $btnApply.Content = if ($ticked -gt 0) { "Remove selected ($ticked)" } else { "Remove selected" }
+        $btnApply.Content = (Get-UiTextValue $(if ($ticked -gt 0) { "Remove selected ($ticked)" } else { "Remove selected" }))
         $btnApply.IsEnabled = ($ticked -gt 0)
-        $txtCount.Text = "$ticked of $($rows.Count) ticked"
+        $txtCount.Text = (Get-UiText "$ticked of $($rows.Count) ticked")
     }
 
     $sections = @(
@@ -37516,7 +37975,7 @@ $ThemeResources
             try { $leaf = [System.IO.Path]::GetFileName($item.Normalized) } catch {}
             if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = $item.Normalized }
             $nameTb = New-Object System.Windows.Controls.TextBlock
-            $nameTb.Text = (Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)
+            $nameTb.Text = (Get-UiTextValue $((Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)))
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
             $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
@@ -37525,15 +37984,15 @@ $ThemeResources
             [void]$info.Children.Add($pills)
             if ($item.Normalized -ne $leaf) {
                 $pathTb = New-Object System.Windows.Controls.TextBlock
-                $pathTb.Text = (Get-UserNameDisplayText $item.Normalized)
+                $pathTb.Text = (Get-UiTextValue $((Get-UserNameDisplayText $item.Normalized)))
                 $pathTb.FontSize = 11
                 $pathTb.Foreground = (Get-CachedBrush "#9CA3AF")
                 $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-                $pathTb.ToolTip = (Get-UserNameDisplayText $item.Normalized)
+                $pathTb.ToolTip = (Get-UiTextValue $((Get-UserNameDisplayText $item.Normalized)))
                 $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
                 [void]$info.Children.Add($pathTb)
             }
-            $chk.Content = $info
+            $chk.Content = (Get-UiTextValue $($info))
             $chk.Add_Click({ & $updateCount })
             $rowBorder.Child = $chk
             [void]$listPanel.Children.Add($rowBorder)
@@ -37549,8 +38008,8 @@ $ThemeResources
         $hits = @($rows | Where-Object { if ($preset.Key -eq "Managed") { $_.Item.ManagedByZeroHook } else { -not $_.Item.Exists } }).Count
         if ($hits -eq 0) { continue }
         $button = New-Object System.Windows.Controls.Button
-        $button.Content = "$($preset.Label) ($hits)"
-        $button.ToolTip = $preset.Tip
+        $button.Content = (Get-UiText "$($preset.Label) ($hits)")
+        $button.ToolTip = (Get-UiTextValue $($preset.Tip))
         $button.Tag = $preset.Key
         $button.Height = 28
         $button.FontSize = 12
@@ -38289,7 +38748,7 @@ function Invoke-BlockOverlaysOnly {
 # Everything themselves. Since 1.1.8 it recommends every option in the Block row (GS's choice); the options'
 # defaults did not change. Preview it with the -ShowWelcome switch.
 function Show-WelcomeWindow {
-    [xml]$WelcomeXaml = @"
+    $WelcomeXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Welcome - ZeroHook"
@@ -38319,7 +38778,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $WelcomeXaml))
+    [xml]$WelcomeXaml = $WelcomeXamlText
+    $win = (Load-ZeroHookWindow $WelcomeXaml)
     $win.Owner = $Window
     # On a small screen the tips scroll instead of running off the bottom
     try { $win.MaxHeight = [Math]::Max(420, [System.Windows.SystemParameters]::WorkArea.Height - 40) } catch { }
@@ -38458,7 +38918,7 @@ function Show-KeepChoiceWindow {
         $groups += [PSCustomObject]@{ Label = $g.Label; Text = $g.Text; Items = $items; Apps = $apps; Choose = ($apps.Count -gt 1); Check = $null; AppPanel = $null }
     }
     if ($groups.Count -eq 0) { return $null }
-    [xml]$KeepXaml = @"
+    $KeepXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Before you block everything - ZeroHook"
@@ -38498,7 +38958,8 @@ $ThemeResources
     </Grid>
 </Window>
 "@
-    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $KeepXaml))
+    [xml]$KeepXaml = $KeepXamlText
+    $win = (Load-ZeroHookWindow $KeepXaml)
     $win.Owner = $Window
     # It opens at the height of its list, at most 700 (less on a small screen), and keeps that size: the apps of a group
     # that is ticked open inside the list, which scrolls, so ticking many groups doesn't make the window grow
@@ -38534,7 +38995,7 @@ $ThemeResources
         $desc.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $desc.Foreground = (Get-CachedBrush "#A1A1AA"); $desc.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
         [void]$body.Children.Add($head); [void]$body.Children.Add($desc)
-        $chk.Content = $body
+        $chk.Content = (Get-UiTextValue $($body))
         [void]$box.Children.Add($chk)
         $g.Check = $chk
         if ($g.Choose) {
@@ -38544,7 +39005,7 @@ $ThemeResources
             $appBox.Margin = [System.Windows.Thickness]::new(26, 4, 0, 0)
             $appBox.Visibility = [System.Windows.Visibility]::Collapsed
             $hint = New-Object System.Windows.Controls.TextBlock
-            $hint.Text = "Keep:"
+            $hint.Text = (Get-UiText "Keep:")
             $hint.FontSize = 12
             $hint.Foreground = (Get-CachedBrush "#A1A1AA")
             $hint.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -38562,7 +39023,7 @@ $ThemeResources
                 $appCount = [System.Windows.Documents.Run]::new($(if (@($a.Items).Count) { "  $(@($a.Items).Count)" } else { "  not on this PC" }))
                 $appCount.Foreground = (Get-CachedBrush "#71717A")
                 $appText.Inlines.Add($appCount)
-                $appChk.Content = $appText
+                $appChk.Content = (Get-UiTextValue $($appText))
                 $appChk.Add_Unchecked({
                     param($s)
                     $grp = $s.Tag
@@ -38730,7 +39191,7 @@ function Show-FirstBlockRestartPrompt {
         if ($rgbOn) {
             $bodyText += "`n`nRGB protector is on and will apply your lighting automatically about a minute after sign-in, then close the RGB app again."
         }
-        [xml]$rstXaml = @"
+        $rstXamlText = ConvertTo-LocalizedXaml @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Restart your PC - ZeroHook"
@@ -38754,7 +39215,8 @@ $ThemeResources
     </StackPanel>
 </Window>
 "@
-        $rstWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $rstXaml))
+        [xml]$rstXaml = $rstXamlText
+        $rstWin = (Load-ZeroHookWindow $rstXaml)
         $rstWin.Owner = $Window
         if ($ZeroHookLogo) { $rstWin.Icon = $ZeroHookLogo }
         [void](Enable-DarkTitleBar $rstWin)
@@ -39924,8 +40386,77 @@ $BtnSaveBugReport.Add_Click({
 })
 $BtnOpenLogs.Add_Click({ Invoke-UiAction "Open logs folder" { Open-LogsFolder } })
 $BtnSystemScan.Add_Click({ Invoke-UiAction "Share system scan" { Invoke-SystemScanForGS } })
+
+# Text that is written after the window is shown (scan results, cards, lists) is translated by this timer. It only
+# runs for a language other than English and stops when the window closes.
+if ($Window -and $Script:LanguageCode -ne "en") {
+    try {
+        $Script:LanguageTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $Script:LanguageTimer.Interval = [TimeSpan]::FromSeconds(4)
+        $Script:LanguageTimer.Add_Tick({ try { Update-UiLanguageTree $Window } catch {} })
+        $Script:LanguageTimer.Start()
+        $Window.Add_Closed({ try { $Script:LanguageTimer.Stop() } catch {} })
+    } catch {}
+}
+
+# --- LANGUAGE (the box at the top right) ---
+# English is the default. Another language is saved for this account and applied when ZeroHook starts again; the
+# window offers to restart, because the text of every window is translated while it is being built.
+if ($CmbLanguage) {
+    $langItems = New-Object System.Collections.Generic.List[object]
+    $addLangItem = {
+        param([string]$Code, [string]$Name)
+        $it = New-Object System.Windows.Controls.ComboBoxItem
+        $it.Content = (Get-UiTextValue $($Name))
+        $it.Tag = $Code
+        [void]$CmbLanguage.Items.Add($it)
+        $langItems.Add($it)
+    }
+    & $addLangItem "en" "English"
+    foreach ($lp in $Script:LanguagePackList) {
+        if ($lp.Code -ne "en") { & $addLangItem $lp.Code $lp.Name }
+    }
+    if ($Script:LanguagePackErrors -and $Script:LanguagePackErrors.Count -gt 0) {
+        $CmbLanguage.ToolTip = (Get-UiTextValue $(("Ignored language files: " + $Script:LanguagePackErrors.Count)))
+    }
+    $Script:LanguageSwitching = $true
+    try {
+        $curLang = $null
+        foreach ($it in $langItems) { if ([string]$it.Tag -eq $Script:LanguageCode) { $curLang = $it } }
+        if ($curLang) { $CmbLanguage.SelectedItem = $curLang } else { $CmbLanguage.SelectedIndex = 0 }
+    } finally { $Script:LanguageSwitching = $false }
+    $CmbLanguage.Add_SelectionChanged({
+        if ($Script:LanguageSwitching) { return }
+        $sel = $CmbLanguage.SelectedItem
+        if (-not $sel) { return }
+        $code = [string]$sel.Tag
+        if (-not $code -or $code -eq $Script:LanguageCode) { return }
+        $Script:LanguageSwitching = $true
+        try {
+            if (-not (Set-SavedLanguageCode -Code $code)) {
+                foreach ($it in $CmbLanguage.Items) { if ([string]$it.Tag -eq $Script:LanguageCode) { $CmbLanguage.SelectedItem = $it } }
+                [void](Show-ZeroHookMessage -Title "ZeroHook" -Kind Error -Heading "Could not save the language" `
+                    -Text "ZeroHook could not write its language file, so the interface stays as it is.")
+                return
+            }
+            $langName = [string]$sel.Content
+            $restartNow = Show-ZeroHookMessage -Title "ZeroHook" -Kind Question -Heading "Language changed to $langName" `
+                -Text "The new language is applied when ZeroHook starts again. Restart it now? Nothing else changes: your options, blocks, Exclusions List and logs stay as they are." `
+                -OkText "Restart now" -CancelText "Not now"
+            if ($restartNow) {
+                if (Restart-ZeroHookForLanguage) {
+                    $Script:LanguageRestart = $true
+                    $Window.Close()
+                } else {
+                    [void](Show-ZeroHookMessage -Title "ZeroHook" -Kind Warning -Heading "Could not restart ZeroHook" `
+                        -Text "Start ZeroHook again yourself to see the new language.")
+                }
+            }
+        } finally { $Script:LanguageSwitching = $false }
+    })
+}
 $LnkUpdate.Add_Click({ Invoke-UiAction "Check for updates" { Invoke-UpdateLinkClick } })
-$BtnPatchNotes.Content = "Patch notes (v$AppDisplayVersion)"
+$BtnPatchNotes.Content = (Get-UiText "Patch notes (v$AppDisplayVersion)")
 $BtnPatchNotes.Add_Click({ Invoke-UiAction "Open patch notes" { Show-PatchNotesWindow } })
 $ChkAutoUpdate.IsChecked = [bool](Get-AutoInstallUpdates)
 $ChkAutoUpdate.Add_Click({ Invoke-UiAction "Toggle automatic updates" { Invoke-ToggleAutoInstallUpdates } })
@@ -39954,14 +40485,14 @@ $BtnHcRefresh.Add_Click({ Invoke-UiAction "Refresh PC Health Check" -Quiet { Ref
 $BtnHcCopy.Add_Click({
     try {
         [System.Windows.Clipboard]::SetText((Format-PcHealthCheckText -Items $Script:PcHealthItems))
-        $TxtHcCopyNote.Text = "Copied to clipboard."
+        $TxtHcCopyNote.Text = (Get-UiText "Copied to clipboard.")
     } catch { $TxtHcCopyNote.Text = "Could not copy." }
 })
 $BtnMsiRefresh.Add_Click({ Invoke-UiAction "Refresh MSI Mode & Interrupts" -Quiet { Refresh-MsiAffinityTab } })
 $BtnMsiCopy.Add_Click({
     try {
         [System.Windows.Clipboard]::SetText((Format-MsiInterruptText -Devices $Script:MsiDevices))
-        $TxtMsiNote.Text = "Copied to clipboard."
+        $TxtMsiNote.Text = (Get-UiText "Copied to clipboard.")
     } catch { $TxtMsiNote.Text = "Could not copy." }
 })
 Switch-PcDiagSubTab -SubTab "Health" -NoLoad
@@ -40115,7 +40646,7 @@ $CmbHookProcess.Add_SelectionChanged({
         $Script:LiveHookTarget = $target
         $Script:SeenModuleKeys.Clear(); $Script:HookTimeline.Clear()
         $Script:PendingHookDetections.Clear()
-        $TxtLiveHookStatus.Text = "SELECTED: $($target.Name) (PID $($target.Id))"
+        $TxtLiveHookStatus.Text = (Get-UiText "SELECTED: $($target.Name) (PID $($target.Id))")
         $TxtLiveHookStatus.Foreground = $BrushCyan
         Write-DiagnosticLog -Level "INFO" -Source "LIVEHOOK" -Message "Selected target process: $($target.Name) (PID $($target.Id))."
     }
@@ -40128,7 +40659,7 @@ $Script:LockDeadline = [DateTime]::MinValue
 $LockCountdownTimer.Add_Tick({
     $rem = ($Script:LockDeadline - [DateTime]::Now).TotalSeconds
     if ($rem -gt 0) {
-        $TxtLiveHookStatus.Text = ("SWITCH TO GAME WINDOW NOW... {0:N1}s" -f $rem)
+        $TxtLiveHookStatus.Text = (Get-UiTextValue $(("SWITCH TO GAME WINDOW NOW... {0:N1}s" -f $rem)))
         $TxtLiveHookStatus.Foreground = $BrushYellow
         return
     }
@@ -40140,7 +40671,7 @@ $LockCountdownTimer.Add_Tick({
         Ensure-ForegroundWin32
         $fgPid = [ZeroHook.Win32Foreground]::GetForegroundPid()
         if ($fgPid -le 0 -or $fgPid -eq $PID) {
-            $TxtLiveHookStatus.Text = "LOCK FAILED - No external foreground window detected"
+            $TxtLiveHookStatus.Text = (Get-UiText "LOCK FAILED - No external foreground window detected")
             $TxtLiveHookStatus.Foreground = $BrushRed
             Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [LOCK FAILED] " -Message "Could not capture an external foreground window PID." -BadgeColor "Red"
             return
@@ -40150,7 +40681,7 @@ $LockCountdownTimer.Add_Tick({
         if ($p.ProcessName -in $IgnoredForegroundProcesses) {
             $pName = $p.ProcessName
             $p.Dispose()
-            $TxtLiveHookStatus.Text = "IGNORED FOREGROUND: $pName (PID $fgPid)"
+            $TxtLiveHookStatus.Text = (Get-UiText "IGNORED FOREGROUND: $pName (PID $fgPid)")
             $TxtLiveHookStatus.Foreground = $BrushYellow
             Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [LOCK SKIPPED] " -Message "Foreground process '$pName' (PID $fgPid) is in the ignored utility list." -BadgeColor "Yellow"
             return
@@ -40175,7 +40706,7 @@ $LockCountdownTimer.Add_Tick({
         }
         if (-not $matchedItem) {
             $matchedItem = New-Object System.Windows.Controls.ComboBoxItem
-            $matchedItem.Content = "$($targetObj.Name) (PID $($targetObj.Id)) [Locked]"
+            $matchedItem.Content = (Get-UiText "$($targetObj.Name) (PID $($targetObj.Id)) [Locked]")
             $matchedItem.Tag = [PSCustomObject]@{ Id = $targetObj.Id; Name = $targetObj.Name; Path = $targetObj.Path }
             [void]$CmbHookProcess.Items.Insert(0, $matchedItem)
         }
@@ -40187,7 +40718,7 @@ $LockCountdownTimer.Add_Tick({
         Start-HookMonitorStepAsync -ForceLogSnapshot
     } catch {
         $errCtx = Write-DiagnosticError -Source "LIVEHOOK" -Context "Lock foreground process" -Target "ForegroundWindow" -ErrorRecord $_
-        $TxtLiveHookStatus.Text = "LOCK ERROR - Could not inspect foreground process"
+        $TxtLiveHookStatus.Text = (Get-UiText "LOCK ERROR - Could not inspect foreground process")
         $TxtLiveHookStatus.Foreground = $BrushRed
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [LOCK ERROR] " -Message $errCtx -BadgeColor "Red" -SkipDiagLog
     }
@@ -40199,7 +40730,7 @@ $BtnLockForeground.Add_Click({
     [void](Start-PowerModeWatch)
     $BtnLockForeground.IsEnabled = $false
     $Script:LockDeadline = [DateTime]::Now.AddSeconds(3)
-    $TxtLiveHookStatus.Text = "SWITCH TO GAME WINDOW NOW... 3.0s"
+    $TxtLiveHookStatus.Text = (Get-UiText "SWITCH TO GAME WINDOW NOW... 3.0s")
     $TxtLiveHookStatus.Foreground = $BrushYellow
     $LockCountdownTimer.Start()
 })
@@ -40225,14 +40756,14 @@ $BtnToggleLiveMonitor.Add_Click({
         $HookTimer.Stop()
         Cancel-UiAsyncSlot -Slot "LiveHook"
         $Script:LiveHookAsyncBusy = $false
-        $BtnToggleLiveMonitor.Content = "Start watching"
+        $BtnToggleLiveMonitor.Content = (Get-UiText "Start watching")
         $BtnToggleLiveMonitor.Background = Get-CachedBrush "#15803D"
         $BtnToggleLiveMonitor.BorderBrush = Get-CachedBrush "#16A34A"
         if ($Script:LiveHookTarget) {
-            $TxtLiveHookStatus.Text = "PAUSED: $($Script:LiveHookTarget.Name) (PID $($Script:LiveHookTarget.Id))"
+            $TxtLiveHookStatus.Text = (Get-UiText "PAUSED: $($Script:LiveHookTarget.Name) (PID $($Script:LiveHookTarget.Id))")
             $TxtLiveHookStatus.Foreground = $BrushYellow
         } else {
-            $TxtLiveHookStatus.Text = "STOPPED"
+            $TxtLiveHookStatus.Text = (Get-UiText "STOPPED")
             $TxtLiveHookStatus.Foreground = $BrushGray
         }
         Unregister-ModuleLoadEvents
@@ -40242,7 +40773,7 @@ $BtnToggleLiveMonitor.Add_Click({
     } else {
         $target = Get-SelectedHookTarget
         if (-not $target) {
-            $TxtLiveHookStatus.Text = "CHOOSE A GAME FIRST - or click Pick game window (3s)"
+            $TxtLiveHookStatus.Text = (Get-UiText "CHOOSE A GAME FIRST - or click Pick game window (3s)")
             $TxtLiveHookStatus.Foreground = $BrushRed
             Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [WATCH] " -Message "No valid target process selected." -BadgeColor "Red"
             return
@@ -40253,7 +40784,7 @@ $BtnToggleLiveMonitor.Add_Click({
             $Script:PendingHookDetections.Clear()
         }
         $HookTimer.Start()
-        $BtnToggleLiveMonitor.Content = "Stop watching"
+        $BtnToggleLiveMonitor.Content = (Get-UiText "Stop watching")
         $BtnToggleLiveMonitor.Background = Get-CachedBrush "#DC2626"
         $BtnToggleLiveMonitor.BorderBrush = Get-CachedBrush "#EF4444"
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [WATCH] " -Message "Started real-time hook monitoring on $($target.Name) (PID $($target.Id))." -BadgeColor "Green"
@@ -40264,7 +40795,7 @@ $BtnToggleLiveMonitor.Add_Click({
 $BtnScanNowHooks.Add_Click({ Invoke-UiAction "Scan snapshot" {
     $target = Get-SelectedHookTarget
     if (-not $target) {
-        $TxtLiveHookStatus.Text = "CHOOSE A GAME FIRST - or click Pick game window (3s)"
+        $TxtLiveHookStatus.Text = (Get-UiText "CHOOSE A GAME FIRST - or click Pick game window (3s)")
         $TxtLiveHookStatus.Foreground = $BrushRed
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [SNAPSHOT] " -Message "No valid target process selected." -BadgeColor "Red"
         return
