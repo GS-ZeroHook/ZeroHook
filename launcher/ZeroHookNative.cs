@@ -3185,6 +3185,32 @@ namespace ZeroHook.DpcBench
             return ps;
         }
 
+        // True on Windows 11+ (build >= 22000), where background EcoQoS throttling applies.
+        public static bool IsWindows11OrLater()
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false))
+                {
+                    if (k != null)
+                    {
+                        object v = k.GetValue("CurrentBuildNumber");
+                        int b;
+                        if (v != null && int.TryParse(v.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out b))
+                            return b >= 22000;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                Version os = Environment.OSVersion.Version;
+                return os.Major > 10 || (os.Major == 10 && os.Build >= 22000);
+            }
+            catch { }
+            return false;
+        }
+
         static double Quantile(double[] sorted, double q)
         {
             int i = (int)Math.Round(q * (sorted.Length - 1));
@@ -3292,15 +3318,18 @@ namespace ZeroHook.DpcBench
                 }
                 catch { }
                 SetThreadPriority(GetCurrentThread(), 15);
-                try
+                if (IsWindows11OrLater())
                 {
-                    THREAD_POWER_THROTTLING_STATE pts = new THREAD_POWER_THROTTLING_STATE();
-                    pts.Version = 1u;
-                    pts.ControlMask = 1u; // THREAD_POWER_THROTTLING_EXECUTION_SPEED
-                    pts.StateMask = 0u;   // HighQoS: opt out of Windows 11 background EcoQoS throttling while measuring
-                    ecoQosDisabled = SetThreadInformation(GetCurrentThread(), 3, ref pts, (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE)));
+                    try
+                    {
+                        THREAD_POWER_THROTTLING_STATE pts = new THREAD_POWER_THROTTLING_STATE();
+                        pts.Version = 1u;
+                        pts.ControlMask = 1u; // THREAD_POWER_THROTTLING_EXECUTION_SPEED
+                        pts.StateMask = 0u;   // HighQoS: opt out of Windows 11 background EcoQoS throttling while measuring
+                        ecoQosDisabled = SetThreadInformation(GetCurrentThread(), 3, ref pts, (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE)));
+                    }
+                    catch { }
                 }
-                catch { }
                 timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2, 0x1F0003);
                 bool hiRes = timer != IntPtr.Zero;
                 if (!hiRes)

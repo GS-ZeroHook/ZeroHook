@@ -2921,7 +2921,7 @@ $DpcBaselineFile        = Join-Path $UserConfigDir "dpc-baseline.json"
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.4.2"
+$AppVersion             = "1.4.3"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2951,6 +2951,15 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.4.3"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Fixed" = @(
+                "DPC & Latency Check elevated timer jitter and GPU driver DPC/ISR load (v1.4.1-v1.4.2 regression): fixed a hidden WPF ProgressBar animation bug where naming the OLED template's indeterminate glow element PART_GlowRect caused WPF to run a full monitor refresh-rate animation (60-240 FPS) whenever the DPC progress bar was visible, even with IsIndeterminate off and Opacity 0. That hidden animation burned CPU/GPU frames (inflating dxgkrnl.sys and nvlddmkm.sys DPC/ISR counts during idle checks) and forced WPF's 1 ms timer resolution while measuring, spiking timer wake-up jitter on Windows 10. Replaced PART_GlowRect with a non-PART pulse triggered only when both IsIndeterminate and IsVisible are true (and detached cleanly via RemoveStoryboard before sampling starts), flushed the render teardown before SnapA and timer start, and gated the Windows 11 EcoQoS thread opt-out (SetThreadInformation) to Windows 11+ (build >= 22000) so Windows 10 keeps its exact v1.4.0 timer path."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.4.2"
         Date     = "December 2026"
@@ -31317,23 +31326,29 @@ $ThemeResources = @'
                     <ControlTemplate TargetType="ProgressBar">
                         <Grid x:Name="TemplateRoot" SnapsToDevicePixels="True">
                             <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3"/>
-                            <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3" ClipToBounds="True">
-                                <Border x:Name="PART_GlowRect" Width="80" HorizontalAlignment="Left" CornerRadius="3" Opacity="0">
-                                    <Border.Background>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                            <GradientStop Color="#0038BDF8" Offset="0"/>
-                                            <GradientStop Color="#CC7DD3FC" Offset="0.5"/>
-                                            <GradientStop Color="#0038BDF8" Offset="1"/>
-                                        </LinearGradientBrush>
-                                    </Border.Background>
-                                </Border>
-                            </Border>
+                            <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3" ClipToBounds="True"/>
+                            <Border x:Name="IndetPulse" Background="#667DD3FC" CornerRadius="3" Opacity="0" Visibility="Collapsed"/>
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsIndeterminate" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsIndeterminate" Value="True"/>
+                                    <Condition Property="IsVisible" Value="True"/>
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="PART_Indicator" Property="Background" Value="#0D1722"/>
-                                <Setter TargetName="PART_GlowRect" Property="Opacity" Value="1"/>
-                            </Trigger>
+                                <Setter TargetName="IndetPulse" Property="Visibility" Value="Visible"/>
+                                <MultiTrigger.EnterActions>
+                                    <BeginStoryboard x:Name="IndetPulseSb">
+                                        <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="30">
+                                            <DoubleAnimation Storyboard.TargetName="IndetPulse" Storyboard.TargetProperty="Opacity"
+                                                             From="0.15" To="0.85" Duration="0:0:0.75"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </MultiTrigger.EnterActions>
+                                <MultiTrigger.ExitActions>
+                                    <RemoveStoryboard BeginStoryboardName="IndetPulseSb"/>
+                                </MultiTrigger.ExitActions>
+                            </MultiTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -47256,6 +47271,32 @@ namespace ZeroHook.DpcBench
             return ps;
         }
 
+        // True on Windows 11+ (build >= 22000), where background EcoQoS throttling applies.
+        public static bool IsWindows11OrLater()
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false))
+                {
+                    if (k != null)
+                    {
+                        object v = k.GetValue("CurrentBuildNumber");
+                        int b;
+                        if (v != null && int.TryParse(v.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out b))
+                            return b >= 22000;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                Version os = Environment.OSVersion.Version;
+                return os.Major > 10 || (os.Major == 10 && os.Build >= 22000);
+            }
+            catch { }
+            return false;
+        }
+
         static double Quantile(double[] sorted, double q)
         {
             int i = (int)Math.Round(q * (sorted.Length - 1));
@@ -47363,15 +47404,18 @@ namespace ZeroHook.DpcBench
                 }
                 catch { }
                 SetThreadPriority(GetCurrentThread(), 15);
-                try
+                if (IsWindows11OrLater())
                 {
-                    THREAD_POWER_THROTTLING_STATE pts = new THREAD_POWER_THROTTLING_STATE();
-                    pts.Version = 1u;
-                    pts.ControlMask = 1u; // THREAD_POWER_THROTTLING_EXECUTION_SPEED
-                    pts.StateMask = 0u;   // HighQoS: opt out of Windows 11 background EcoQoS throttling while measuring
-                    ecoQosDisabled = SetThreadInformation(GetCurrentThread(), 3, ref pts, (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE)));
+                    try
+                    {
+                        THREAD_POWER_THROTTLING_STATE pts = new THREAD_POWER_THROTTLING_STATE();
+                        pts.Version = 1u;
+                        pts.ControlMask = 1u; // THREAD_POWER_THROTTLING_EXECUTION_SPEED
+                        pts.StateMask = 0u;   // HighQoS: opt out of Windows 11 background EcoQoS throttling while measuring
+                        ecoQosDisabled = SetThreadInformation(GetCurrentThread(), 3, ref pts, (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE)));
+                    }
+                    catch { }
                 }
-                catch { }
                 timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2, 0x1F0003);
                 bool hiRes = timer != IntPtr.Zero;
                 if (!hiRes)
@@ -52220,16 +52264,18 @@ function Start-DpcLatencyMeasurement {
                 $ctx.TraceTool = $traceTool
                 $ctx.KernelLoggerBusy = [bool]($st.StartSync -and $st.StartSync.KernelLoggerBusy)
                 $ctx.Phase = "Measuring"
-                $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
-                $ctx.SnapA.Take()
-                $ctx.StartUtc = [DateTime]::UtcNow
-                $ctx['MeasureSw'] = [System.Diagnostics.Stopwatch]::StartNew()
                 $ctx.LastDisplaySec = [int]$st.Seconds
                 $PrgDpc.IsIndeterminate = $false
                 $PrgDpc.Value = (Get-DpcSeriesProgress -RunPercent 0)
                 $sLeft = $st.Seconds
                 $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Measuring... ${sLeft}s left - $($ctx.RunNote)$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool))" })"
                 Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "DPC & Latency Check started: duration=${sLeft}s | trace=$(if ($ctx.TraceTool) { $ctx.TraceTool } else { 'none' })$(if (@($ctx.GamesAtStart).Count -gt 0) { " | games open=$(@($ctx.GamesAtStart).Count)" })$(if ([int]$ctx.SeriesRuns -gt 1) { " | run $([int]$ctx.SeriesIndex) of $([int]$ctx.SeriesRuns)" })"
+                # Flush the indeterminate progress-bar teardown and status repaint before SnapA and timer sampling begin
+                try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Render) } catch { }
+                $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
+                $ctx.SnapA.Take()
+                $ctx.StartUtc = [DateTime]::UtcNow
+                $ctx['MeasureSw'] = [System.Diagnostics.Stopwatch]::StartNew()
                 [ZeroHook.DpcBench.ZhDpcTimer]::Start($sLeft)
                 # Poll stopwatch at 250 ms so countdown seconds never skip, while only repainting WPF/DWM once per second
                 if ($Script:DpcPollTimer -and $Script:DpcPollTimer.PSObject.Properties['Interval']) {
