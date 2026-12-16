@@ -2921,7 +2921,7 @@ $DpcBaselineFile        = Join-Path $UserConfigDir "dpc-baseline.json"
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.4.1"
+$AppVersion             = "1.4.2"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2951,6 +2951,15 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.4.2"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Fixed" = @(
+                "Startup scan & Auto-Run crash (System.OverflowException) on OEM / laptop power plans: fixed an Int32 overflow in the AC power-plan tweaks reader when a Windows power setting (such as 'Turn off hard disk after' on ASUS and other OEM power plans) holds an unsigned 32-bit value above 2,147,483,647 (for example 0xFFFFFFFF / 4294967295), which broke the initial Dashboard scan and scheduled Auto-Run in v1.4.1. Updated power-plan scanning, undo-record saving (10-digit values up to 4294967295), blocking, restoring, PC Health Check, Controllers and the Windows tweaks window to handle full unsigned 32-bit AC values cleanly (labelling 0xFFFFFFFF disk timeouts as 'Never (max)')."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.4.1"
         Date     = "December 2026"
@@ -15669,7 +15678,11 @@ function Get-PowerPlanAcSettingValue {
     foreach ($p in $paths) {
         $v = Get-RegistryValueFast -Path $p -Name "ACSettingIndex"
         if ($null -ne $v) {
-            try { return [int]$v } catch { }
+            try {
+                $u64 = ([int64]$v) -band [int64]4294967295
+                if ($u64 -le [int64][int]::MaxValue) { return [int]$u64 }
+                return [int64]$u64
+            } catch { }
         }
     }
     try {
@@ -15692,8 +15705,8 @@ function Get-PowerPlanAcSettingValue {
 function Get-FastStartupStatus {
     $hib = Get-RegistryValueFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power" -Name "HibernateEnabled"
     $hb  = Get-RegistryValueFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power" -Name "HiberbootEnabled"
-    $hibOff = ($null -ne $hib -and [int]$hib -eq 0)
-    $hbOn   = ($null -ne $hb -and [int]$hb -eq 1)
+    $hibOff = try { ($null -ne $hib -and [int64]$hib -eq 0) } catch { $false }
+    $hbOn   = try { ($null -ne $hb -and [int64]$hb -eq 1) } catch { $false }
     $active = (-not $hibOff) -and $hbOn
     return [PSCustomObject]@{
         HibernateEnabled = $hib
@@ -15723,6 +15736,8 @@ function Get-PowerPlanTweakPolicyItems {
     foreach ($d in $defs) {
         $cur = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $d.Subgroup -SettingGuid $d.Setting
         if ($null -eq $cur) { continue }
+        $cur64 = $null
+        try { $cur64 = [int64]$cur } catch { continue }
         [void]$out.Add([PSCustomObject]@{
             Id            = $d.Id
             Name          = $d.Name
@@ -15730,13 +15745,13 @@ function Get-PowerPlanTweakPolicyItems {
             ValueName     = "ACSettingIndex"
             Type          = "PowerPlan"
             Value         = 0
-            DefaultValue  = [int]$d.DefaultVal
-            CurValue      = [int]$cur
+            DefaultValue  = [int64]$d.DefaultVal
+            CurValue      = $cur64
             SchemeGuid    = $scheme.Guid
             SchemeName    = $scheme.Name
             SubgroupGuid  = $d.Subgroup
             SettingGuid   = $d.Setting
-            IsBlocked     = ([int]$cur -eq 0)
+            IsBlocked     = ($cur64 -eq 0)
             AtMost        = $false
             Category      = $d.Category
             App           = "WINDOWS TWEAKS"
@@ -15752,7 +15767,9 @@ function Get-PowerPlanTweakStateText {
     if (-not $Item -or -not $Item.SchemeGuid) { return "" }
     $cur = Get-PowerPlanAcSettingValue -SchemeGuid $Item.SchemeGuid -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
     if ($null -eq $cur) { return "" }
-    return "pwr=$($Item.SchemeGuid):$([int]$cur)"
+    $cur64 = try { [int64]$cur } catch { return "" }
+    if ($cur64 -lt 0 -or $cur64 -gt [int64]4294967295) { return "" }
+    return "pwr=$($Item.SchemeGuid):$cur64"
 }
 
 function Set-PowerPlanTweakBlocked {
@@ -15760,7 +15777,7 @@ function Set-PowerPlanTweakBlocked {
     if (-not $Item -or -not $Item.SchemeGuid) { return }
     # Skip redundant powercfg spawns (~120ms each) when the active AC index is already 0
     $cur = Get-PowerPlanAcSettingValue -SchemeGuid $Item.SchemeGuid -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
-    if ($null -ne $cur -and [int]$cur -eq 0) { return }
+    if ($null -ne $cur -and [int64]$cur -eq 0) { return }
     $powercfg = Join-Path ([Environment]::SystemDirectory) "powercfg.exe"
     $r1 = Invoke-HiddenProcess -FilePath $powercfg -Arguments "/setacvalueindex $($Item.SchemeGuid) $($Item.SubgroupGuid) $($Item.SettingGuid) 0" -CaptureOutput -TimeoutMs 10000
     if ($r1.ExitCode -ne 0) { $errText = "$($r1.StdErr) $($r1.StdOut)".Trim(); throw "powercfg /setacvalueindex failed (exit $($r1.ExitCode)): $errText" }
@@ -15782,11 +15799,11 @@ function Set-PowerPlanTweakBlocked {
 # longer note would no longer fit a line of the record.
 function Join-PowerPlanTweakNote {
     param([string]$Noted, [string]$Now)
-    if ($Noted -notmatch '^pwr=[0-9a-fA-F\-]{36}:\d{1,9}(,[0-9a-fA-F\-]{36}:\d{1,9})*$') { return "" }
-    if ($Now -notmatch '^pwr=([0-9a-fA-F\-]{36}):(\d{1,9})$') { return "" }
+    if ($Noted -notmatch '^pwr=[0-9a-fA-F\-]{36}:\d{1,10}(,[0-9a-fA-F\-]{36}:\d{1,10})*$') { return "" }
+    if ($Now -notmatch '^pwr=([0-9a-fA-F\-]{36}):(\d{1,10})$') { return "" }
     $plan = $Matches[1].ToLowerInvariant()
-    $number = [int]$Matches[2]
-    if ($number -eq 0) { return "" }
+    $number = [int64]$Matches[2]
+    if ($number -le 0 -or $number -gt [int64]4294967295) { return "" }
     foreach ($part in $Noted.Substring(4).Split(",")) {
         if ($part.Substring(0, 36) -ieq $plan) { return "" }
     }
@@ -15808,13 +15825,16 @@ function Restore-PowerPlanTweakState {
     $plans = New-Object 'System.Collections.Generic.List[object]'
     if ($Original -and $Original.ContainsKey("pwr") -and $Original.pwr) {
         foreach ($part in "$($Original.pwr)".Split(",")) {
-            if ($part -match '^([0-9a-fA-F\-]{36}):(\d{1,9})$') {
-                $plans.Add([PSCustomObject]@{ Scheme = $Matches[1].ToLowerInvariant(); Value = [int]$Matches[2] })
+            if ($part -match '^([0-9a-fA-F\-]{36}):(\d{1,10})$') {
+                $pVal = [int64]$Matches[2]
+                if ($pVal -ge 0 -and $pVal -le [int64]4294967295) {
+                    $plans.Add([PSCustomObject]@{ Scheme = $Matches[1].ToLowerInvariant(); Value = $pVal })
+                }
             }
         }
     }
     if ($plans.Count -eq 0) {
-        $usualVal = if ($Item.PSObject.Properties['DefaultValue'] -and $null -ne $Item.DefaultValue) { [int]$Item.DefaultValue } else { 1 }
+        $usualVal = if ($Item.PSObject.Properties['DefaultValue'] -and $null -ne $Item.DefaultValue) { [int64]$Item.DefaultValue } else { [int64]1 }
         $plans.Add([PSCustomObject]@{ Scheme = "$($Item.SchemeGuid)".ToLowerInvariant(); Value = $usualVal })
     }
     $powercfg = Join-Path ([Environment]::SystemDirectory) "powercfg.exe"
@@ -15823,9 +15843,9 @@ function Restore-PowerPlanTweakState {
     $failed = New-Object 'System.Collections.Generic.List[string]'
     foreach ($plan in $plans) {
         $cur = Get-PowerPlanAcSettingValue -SchemeGuid $plan.Scheme -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
-        if ($null -ne $cur -and [int]$cur -eq $plan.Value) { continue }
-        if ($null -ne $cur -and [int]$cur -ne 0) {
-            Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "$($Item.Id) on power plan $($plan.Scheme) is $([int]$cur) now, not ZeroHook's 0: left as it is."
+        if ($null -ne $cur -and [int64]$cur -eq $plan.Value) { continue }
+        if ($null -ne $cur -and [int64]$cur -ne 0) {
+            Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "$($Item.Id) on power plan $($plan.Scheme) is $([int64]$cur) now, not ZeroHook's 0: left as it is."
             continue
         }
         # Every power plan Windows has is a key here. Asked for each plan, not only when no number could be read:
@@ -46131,7 +46151,7 @@ function Get-PcHealthCheckData {
     $wifiText = switch ($wifiVal) { 0 { "Off" } 1 { "Low savings" } 2 { "Medium savings" } 3 { "Max savings" } default { "" } }
     $wifiSummaryPart = if ($wifiUp -and $wifiText) { "  |  Wi-Fi power saving (AC): $wifiText" } else { "" }
     $wifiTip = ""
-    if ($wifiUp -and $wifiText -and [int]$wifiVal -gt 0) {
+    if ($wifiUp -and $wifiText -and [int64]$wifiVal -gt 0) {
         $wifiTip = "Wi-Fi power saving is on while plugged in ($wifiText), which can add ping spikes and DPC latency from the Wi-Fi driver. To turn it off: Control Panel > Power Options > Change plan settings > Change advanced power settings > Wireless Adapter Settings > Power Saving Mode > Plugged in: Maximum Performance."
     }
     $wifiAdd = if ($wifiTip) { " $wifiTip" } else { "" }
@@ -46911,7 +46931,13 @@ function Refresh-PcHealthCheckTab {
                         )) {
                             $v = $null
                             try { $v = [Microsoft.Win32.Registry]::GetValue($p, "ACSettingIndex", $null) } catch { }
-                            if ($null -ne $v) { try { return [int]$v } catch { } }
+                            if ($null -ne $v) {
+                                try {
+                                    $u64 = ([int64]$v) -band [int64]4294967295
+                                    if ($u64 -le [int64][int]::MaxValue) { return [int]$u64 }
+                                    return [int64]$u64
+                                } catch { }
+                            }
                         }
                         return $null
                     }
@@ -70189,7 +70215,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 if ($scheme -and $scheme.Guid) {
                     $usbSusp = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $PowerPlanSubgroupUsb -SettingGuid $PowerPlanSettingUsb
                     $usbLpm  = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $PowerPlanSubgroupUsb -SettingGuid $PowerPlanSettingUsb3Lpm
-                    $usbAnyOn = (($null -ne $usbSusp -and [int]$usbSusp -ne 0) -or ($null -ne $usbLpm -and [int]$usbLpm -ne 0))
+                    $usbAnyOn = (($null -ne $usbSusp -and [int64]$usbSusp -ne 0) -or ($null -ne $usbLpm -and [int64]$usbLpm -ne 0))
                     $usbAnyKnown = ($null -ne $usbSusp -or $null -ne $usbLpm)
                     if ($usbAnyKnown -and $usbAnyOn) {
                         $usbText = "USB power-saving is currently ON on AC power in your active power plan ($($scheme.Name)). If a controller on a USB dock or 2.4 GHz dongle disconnects or stops responding, try reconnecting the dock/dongle, or turn on 'USB power-saving off' in More -> Windows tweaks."
@@ -70471,10 +70497,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 foreach ($m in $mine) {
                     $o = $m.RawObject
                     if ($o.Id -eq "TweakUsb3Lpm") {
-                        $lpmLbl = switch ([int]$o.CurValue) { 0 { "Off" } 1 { "Minimum savings" } 2 { "Moderate savings" } 3 { "Maximum savings" } default { "Value $($o.CurValue)" } }
+                        $lpmLbl = switch ([int64]$o.CurValue) { 0 { "Off" } 1 { "Minimum savings" } 2 { "Moderate savings" } 3 { "Maximum savings" } default { "Value $($o.CurValue)" } }
                         $parts += "USB 3 LPM: $lpmLbl"
                     } else {
-                        $susLbl = if ([int]$o.CurValue -eq 0) { "Off (Disabled)" } else { "On (Enabled)" }
+                        $susLbl = if ([int64]$o.CurValue -eq 0) { "Off (Disabled)" } else { "On (Enabled)" }
                         $parts += "Selective Suspend: $susLbl"
                     }
                 }
@@ -70484,11 +70510,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 foreach ($m in $mine) {
                     $o = $m.RawObject
                     switch ($o.Id) {
-                        "TweakNvmePrimaryLat"   { $nvPrim   = [int]$o.CurValue }
-                        "TweakNvmeSecondaryLat" { $nvSec    = [int]$o.CurValue }
-                        "TweakAhciLpm"          { $ahci     = [int]$o.CurValue }
-                        "TweakAhciAdaptive"     { $ahciAd   = [int]$o.CurValue }
-                        "TweakDiskIdle"         { $diskIdle = [int]$o.CurValue }
+                        "TweakNvmePrimaryLat"   { $nvPrim   = [int64]$o.CurValue }
+                        "TweakNvmeSecondaryLat" { $nvSec    = [int64]$o.CurValue }
+                        "TweakAhciLpm"          { $ahci     = [int64]$o.CurValue }
+                        "TweakAhciAdaptive"     { $ahciAd   = [int64]$o.CurValue }
+                        "TweakDiskIdle"         { $diskIdle = [int64]$o.CurValue }
                     }
                 }
                 $parts = @()
@@ -70503,12 +70529,12 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     $parts += "AHCI LPM: $aLbl"
                 }
                 if ($null -ne $diskIdle) {
-                    $dLbl = if ($diskIdle -eq 0) { "Never" } elseif ($diskIdle -ge 60 -and ($diskIdle % 60) -eq 0) { "$([int]($diskIdle / 60)) min" } else { "${diskIdle}s" }
+                    $dLbl = if ($diskIdle -eq 0) { "Never" } elseif ($diskIdle -eq [int64]4294967295) { "Never (max)" } elseif ($diskIdle -ge 60 -and ($diskIdle % 60) -eq 0) { "$([int64]($diskIdle / 60)) min" } else { "${diskIdle}s" }
                     $parts += "Disk turn-off: $dLbl"
                 }
                 $curText = "Current AC: $($parts -join '  |  ')"
             } else {
-                $curLabel = switch ([int]$pObj.CurValue) { 0 { "Off" } 1 { "Moderate power savings" } 2 { "Maximum power savings" } default { "Value $($pObj.CurValue)" } }
+                $curLabel = switch ([int64]$pObj.CurValue) { 0 { "Off" } 1 { "Moderate power savings" } 2 { "Maximum power savings" } default { "Value $($pObj.CurValue)" } }
                 $curText = "Current AC setting: $curLabel"
             }
             $wtExtraText = "Active plan: $($pObj.SchemeName)  |  $curText"
