@@ -9,7 +9,7 @@
 // https://github.com/GS-ZeroHook/ZeroHook, or https://www.gnu.org/licenses/gpl-3.0.html
 //
 // Pre-compiling these helpers into ZeroHook.exe avoids spawning csc.exe at runtime (Add-Type) when opening
-// Live DLL Hooks, PC Health Check, DPC & Latency Check, taskbar identity, or GPO fallback. Standalone
+// Live DLL Hooks, PC Health Check, FPS & Latency Check, taskbar identity, or GPO fallback. Standalone
 // ZeroHook.ps1 keeps the same definitions as lazy Add-Type fallbacks.
 
 using System;
@@ -739,6 +739,8 @@ namespace ZeroHook
         public string DeviceName;
         public string MonitorName;
         public string AdapterName;
+        public string AdapterId = "";   // PCI ID of the graphics chip this monitor is connected to (PCI\VEN_...)
+        public string Connector = "";   // see ConnectorName; empty when not known
         public bool IsPrimary;
         public int Width;
         public int Height;
@@ -756,6 +758,15 @@ namespace ZeroHook
         public bool HwSchSupported;
         public bool HwSchEnabled;
         public bool HwSchEnabledByDefault;
+    }
+
+    // NVIDIA's own shader cache, from the driver's global settings. LimitMb: -1 unlimited, 0 not known.
+    public sealed class NvShaderCacheInfo
+    {
+        public bool Read;
+        public bool On;
+        public bool IsDefaultSize;
+        public long LimitMb;
     }
 
     public sealed class PciGpuBarInfo
@@ -1063,7 +1074,28 @@ namespace ZeroHook
         [DllImport("user32.dll")]
         static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_PREFERRED_MODE requestPacket);
 
-        static Dictionary<string, List<int[]>> GetPreferredModesByDevice()
+        // How a monitor is connected, from DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY
+        static string ConnectorName(uint technology)
+        {
+            switch (technology)
+            {
+                case 0: return "VGA";
+                case 4: return "DVI";
+                case 5: return "HDMI";
+                case 10: return "DisplayPort";
+                case 18: return "USB-C";        // DisplayPort through USB4 / Thunderbolt
+                case 6:                         // LVDS
+                case 11:                        // embedded DisplayPort
+                case 13:                        // embedded UDI
+                case 0x80000000: return "Built-in";
+                case 15: return "Wireless";     // Miracast
+                case 16: return "USB graphics"; // a USB graphics adapter
+                case 17: return "Virtual";
+                default: return "";
+            }
+        }
+
+        static Dictionary<string, List<int[]>> GetPreferredModesByDevice(Dictionary<string, string> connectors)
         {
             var map = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
             try
@@ -1094,6 +1126,11 @@ namespace ZeroHook
                     src.header.id = paths[i].sourceInfo.id;
                     if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
 
+                    // The same picture on two screens (duplicated): a monitor on a cable counts, not the built-in screen
+                    string known;
+                    if (!connectors.TryGetValue(src.viewGdiDeviceName, out known) || known.Length == 0 || known == "Built-in")
+                        connectors[src.viewGdiDeviceName] = ConnectorName(paths[i].targetInfo.outputTechnology);
+
                     var pref = new DISPLAYCONFIG_TARGET_PREFERRED_MODE();
                     pref.header.type = 3; // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE
                     pref.header.size = prefSize;
@@ -1122,7 +1159,8 @@ namespace ZeroHook
         public static DisplayModeInfo[] GetDisplays()
         {
             List<DisplayModeInfo> list = new List<DisplayModeInfo>();
-            Dictionary<string, List<int[]>> prefMap = GetPreferredModesByDevice();
+            Dictionary<string, string> connectors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, List<int[]>> prefMap = GetPreferredModesByDevice(connectors);
             for (uint i = 0; i < 32; i++)
             {
                 DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
@@ -1160,6 +1198,9 @@ namespace ZeroHook
                 info.DeviceName = dd.DeviceName;
                 info.MonitorName = monName;
                 info.AdapterName = dd.DeviceString;
+                info.AdapterId = dd.DeviceID ?? "";
+                string plug;
+                if (connectors.TryGetValue(dd.DeviceName, out plug)) info.Connector = plug;
                 info.IsPrimary = (dd.StateFlags & 0x4) != 0;
                 info.Width = cur.dmPelsWidth;
                 info.Height = cur.dmPelsHeight;
@@ -2715,6 +2756,7 @@ namespace ZeroHook
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvLoadSettDel(IntPtr hSession);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvGetBaseProfDel(IntPtr hSession, out IntPtr hProfile);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvGetSettDel(IntPtr hSession, IntPtr hProfile, uint settingId, byte[] pSetting);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvEnumValuesDel(uint settingId, ref uint maxValues, byte[] pValues);
 
         static T GetNvFn<T>(uint id) where T : class
         {
@@ -2804,6 +2846,97 @@ namespace ZeroHook
                 }
             }
             catch { }
+        }
+
+        // One of the driver's settings: the number it has now, and whether that is the driver's own default. The driver is
+        // asked for its default, because it changes between versions. Null: the driver doesn't know the setting.
+        static uint? ReadNvSetting(NvGetSettDel getSett, NvEnumValuesDel getValues, IntPtr hSess, IntPtr hProf, uint id, out bool isDefault)
+        {
+            isDefault = false;
+            byte[] sbuf = new byte[12320];
+            BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0); // NVDRS_SETTING_VER1
+            int rc = getSett(hSess, hProf, id, sbuf);
+            if (rc == 0) return BitConverter.ToUInt32(sbuf, 8220);
+            if (rc != -160 || getValues == null) return null; // NVAPI_SETTING_NOT_FOUND: nobody changed it
+            byte[] vbuf = new byte[12 + 101 * 4100]; // NVDRS_SETTING_VALUES: three numbers, the default, 100 values
+            BitConverter.GetBytes((uint)vbuf.Length | 0x10000u).CopyTo(vbuf, 0);
+            uint count = 100;
+            if (getValues(id, ref count, vbuf) != 0) return null;
+            isDefault = true;
+            return BitConverter.ToUInt32(vbuf, 12);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void QueryNvidiaShaderCache(NvShaderCacheInfo info)
+        {
+            try
+            {
+                NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
+                NvUnloadDel nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
+                NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
+                NvDestroySessDel destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
+                NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
+                NvGetBaseProfDel getGlobal = GetNvFn<NvGetBaseProfDel>(0x617BFF9Fu); // NvAPI_DRS_GetCurrentGlobalProfile
+                NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
+                NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
+                NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
+                if (nvInit == null || createSess == null || destroySess == null || loadSett == null || getBase == null || getSett == null) return;
+                if (nvInit() != 0) return;
+                try
+                {
+                    IntPtr hSess = IntPtr.Zero;
+                    if (createSess(out hSess) != 0 || hSess == IntPtr.Zero) return;
+                    try
+                    {
+                        if (loadSett(hSess) != 0) return;
+                        IntPtr hProf = IntPtr.Zero;
+                        if (getGlobal == null || getGlobal(hSess, out hProf) != 0) hProf = IntPtr.Zero;
+                        if (hProf == IntPtr.Zero && (getBase(hSess, out hProf) != 0 || hProf == IntPtr.Zero)) return;
+                        bool defOn, defSize;
+                        uint? on = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00198FFFu, out defOn); // PS_SHADERDISKCACHE
+                        if (on == null) return;
+                        uint? size = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00AC8497u, out defSize); // PS_SHADERDISKCACHE_MAX_SIZE, in MB
+                        info.On = (on.Value != 0 && (size == null || size.Value != 0 || defSize)); // a size of 0 that somebody set: "Disabled"
+                        info.IsDefaultSize = defSize;
+                        info.LimitMb = (size == null) ? 0L : (size.Value == 0xFFFFFFFFu ? -1L : (long)size.Value);
+                        info.Read = true;
+                    }
+                    finally
+                    {
+                        destroySess(hSess);
+                    }
+                }
+                finally
+                {
+                    if (nvUnload != null) nvUnload();
+                }
+            }
+            catch { }
+        }
+
+        public static NvShaderCacheInfo GetNvidiaShaderCache()
+        {
+            NvShaderCacheInfo info = new NvShaderCacheInfo();
+            if (IntPtr.Size != 8 || !File.Exists(Path.Combine(Environment.SystemDirectory, "nvapi64.dll"))) return info;
+            lock (_vrrSync) { QueryNvidiaShaderCache(info); }
+            return info;
+        }
+
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
+        static extern bool MouseParametersInfo(uint action, uint param, int[] values, uint winIni);
+
+        // What Windows uses for the mouse right now: the two thresholds and the acceleration (6, 10, 1 with "Enhance
+        // pointer precision", 0, 0, 0 without). Null when it can't be read.
+        public static int[] GetMouseAcceleration()
+        {
+            int[] v = new int[3];
+            return MouseParametersInfo(0x0003u, 0, v, 0) ? v : null; // SPI_GETMOUSE
+        }
+
+        // Uses new values at once, until the next sign-in. The caller writes the registry, which Windows reads there.
+        public static bool SetMouseAcceleration(int threshold1, int threshold2, int speed)
+        {
+            return MouseParametersInfo(0x0004u, 0, new int[] { threshold1, threshold2, speed }, 0); // SPI_SETMOUSE
         }
 
         [DllImport("amdadlx64.dll", EntryPoint = "ADLXQueryFullVersion", CallingConvention = CallingConvention.Cdecl)]
@@ -3521,6 +3654,9 @@ namespace ZeroHook.DpcBench
         public ZhDriverDpcRow[] TopIsr;
         public ZhDpcSpikeRow[] WorstSpikes;
         public ZhDpcSpikeRow HighestEvent;
+        // For the frame-time graph (ZhFrameGraph): the longest DPC or ISR over 250 us that began in each of its columns,
+        // in time order, with AtSec counted from the measured seconds' start. Only when Windowed.
+        public ZhDpcSpikeRow[] GraphSpikes;
         // Windowed: only the events inside the measured seconds were counted (see ZhDpcTimer.WindowStartQpc), and
         // SpanSeconds is their length. TraceSpanSeconds: the whole trace's, from its first event to its last.
         // WindowOffsetSec: seconds between WindowStartQpc and the effective ETL window start (0 when exact, -1 when unwindowed).
@@ -3551,28 +3687,16 @@ namespace ZeroHook.DpcBench
             public int[] CpuCounts = new int[256];
         }
 
-        static ushort U16(byte[] d, int o) { return (ushort)(d[o] | (d[o + 1] << 8)); }
-        static uint U32(byte[] d, int o) { return (uint)(d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 24)); }
-        static ulong U64(byte[] d, int o) { return (ulong)U32(d, o) | ((ulong)U32(d, o + 4) << 32); }
+        internal static ushort U16(byte[] d, int o) { return (ushort)(d[o] | (d[o + 1] << 8)); }
+        internal static uint U32(byte[] d, int o) { return (uint)(d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 24)); }
+        internal static ulong U64(byte[] d, int o) { return (ulong)U32(d, o) | ((ulong)U32(d, o + 4) << 32); }
 
-        static int HeaderLen(byte htype)
+        internal static int HeaderLen(byte htype)
         {
             if (htype == 1 || htype == 2) return 32;
             if (htype == 3 || htype == 4) return 24;
             if (htype == 16 || htype == 17) return 16;
             return 0;
-        }
-
-        static bool ReadExact(Stream s, byte[] buf, int offset, int count)
-        {
-            int got = 0;
-            while (got < count)
-            {
-                int r = s.Read(buf, offset + got, count - got);
-                if (r <= 0) return false;
-                got += r;
-            }
-            return true;
         }
 
         public static ZhEtlParseResult Parse(string etlPath)
@@ -3607,7 +3731,7 @@ namespace ZeroHook.DpcBench
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION_ETL lpFileInformation);
 
-        static FileStream OpenRegularEtlRead(string path)
+        internal static FileStream OpenRegularEtlRead(string path)
         {
             SafeFileHandle h = CreateFileW(path, 0x80000000u, 0x00000001u | 0x00000002u, IntPtr.Zero, 3u, 0x00200000u | 0x08000000u, IntPtr.Zero);
             if (h.IsInvalid)
@@ -3629,10 +3753,17 @@ namespace ZeroHook.DpcBench
 
         public static ZhEtlParseResult Parse(string etlPath, long windowStartQpc, long windowEndQpc)
         {
+            return Parse(etlPath, windowStartQpc, windowEndQpc, null);
+        }
+
+        // stutters: a game's stutters during the check (ZhFrameAnalyzer), to look up what ran inside them
+        public static ZhEtlParseResult Parse(string etlPath, long windowStartQpc, long windowEndQpc, ZhFrameStutter[] stutters)
+        {
             ZhEtlParseResult res = new ZhEtlParseResult();
             res.TopDpc = new ZhDriverDpcRow[0];
             res.TopIsr = new ZhDriverDpcRow[0];
             res.WorstSpikes = new ZhDpcSpikeRow[0];
+            res.GraphSpikes = new ZhDpcSpikeRow[0];
             try
             {
                 if (string.IsNullOrWhiteSpace(etlPath) || !File.Exists(etlPath)) { res.Error = "Trace file not found."; return res; }
@@ -3641,33 +3772,16 @@ namespace ZeroHook.DpcBench
                 ulong freq = 0;
                 uint clockType = 0;
 
-                byte[] data = new byte[1048576];
-                using (FileStream fs = OpenRegularEtlRead(etlPath))
+                using (ZhEtlFile etl = ZhEtlFile.Open(etlPath))
                 {
-                    if (fs == null) { res.Error = "Trace file could not be opened."; return res; }
-                    long fileLen = fs.Length;
-                    int initCap = (int)Math.Min(524288L, Math.Max(65536L, fileLen / 96L));
+                    if (etl == null) { res.Error = "Trace file could not be opened."; return res; }
+                    int initCap = (int)Math.Min(524288L, Math.Max(65536L, etl.Size / 96L));
                     events = new List<Ev>(initCap);
-                    long pos = 0;
-                    while (pos + 0x48 <= fileLen)
+                    while (etl.NextBuffer())
                     {
-                        if (!ReadExact(fs, data, 0, 0x48)) break;
-                        uint bsize = U32(data, 0);
-                        if (bsize < 0x48 || pos + bsize > fileLen || bsize > 67108864u) break;
-                        int bsizeInt = (int)bsize;
-                        if (bsizeInt > data.Length)
-                        {
-                            byte[] bigger = new byte[bsizeInt];
-                            Buffer.BlockCopy(data, 0, bigger, 0, 0x48);
-                            data = bigger;
-                        }
-                        int rem = bsizeInt - 0x48;
-                        if (rem > 0 && !ReadExact(fs, data, 0x48, rem)) break;
-                        pos += bsizeInt;
-
-                        byte cpu = data[0x28];
-                        uint used = U32(data, 0x30);
-                        int end = (int)Math.Min(used, bsize);
+                        byte[] data = etl.Data;
+                        byte cpu = (byte)etl.Cpu;
+                        int end = etl.End;
                         int p = 0x48;
                         while (p + 8 <= end)
                         {
@@ -3815,6 +3929,7 @@ namespace ZeroHook.DpcBench
                 int[] rCacheSlot = new int[256];
                 for (int ci = 0; ci < 256; ci++) rCacheSlot[ci] = -1;
                 int counted = 0;
+                ZhDpcSpikeRow[] graphSpikes = windowed ? new ZhDpcSpikeRow[ZhFrameGraph.MaxColumns] : null;
 
                 for (int i = 0; i < events.Count; i++)
                 {
@@ -3874,6 +3989,24 @@ namespace ZeroHook.DpcBench
                     if (us > 1000.0) a.Over1000++;
                     a.CpuCounts[ev.Cpu]++;
 
+                    if (us > 250.0 && graphSpikes != null)
+                    {
+                        double from = (double)(ev.StartTs - (ulong)windowStartQpc);
+                        int at = ZhFrameGraph.ColumnOf(from / (double)(windowEndQpc - windowStartQpc), graphSpikes.Length);
+                        if (graphSpikes[at] == null || us > graphSpikes[at].Us)
+                        {
+                            ZhDpcSpikeRow gs = new ZhDpcSpikeRow();
+                            gs.Us = us;
+                            gs.Kind = isIsr ? "ISR" : "DPC";
+                            gs.Driver = (slot < imgs.Length) ? imgs[slot].Name : "unknown";
+                            gs.Cpu = ev.Cpu;
+                            gs.AtSec = from / (double)freq;
+                            gs.ExclusiveUs = us;
+                            gs.PreemptedByDriver = "";
+                            graphSpikes[at] = gs;
+                        }
+                    }
+
                     if (highestEv == null || us > highestEv.Us)
                     {
                         string mod = (slot < imgs.Length) ? imgs[slot].Name : "unknown";
@@ -3918,6 +4051,12 @@ namespace ZeroHook.DpcBench
                 }
 
                 AnnotateNestedIsrPreemption(events, imgs, bases, freq, spikes, spikeStarts, spikeEnds, highestEv, highStart, highEnd);
+                if (stutters != null && stutters.Length > 0 && clockType == 1 && freq == (ulong)Stopwatch.Frequency)
+                {
+                    // An extra: a problem with it must not cost the driver tables
+                    try { MatchStutters(events, imgs, bases, freq, firstTs, lastTs, winStart, winEnd, stutters); }
+                    catch { }
+                }
 
                 Dictionary<string, Acc> dpcStats = MergeAccByName(dpcArr, imgs);
                 Dictionary<string, Acc> isrStats = MergeAccByName(isrArr, imgs);
@@ -3925,6 +4064,7 @@ namespace ZeroHook.DpcBench
                 res.TopIsr = BuildRows("ISR", isrStats, span, 100);
                 res.WorstSpikes = spikes.ToArray();
                 res.HighestEvent = highestEv;
+                if (graphSpikes != null) res.GraphSpikes = Array.FindAll(graphSpikes, delegate(ZhDpcSpikeRow x) { return x != null; });
                 if (windowed) res.TotalEvents = counted;
                 res.Ok = true;
             }
@@ -3953,6 +4093,124 @@ namespace ZeroHook.DpcBench
             if (idx >= 0 && idx < imgs.Length && routine >= imgs[idx].Base && (routine - imgs[idx].Base) < imgs[idx].Size)
                 return imgs[idx].Name;
             return "unknown";
+        }
+
+        struct StutterHit { public int Cpu; public byte Kind; public ulong Start; public ulong End; public ulong From; public ulong To; public ulong Routine; }
+
+        // For each stutter: the DPC or ISR that overlaps it longest, and the core with the most DPC and ISR time inside it.
+        // PresentMon's times and this trace's are the same clock (QPC), so a frame's span is looked up as it is. Overlap
+        // alone proves nothing: ByChance is how many DPCs or ISRs that long a span of the frame's length would hold, going
+        // by the measured seconds outside the stutters.
+        static void MatchStutters(List<Ev> events, Img[] imgs, ulong[] bases, ulong freq, ulong firstTs, ulong lastTs, ulong winStart, ulong winEnd, ZhFrameStutter[] stutters)
+        {
+            List<ZhFrameStutter> st = new List<ZhFrameStutter>();
+            foreach (ZhFrameStutter s in stutters)
+            {
+                if (s != null && s.StartQpc > 0 && s.EndQpc > s.StartQpc && (ulong)s.StartQpc >= firstTs && (ulong)s.EndQpc <= lastTs) st.Add(s);
+            }
+            int n = st.Count;
+            if (n == 0) return;
+            st.Sort(delegate(ZhFrameStutter x, ZhFrameStutter y) { return x.StartQpc.CompareTo(y.StartQpc); });
+            ulong[] from = new ulong[n], to = new ulong[n];
+            List<StutterHit>[] hits = new List<StutterHit>[n];
+            ulong inside = 0;
+            for (int i = 0; i < n; i++)
+            {
+                from[i] = (ulong)st[i].StartQpc;
+                to[i] = (ulong)st[i].EndQpc;
+                hits[i] = new List<StutterHit>();
+                inside += to[i] - from[i];
+            }
+            ulong lo = winEnd > winStart ? winStart : firstTs, hi = winEnd > winStart ? winEnd : lastTs;
+            double outsideMs = Math.Max(1.0, ((double)(hi - lo) - (double)inside) * 1000.0 / (double)freq);
+            List<double> outside = new List<double>();
+            for (int i = 0; i < events.Count; i++)
+            {
+                Ev ev = events[i];
+                // Up to 600 s, like Parse's SkippedOver1s: one that holds a core for seconds does explain a frozen frame
+                if (ev.StartTs == 0 || ev.EndTs <= ev.StartTs || (ev.EndTs - ev.StartTs) > freq * 600UL) continue;
+                bool hit = false;
+                int k = Array.BinarySearch(from, ev.StartTs);
+                if (k < 0) k = Math.Max(0, (~k) - 1);
+                for (; k < n && from[k] < ev.EndTs; k++)
+                {
+                    if (to[k] <= ev.StartTs) continue;
+                    hit = true;
+                    if (hits[k].Count >= 500000) continue;
+                    StutterHit h;
+                    h.Cpu = ev.Cpu;
+                    h.Kind = ev.Kind;
+                    h.Start = ev.StartTs;
+                    h.End = ev.EndTs;
+                    h.From = Math.Max(ev.StartTs, from[k]);
+                    h.To = Math.Min(ev.EndTs, to[k]);
+                    h.Routine = ev.Routine;
+                    hits[k].Add(h);
+                }
+                if (hit || ev.StartTs < lo || ev.StartTs > hi) continue;
+                double us = (double)(ev.EndTs - ev.StartTs) * 1000000.0 / (double)freq;
+                if (us >= 50.0) outside.Add(us);
+            }
+            outside.Sort();
+            for (int i = 0; i < n; i++)
+            {
+                ZhFrameStutter s = st[i];
+                s.Matched = true;
+                List<StutterHit> hs = hits[i];
+                if (hs.Count == 0) continue;
+                int top = 0;
+                for (int k = 1; k < hs.Count; k++) { if (hs[k].To - hs[k].From > hs[top].To - hs[top].From) top = k; }
+                s.LongestUs = (double)(hs[top].End - hs[top].Start) * 1000000.0 / (double)freq;
+                s.LongestKind = hs[top].Kind == 1 ? "ISR" : "DPC";
+                s.LongestDriver = ResolveDriver(imgs, bases, hs[top].Routine);
+                s.LongestCpu = hs[top].Cpu;
+                s.LongestAtSec = hs[top].Start > lo ? (double)(hs[top].Start - lo) / (double)freq : 0.0;
+                int at = outside.BinarySearch(0.9 * s.LongestUs);
+                if (at < 0) at = ~at;
+                s.ByChance = (0.9 * s.LongestUs < 50.0) ? 1000.0 : (outside.Count - at) * s.FrameMs / outsideMs;
+
+                // An ISR can run inside a DPC, so each core's time is the span its DPCs and ISRs cover together
+                hs.Sort(delegate(StutterHit x, StutterHit y)
+                {
+                    int c = x.Cpu.CompareTo(y.Cpu);
+                    if (c != 0) return c;
+                    c = x.From.CompareTo(y.From);
+                    return c != 0 ? c : y.To.CompareTo(x.To);
+                });
+                ulong most = 0;
+                int p = 0;
+                while (p < hs.Count)
+                {
+                    int cpu = hs[p].Cpu;
+                    ulong sum = 0, end = 0;
+                    int q = p;
+                    for (; q < hs.Count && hs[q].Cpu == cpu; q++)
+                    {
+                        if (hs[q].From >= end) { sum += hs[q].To - hs[q].From; end = hs[q].To; }
+                        else if (hs[q].To > end) { sum += hs[q].To - end; end = hs[q].To; }
+                    }
+                    if (sum > most)
+                    {
+                        most = sum;
+                        Dictionary<string, ulong> byDriver = new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase);
+                        string lead = "";
+                        ulong leadTicks = 0;
+                        for (int k = p; k < q; k++)
+                        {
+                            string drv = ResolveDriver(imgs, bases, hs[k].Routine);
+                            ulong t;
+                            byDriver.TryGetValue(drv, out t);
+                            t += hs[k].To - hs[k].From;
+                            byDriver[drv] = t;
+                            if (t > leadTicks) { leadTicks = t; lead = drv; }
+                        }
+                        s.BusiestCpu = cpu;
+                        s.BusiestMs = (double)sum * 1000.0 / (double)freq;
+                        s.BusiestDriver = lead;
+                    }
+                    p = q;
+                }
+            }
         }
 
         // Checks whether any hardware ISR on the same CPU preempted the top DPC spikes (inclusive vs exclusive DPC time).
@@ -4190,6 +4448,2926 @@ namespace ZeroHook.DpcBench
             return outList.ToArray();
         }
     }
+
+    // One buffer after the other of an uncompressed trace file, and the events in each. A CPU writes buffers of its own, so
+    // only the events of one CPU follow each other in time.
+    sealed class ZhEtlFile : IDisposable
+    {
+        public byte[] Data = new byte[1048576];
+        public int Cpu;
+        public int End;            // where the buffer's events end; the first one is at 0x48
+        // The event NextEvent went to. Type and Group are the kernel's. A program's event has Group -1, and its id in Type.
+        public int Type;
+        public int Group;
+        public ulong Time;
+        public int At;             // the event's data in Data, and how many bytes it has
+        public int Length;
+        public int Header;         // where the event itself begins (a program's has its thread, process and provider there)
+        // From the file's first event
+        public ulong Frequency;
+        public uint Clock;         // 1: the times are QueryPerformanceCounter's
+        public int Cpus;
+        readonly FileStream file;
+        readonly long size;
+        long pos;
+        int next;
+
+        ZhEtlFile(FileStream fs) { file = fs; size = fs.Length; }
+
+        public long Size { get { return size; } }
+
+        public static ZhEtlFile Open(string path)
+        {
+            FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(path);
+            return fs == null ? null : new ZhEtlFile(fs);
+        }
+
+        public void Dispose() { file.Dispose(); }
+
+        bool Fill(int offset, int count)
+        {
+            int got = 0;
+            while (got < count)
+            {
+                int r = file.Read(Data, offset + got, count - got);
+                if (r <= 0) return false;
+                got += r;
+            }
+            return true;
+        }
+
+        public bool NextBuffer()
+        {
+            if (pos + 0x48 > size || !Fill(0, 0x48)) return false;
+            uint len = ZhEtlDpcParser.U32(Data, 0);
+            if (len < 0x48 || pos + len > size || len > 67108864u) return false;
+            if (len > Data.Length)
+            {
+                byte[] bigger = new byte[len];
+                Buffer.BlockCopy(Data, 0, bigger, 0, 0x48);
+                Data = bigger;
+            }
+            if (len > 0x48 && !Fill(0x48, (int)len - 0x48)) return false;
+            pos += len;
+            Cpu = Data[0x28];
+            End = (int)Math.Min(ZhEtlDpcParser.U32(Data, 0x30), len);
+            next = 0x48;
+            return true;
+        }
+
+        public bool NextEvent()
+        {
+            while (next + 8 <= End)
+            {
+                int p = next;
+                byte kind = Data[p + 2];
+                if ((Data[p + 3] & 0xC0) != 0xC0) return false;
+                int head = ZhEtlDpcParser.HeaderLen(kind);
+                int len = ZhEtlDpcParser.U16(Data, head > 0 ? p + 4 : p);
+                if (len < 8 || len < head || p + len > End) return false;
+                next = p + ((len + 7) & ~7);
+                Header = p;
+                if (head > 0)
+                {
+                    Type = Data[p + 6];
+                    Group = Data[p + 7];
+                    Time = ZhEtlDpcParser.U64(Data, p + (head == 16 ? 8 : 16));
+                    At = p + head;
+                    Length = len - head;
+                    if (Group == 0 && Type == 0 && Length >= 264 && Frequency == 0)
+                    {
+                        // TRACE_LOGFILE_HEADER x64: NumberOfProcessors (+12), PerfFreq (+256), ReservedFlags/ClockType (+272)
+                        Cpus = (int)ZhEtlDpcParser.U32(Data, At + 12);
+                        Frequency = ZhEtlDpcParser.U64(Data, At + 256);
+                        if (Length >= 276) Clock = ZhEtlDpcParser.U32(Data, At + 272);
+                    }
+                    return true;
+                }
+                // EVENT_HEADER: ThreadId (+8), ProcessId (+12), TimeStamp (+16), ProviderId (+24), EventDescriptor.Id (+40)
+                if ((kind == 18 || kind == 19) && len >= 80)
+                {
+                    Type = ZhEtlDpcParser.U16(Data, p + 40);
+                    Group = -1;
+                    Time = ZhEtlDpcParser.U64(Data, p + 16);
+                    At = p + 80;
+                    Length = len - 80;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Whether the times are this PC's own QueryPerformanceCounter values, as PresentMon's and the timer's are
+        public bool SameClock { get { return Clock == 1 && Frequency == (ulong)Stopwatch.Frequency; } }
+    }
+
+    // Stretches of time of one kind, such as a game's disk reads, and how much of the time they cover together
+    sealed class ZhSpans
+    {
+        readonly List<KeyValuePair<ulong, ulong>> all = new List<KeyValuePair<ulong, ulong>>();
+        ulong[] from, to;
+
+        public int Count { get { return all.Count; } }
+
+        public void Add(ulong a, ulong b)
+        {
+            if (b <= a) return;
+            all.Add(new KeyValuePair<ulong, ulong>(a, b));
+            from = null;
+        }
+
+        void Join()
+        {
+            all.Sort(delegate(KeyValuePair<ulong, ulong> x, KeyValuePair<ulong, ulong> y) { return x.Key.CompareTo(y.Key); });
+            List<ulong> f = new List<ulong>(), t = new List<ulong>();
+            foreach (KeyValuePair<ulong, ulong> s in all)
+            {
+                if (t.Count > 0 && s.Key <= t[t.Count - 1]) { if (s.Value > t[t.Count - 1]) t[t.Count - 1] = s.Value; }
+                else { f.Add(s.Key); t.Add(s.Value); }
+            }
+            from = f.ToArray();
+            to = t.ToArray();
+        }
+
+        // How much of the time between a and b they cover
+        public ulong Covered(ulong a, ulong b)
+        {
+            if (from == null) Join();
+            ulong sum = 0;
+            int i = Array.BinarySearch(from, a);
+            if (i < 0) i = Math.Max(0, (~i) - 1);
+            for (; i < from.Length && from[i] < b; i++)
+            {
+                ulong x = Math.Max(from[i], a), y = Math.Min(to[i], b);
+                if (y > x) sum += y - x;
+            }
+            return sum;
+        }
+    }
+
+    // What the programs on this PC did during a check with a game (ZhStutterTrace.Read)
+    public sealed class ZhActivity
+    {
+        public bool Ok;
+        public string Error = "";
+        // Shares of all CPUs' time together in the measured seconds: the game's, and the other programs' (Windows included)
+        public double GamePct;
+        public double OthersPct;
+        // The other programs, the one with the most CPU time first
+        public string[] Names = new string[0];
+        public double[] Pcts = new double[0];
+        // For the graph, one value per column: the other programs' share, and the one with the most then (its place in
+        // Names, -1 for none)
+        public double[] Others = new double[0];
+        public int[] OthersTop = new int[0];
+        // The share of the time outside the stutters in which a disk read for the game was under way
+        public double ReadUsualPct;
+        // The graphics API the game uses, going by the DLLs it has loaded: "DirectX 12", "DirectX 11", "Vulkan" and so on,
+        // or all that it can be, like "DirectX 12 or Vulkan"
+        public string Api = "";
+        // How many seconds before the end of the measurement the trace ended: Windows ends it when its file is full
+        public double GapSec;
+    }
+
+    // Looks up in the kernel trace what happened while a game's stutters lasted: which programs' threads ran on which CPU
+    // (the thread switches), the game's disk reads and the pages it had to wait for, and the programs that were started.
+    public static class ZhStutterTrace
+    {
+        const int MaxRuns = 3000000;
+        const int MaxReads = 1000000;
+        const double MaxSeconds = 10.0;  // of stutters together: 24 bytes are kept per thread switch inside them
+
+        struct Run { public ulong From; public ulong To; public uint Thread; public byte Cpu; public bool Pushed; }
+        struct Io { public ulong From; public ulong To; public uint Thread; public uint Bytes; public bool Fault; }
+        // Windows uses a thread's or a process' number again once it is free, so each one has the time it holds from
+        struct Owner { public ulong Since; public uint Process; }
+        struct Program { public ulong Since; public string Name; }
+
+        sealed class Stretch
+        {
+            public ZhFrameStutter Stutter;
+            public bool Usual;   // not a stutter: for comparison with one (AddUsual)
+            public ulong From;
+            public ulong To;
+            public readonly List<Run> Runs = new List<Run>(1024);
+        }
+
+        static void Note(Dictionary<uint, List<Owner>> map, uint thread, uint process, ulong since)
+        {
+            List<Owner> l;
+            if (!map.TryGetValue(thread, out l)) { l = new List<Owner>(1); map[thread] = l; }
+            if (since == 0UL) { foreach (Owner o in l) { if (o.Process == process) return; } }
+            Owner n;
+            n.Since = since;
+            n.Process = process;
+            l.Add(n);
+        }
+
+        static uint ProcessOf(Dictionary<uint, List<Owner>> map, uint thread, ulong at)
+        {
+            List<Owner> l;
+            if (thread == 0) return 0u;
+            if (!map.TryGetValue(thread, out l)) return uint.MaxValue;
+            int best = 0;
+            for (int i = 1; i < l.Count; i++)
+            {
+                bool now = l[i].Since <= at, had = l[best].Since <= at;
+                if (now ? (!had || l[i].Since > l[best].Since) : (!had && l[i].Since < l[best].Since)) best = i;
+            }
+            return l[best].Process;
+        }
+
+        // Whether a read is kept for later: one at a time that counts. With very many of them, only those of the game and of
+        // threads that aren't known yet.
+        static bool Keep(List<Io> ios, ulong from, ulong to, ulong first, ulong last, uint thread, Dictionary<uint, List<Owner>> owners, uint game)
+        {
+            if (ios.Count >= MaxReads || to <= first || from >= last) return false;
+            if (ios.Count < MaxReads / 4) return true;
+            uint p = ProcessOf(owners, thread, to);
+            return p == game || p == uint.MaxValue;
+        }
+
+        static void Note(Dictionary<uint, List<Program>> map, uint process, string name, ulong since)
+        {
+            List<Program> l;
+            if (!map.TryGetValue(process, out l)) { l = new List<Program>(1); map[process] = l; }
+            if (since == 0UL) { foreach (Program o in l) { if (o.Name == name) return; } }
+            Program n;
+            n.Since = since;
+            n.Name = name;
+            l.Add(n);
+        }
+
+        static string NameOf(Dictionary<uint, List<Program>> map, uint process, ulong at)
+        {
+            List<Program> l;
+            if (process == 4) return "Windows (System)";
+            if (!map.TryGetValue(process, out l)) return "";
+            int best = 0;
+            for (int i = 1; i < l.Count; i++)
+            {
+                bool now = l[i].Since <= at, had = l[best].Since <= at;
+                if (now ? (!had || l[i].Since > l[best].Since) : (!had && l[i].Since < l[best].Since)) best = i;
+            }
+            return l[best].Name;
+        }
+
+        // The program's name in a process event: it comes after the user's SID, whose length differs
+        static string ProgramName(byte[] d, int at, int length)
+        {
+            int o = at + 36, end = at + length;
+            if (length < 41) return "";
+            if (ZhEtlDpcParser.U32(d, o) == 0) o += 4;
+            else
+            {
+                // TOKEN_USER (16 bytes), then the SID: revision, count, authority (6 bytes), count x 4 bytes
+                if (o + 18 > end || d[o + 16] != 1 || d[o + 17] > 15) return "";
+                o += 16 + 8 + 4 * d[o + 17];
+            }
+            int n = 0;
+            while (o + n < end && d[o + n] != 0 && n < 260) n++;
+            if (n == 0 || o + n >= end) return "";
+            return Clean(Encoding.Default.GetString(d, o, n));
+        }
+
+        // A name for the report: at most 64 characters, without control characters and the ones the graph's file uses
+        public static string Clean(string name)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in name ?? "")
+            {
+                if (sb.Length >= 64) break;
+                if (!char.IsControl(c) && c != '|' && c != '"') sb.Append(c);
+            }
+            return sb.ToString().Trim();
+        }
+
+        static readonly HashSet<string> GraphicsDlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "d3d12core.dll", "vulkan-1.dll", "d3d11.dll", "d3d9.dll", "opengl32.dll" };
+
+        static string ApiOf(HashSet<string> dlls)
+        {
+            // OpenGL's DLL says little: NVIDIA's driver loads it for other games too, and a game can have it next to Vulkan's
+            bool vulkan = dlls.Contains("vulkan-1.dll"), gl = dlls.Contains("opengl32.dll");
+            // D3D12Core.dll comes with the first Direct3D 12 device; d3d12.dll alone can be just a game asking for one. Next to
+            // Vulkan's DLL nothing tells which one draws: NVIDIA's driver can show a Vulkan game's picture through Direct3D 12.
+            if (dlls.Contains("d3d12core.dll")) return !vulkan ? "DirectX 12" : gl ? "DirectX 12, Vulkan or OpenGL" : "DirectX 12 or Vulkan";
+            if (vulkan) return gl ? "Vulkan or OpenGL" : "Vulkan";
+            if (dlls.Contains("d3d11.dll")) return "DirectX 11";
+            if (dlls.Contains("d3d9.dll")) return "DirectX 9";
+            return gl ? "OpenGL" : "";
+        }
+
+        // gameProcess: the game's process (ZhFrameResult.Pid). windowStartQpc / windowEndQpc: the measured seconds. stutters:
+        // the longest first; what is found goes into them.
+        public static ZhActivity Read(string etlPath, long windowStartQpc, long windowEndQpc, int gameProcess, ZhFrameStutter[] stutters)
+        {
+            ZhActivity res = new ZhActivity();
+            try
+            {
+                if (gameProcess <= 0 || windowStartQpc <= 0 || windowEndQpc <= windowStartQpc) { res.Error = "No game to look up."; return res; }
+                ulong ws = (ulong)windowStartQpc, we = (ulong)windowEndQpc;
+                uint game = (uint)gameProcess;
+                double perMs = Stopwatch.Frequency / 1000.0;
+
+                List<Stretch> wins = new List<Stretch>();
+                double sumMs = 0.0;
+                foreach (ZhFrameStutter s in stutters ?? new ZhFrameStutter[0])
+                {
+                    if (s == null || s.StartQpc <= 0 || s.EndQpc <= s.StartQpc || sumMs + s.FrameMs > 1000.0 * MaxSeconds) continue;
+                    sumMs += s.FrameMs;
+                    Stretch w = new Stretch();
+                    w.Stutter = s;
+                    w.From = (ulong)s.StartQpc;
+                    w.To = (ulong)s.EndQpc;
+                    wins.Add(w);
+                }
+                AddUsual(wins, ws, we, perMs);
+                // The measured seconds, with the frames at their edges
+                ulong first = ws, last = we;
+                foreach (Stretch w in wins) { first = Math.Min(first, w.From); last = Math.Max(last, w.To); }
+
+                Dictionary<uint, List<Owner>> owners = new Dictionary<uint, List<Owner>>(8192);
+                Dictionary<uint, List<Program>> programs = new Dictionary<uint, List<Program>>(1024);
+                List<KeyValuePair<ulong, uint>> starts = new List<KeyValuePair<ulong, uint>>();
+                List<Io> ios = new List<Io>(4096);
+                HashSet<string> dlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Each thread's time in each of the graph's columns: the key is the column and the thread
+                Dictionary<long, long> byColumn = new Dictionary<long, long>(65536);
+                int columns = ZhFrameGraph.MaxColumns;
+                double perColumn = (double)(we - ws) / columns;
+
+                uint[] thread = new uint[256];
+                ulong[] since = new ulong[256];
+                int[] nextWin = new int[256];
+                bool[] cpuSeen = new bool[256];
+                ulong firstSwitch = ulong.MaxValue, lastSwitch = 0;
+                int switches = 0, runs = 0, cpus = 0;
+                bool tooMany = false;
+
+                using (ZhEtlFile etl = ZhEtlFile.Open(etlPath))
+                {
+                    if (etl == null) { res.Error = "Trace file could not be opened."; return res; }
+                    while (etl.NextBuffer())
+                    {
+                        byte[] d = etl.Data;
+                        int cpu = etl.Cpu & 255;
+                        while (etl.NextEvent())
+                        {
+                            int at = etl.At, len = etl.Length;
+                            ulong ts = etl.Time;
+                            if (etl.Group == 0x05)
+                            {
+                                if (etl.Type == 36 && len >= 16)
+                                {
+                                    uint now = ZhEtlDpcParser.U32(d, at), before = ZhEtlDpcParser.U32(d, at + 4);
+                                    byte state = d[at + 14];
+                                    switches++;
+                                    if (ts < firstSwitch) firstSwitch = ts;
+                                    if (ts > lastSwitch) lastSwitch = ts;
+                                    if (cpuSeen[cpu] && thread[cpu] == before && before != 0 && ts > since[cpu])
+                                    {
+                                        ulong from = since[cpu];
+                                        // 1, 3 and 7: it was ready to go on, so another thread took the CPU (5 is waiting)
+                                        bool pushed = state == 1 || state == 3 || state == 7;
+                                        int k = nextWin[cpu];
+                                        while (k < wins.Count && wins[k].To <= from) k++;
+                                        nextWin[cpu] = k;
+                                        for (; k < wins.Count && wins[k].From < ts; k++)
+                                        {
+                                            if (runs >= MaxRuns) { tooMany = true; break; }
+                                            Run r;
+                                            r.From = Math.Max(from, wins[k].From);
+                                            r.To = Math.Min(ts, wins[k].To);
+                                            r.Thread = before;
+                                            r.Cpu = (byte)cpu;
+                                            r.Pushed = pushed && ts <= wins[k].To;
+                                            wins[k].Runs.Add(r);
+                                            runs++;
+                                        }
+                                        ulong a = Math.Max(from, ws), b = Math.Min(ts, we);
+                                        while (a < b)
+                                        {
+                                            int c = Math.Min(columns - 1, (int)((double)(a - ws) / perColumn));
+                                            ulong edge = c == columns - 1 ? b : Math.Min(b, Math.Max(a + 1UL, ws + (ulong)((c + 1) * perColumn)));
+                                            long key = ((long)c << 32) | before, t;
+                                            byColumn.TryGetValue(key, out t);
+                                            byColumn[key] = t + (long)(edge - a);
+                                            a = edge;
+                                        }
+                                    }
+                                    if (!cpuSeen[cpu]) { cpuSeen[cpu] = true; cpus++; }
+                                    thread[cpu] = now;
+                                    since[cpu] = ts;
+                                }
+                                else if ((etl.Type == 1 || etl.Type == 2 || etl.Type == 3 || etl.Type == 4) && len >= 8)
+                                    Note(owners, ZhEtlDpcParser.U32(d, at + 4), ZhEtlDpcParser.U32(d, at), etl.Type == 1 ? ts : 0UL);
+                            }
+                            else if (etl.Group == 0x03 && (etl.Type == 1 || etl.Type == 2 || etl.Type == 3 || etl.Type == 4 || etl.Type == 39) && len >= 41)
+                            {
+                                uint id = ZhEtlDpcParser.U32(d, at + 8);
+                                string name = ProgramName(d, at, len);
+                                if (name.Length > 0) Note(programs, id, name, etl.Type == 1 ? ts : 0UL);
+                                if (etl.Type == 1) starts.Add(new KeyValuePair<ulong, uint>(ts, id));
+                            }
+                            else if (etl.Group == 0x01 && etl.Type == 10 && len >= 52)
+                            {
+                                ulong took = ZhEtlDpcParser.U64(d, at + 40);
+                                uint by = ZhEtlDpcParser.U32(d, at + 48);
+                                if (took > 0 && took < ts && Keep(ios, ts - took, ts, first, last, by, owners, game))
+                                {
+                                    Io o;
+                                    o.From = ts - took;
+                                    o.To = ts;
+                                    o.Thread = by;
+                                    o.Bytes = ZhEtlDpcParser.U32(d, at + 8);
+                                    o.Fault = false;
+                                    ios.Add(o);
+                                }
+                            }
+                            else if (etl.Group == 0x02 && etl.Type == 32 && len >= 40)
+                            {
+                                ulong began = ZhEtlDpcParser.U64(d, at);
+                                uint by = ZhEtlDpcParser.U32(d, at + 32);
+                                if (began > 0 && began < ts && Keep(ios, began, ts, first, last, by, owners, game))
+                                {
+                                    Io o;
+                                    o.From = began;
+                                    o.To = ts;
+                                    o.Thread = by;
+                                    o.Bytes = ZhEtlDpcParser.U32(d, at + 36);
+                                    o.Fault = true;
+                                    ios.Add(o);
+                                }
+                            }
+                            else if (etl.Group == 20 && (etl.Type == 3 || etl.Type == 10) && len >= 58 && ZhEtlDpcParser.U32(d, at + 16) == game)
+                            {
+                                int n = 0, max = len - 56;
+                                while (n + 1 < max && (d[at + 56 + n] != 0 || d[at + 57 + n] != 0)) n += 2;
+                                string leaf = Encoding.Unicode.GetString(d, at + 56, n);
+                                leaf = leaf.Substring(leaf.LastIndexOf('\\') + 1);
+                                if (GraphicsDlls.Contains(leaf)) dlls.Add(leaf);
+                            }
+                        }
+                    }
+                    if (!etl.SameClock) { res.Error = "The trace has another clock."; return res; }
+                    if (etl.Cpus > cpus && etl.Cpus <= 256) cpus = etl.Cpus;
+                }
+                res.Api = ApiOf(dlls);
+                if (switches == 0) { res.Error = "The trace has no thread switches."; return res; }
+                if (lastSwitch < we) res.GapSec = (we - lastSwitch) / (1000.0 * perMs);
+                // What the trace has of the check: all shares are of this time
+                ulong until = Math.Min(we, lastSwitch);
+
+                ByColumn(res, byColumn, owners, programs, game, ws, until, perColumn, columns, cpus);
+
+                // The game's disk reads and the pages it waited for
+                ZhSpans reads = new ZhSpans(), faults = new ZhSpans();
+                List<Io> own = new List<Io>();
+                foreach (Io o in ios)
+                {
+                    if (ProcessOf(owners, o.Thread, o.To) != game) continue;
+                    own.Add(o);
+                    reads.Add(o.From, o.To);
+                    if (o.Fault) faults.Add(o.From, o.To);
+                }
+                own.Sort(delegate(Io x, Io y) { return x.To.CompareTo(y.To); });
+                double inside = 0.0, insideRead = 0.0, insideFault = 0.0, faultUsual = 0.0;
+                foreach (Stretch w in wins)
+                {
+                    if (w.Usual || w.To > until) continue;
+                    inside += w.To - w.From;
+                    insideRead += reads.Covered(w.From, w.To);
+                    insideFault += faults.Covered(w.From, w.To);
+                }
+                double outside = (double)until - (double)ws - inside;
+                if (outside > 0.0)
+                {
+                    res.ReadUsualPct = Math.Max(0.0, 100.0 * (reads.Covered(ws, until) - insideRead) / outside);
+                    faultUsual = Math.Max(0.0, 100.0 * (faults.Covered(ws, until) - insideFault) / outside);
+                }
+
+                if (tooMany) res.Error = "Too much happened in the stutters to look it all up.";
+                double usualMs = 0.0, usualKept = 0.0;
+                foreach (Stretch w in wins)
+                {
+                    if (tooMany || w.From < firstSwitch || w.To > lastSwitch) continue;
+                    Explain(w, owners, programs, game, own, starts, cpus, perMs);
+                    if (w.Usual) { usualMs += (w.To - w.From) / perMs; usualKept += w.Stutter.KeptMs; }
+                }
+                foreach (Stretch w in wins)
+                {
+                    if (!w.Stutter.Explained) continue;
+                    w.Stutter.ReadUsualPct = res.ReadUsualPct;
+                    w.Stutter.FaultUsualPct = faultUsual;
+                    w.Stutter.KeptUsualPct = usualMs > 0.0 ? 100.0 * usualKept / usualMs : 0.0;
+                    w.Stutter.OthersUsualPct = res.OthersPct;
+                }
+                res.Ok = true;
+            }
+            catch (Exception ex) { res.Ok = false; res.Error = ex.Message; }
+            return res;
+        }
+
+        // For comparison, stretches outside the stutters: one as long as each stutter, about a second away from it. The
+        // distances are uneven, so that with a stutter every second they don't all end up in another one.
+        static void AddUsual(List<Stretch> wins, ulong ws, ulong we, double perMs)
+        {
+            int stutters = wins.Count;
+            for (int i = 0; i < stutters; i++)
+            {
+                foreach (double off in new double[] { -830.0, 830.0, -1370.0, 1370.0, -610.0, 610.0, -2190.0, 2190.0 })
+                {
+                    double at = wins[i].From + off * perMs;
+                    ulong len = wins[i].To - wins[i].From;
+                    if (at < ws || at + len > we) continue;
+                    ulong a = (ulong)at, b = a + len;
+                    if (wins.Exists(delegate(Stretch o) { return a < o.To && b > o.From; })) continue;
+                    Stretch w = new Stretch();
+                    w.Usual = true;
+                    w.Stutter = new ZhFrameStutter();
+                    w.From = a;
+                    w.To = b;
+                    wins.Add(w);
+                    break;
+                }
+            }
+            wins.Sort(delegate(Stretch x, Stretch y) { return x.From.CompareTo(y.From); });
+        }
+
+        // The other programs' and the game's CPU time in each of the graph's columns
+        static void ByColumn(ZhActivity res, Dictionary<long, long> byColumn, Dictionary<uint, List<Owner>> owners, Dictionary<uint, List<Program>> programs, uint game, ulong ws, ulong until, double perColumn, int columns, int cpus)
+        {
+            Dictionary<string, int> slot = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            List<string> names = new List<string>();
+            List<double> total = new List<double>();
+            Dictionary<long, double> cell = new Dictionary<long, double>(byColumn.Count);
+            double gameTicks = 0.0;
+            foreach (KeyValuePair<long, long> kv in byColumn)
+            {
+                int c = (int)(kv.Key >> 32);
+                ulong at = ws + (ulong)((c + 0.5) * perColumn);
+                uint process = ProcessOf(owners, (uint)(kv.Key & 0xFFFFFFFFL), at);
+                if (process == game) { gameTicks += kv.Value; continue; }
+                string name = NameOf(programs, process, at);
+                if (name.Length == 0) name = "unknown";
+                int i;
+                if (!slot.TryGetValue(name, out i)) { i = names.Count; slot[name] = i; names.Add(name); total.Add(0.0); }
+                total[i] += kv.Value;
+                long key = ((long)c << 32) | (uint)i;
+                double t;
+                cell.TryGetValue(key, out t);
+                cell[key] = t + kv.Value;
+            }
+            double all = Math.Max(1.0, (double)until - (double)ws) * Math.Max(1, cpus);
+            int n = names.Count;
+            int[] order = new int[n], place = new int[n];
+            double[] by = new double[n];
+            for (int i = 0; i < n; i++) { order[i] = i; by[i] = -total[i]; }
+            Array.Sort(by, order);
+            for (int i = 0; i < n; i++) place[order[i]] = i;
+            int keep = Math.Min(n, 100);
+            res.Names = new string[keep];
+            res.Pcts = new double[keep];
+            for (int i = 0; i < keep; i++) { res.Names[i] = names[order[i]]; res.Pcts[i] = 100.0 * total[order[i]] / all; }
+            for (int i = 0; i < n; i++) res.OthersPct += 100.0 * total[i] / all;
+            res.GamePct = 100.0 * gameTicks / all;
+            res.Others = new double[columns];
+            res.OthersTop = new int[columns];
+            double[] most = new double[columns];
+            for (int c = 0; c < columns; c++) res.OthersTop[c] = -1;
+            double one = perColumn * Math.Max(1, cpus);
+            foreach (KeyValuePair<long, double> kv in cell)
+            {
+                int c = (int)(kv.Key >> 32), i = place[(int)(kv.Key & 0xFFFFFFFFL)];
+                res.Others[c] += 100.0 * kv.Value / one;
+                if (i < keep && kv.Value > most[c]) { most[c] = kv.Value; res.OthersTop[c] = i; }
+            }
+        }
+
+        static void Explain(Stretch w, Dictionary<uint, List<Owner>> owners, Dictionary<uint, List<Program>> programs, uint game, List<Io> own, List<KeyValuePair<ulong, uint>> starts, int cpus, double perMs)
+        {
+            ZhFrameStutter s = w.Stutter;
+            s.Explained = true;
+            List<Run> runs = w.Runs;
+            int n = runs.Count;
+            uint[] process = new uint[n];
+            double busy = 0.0, others = 0.0;
+            Dictionary<string, double> byProgram = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<uint, double> byThread = new Dictionary<uint, double>();
+            Dictionary<uint, uint> known = new Dictionary<uint, uint>();
+            for (int i = 0; i < n; i++)
+            {
+                uint p;
+                if (!known.TryGetValue(runs[i].Thread, out p)) { p = ProcessOf(owners, runs[i].Thread, w.To); known[runs[i].Thread] = p; }
+                process[i] = p;
+                double t = runs[i].To - runs[i].From, x;
+                busy += t;
+                if (p == game)
+                {
+                    byThread.TryGetValue(runs[i].Thread, out x);
+                    byThread[runs[i].Thread] = x + t;
+                    continue;
+                }
+                others += t;
+                string name = NameOf(programs, p, w.To);
+                if (name.Length == 0) continue;
+                byProgram.TryGetValue(name, out x);
+                byProgram[name] = x + t;
+            }
+            double all = (double)(w.To - w.From) * Math.Max(1, cpus);
+            s.AllBusyPct = Math.Min(100.0, 100.0 * busy / all);
+            s.OthersPct = 100.0 * others / all;
+            foreach (KeyValuePair<string, double> kv in byProgram)
+            {
+                double pct = 100.0 * kv.Value / all;
+                if (pct > s.OtherPct) { s.OtherPct = pct; s.OtherProgram = kv.Key; }
+            }
+            foreach (KeyValuePair<uint, double> kv in byThread) s.GameBusyMs = Math.Max(s.GameBusyMs, kv.Value / perMs);
+            Kept(w, process, programs, game, perMs);
+
+            ZhSpans read = new ZhSpans(), fault = new ZhSpans();
+            foreach (Io o in own)
+            {
+                // Only the ones that ended inside the frame: it didn't wait for one that went on
+                if (o.To <= w.From) continue;
+                if (o.To > w.To) break;
+                if (o.Fault) { fault.Add(Math.Max(o.From, w.From), o.To); continue; }
+                read.Add(Math.Max(o.From, w.From), o.To);
+                s.ReadMB += o.Bytes / 1048576.0;
+            }
+            s.ReadMs = read.Covered(w.From, w.To) / perMs;
+            s.FaultMs = fault.Covered(w.From, w.To) / perMs;
+            ulong early = (ulong)(30.0 * perMs);
+            foreach (KeyValuePair<ulong, uint> st in starts)
+            {
+                if (st.Key + early < w.From || st.Key > w.To || st.Value == game) continue;
+                s.Started = NameOf(programs, st.Value, st.Key);
+                if (s.Started.Length > 0) break;
+            }
+        }
+
+        // The game's thread that other programs kept off its CPU the longest: it was ready to go on, and one of their
+        // threads ran there in its place
+        static void Kept(Stretch w, uint[] process, Dictionary<uint, List<Program>> programs, uint game, double perMs)
+        {
+            List<Run> runs = w.Runs;
+            int n = runs.Count;
+            int[] byCpu = new int[n], byThread = new int[n], place = new int[n];
+            for (int i = 0; i < n; i++) { byCpu[i] = i; byThread[i] = i; }
+            Array.Sort(byCpu, delegate(int x, int y) { int c = runs[x].Cpu.CompareTo(runs[y].Cpu); return c != 0 ? c : runs[x].From.CompareTo(runs[y].From); });
+            Array.Sort(byThread, delegate(int x, int y) { int c = runs[x].Thread.CompareTo(runs[y].Thread); return c != 0 ? c : runs[x].From.CompareTo(runs[y].From); });
+            for (int i = 0; i < n; i++) place[byCpu[i]] = i;
+            Dictionary<string, double> by = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            double sum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                Run r = runs[byThread[i]];
+                bool last = i + 1 >= n || runs[byThread[i + 1]].Thread != r.Thread;
+                if (r.Pushed && process[byThread[i]] == game)
+                {
+                    ulong back = last ? w.To : runs[byThread[i + 1]].From;
+                    for (int k = place[byThread[i]] + 1; k < n; k++)
+                    {
+                        Run o = runs[byCpu[k]];
+                        if (o.Cpu != r.Cpu || o.From >= back) break;
+                        if (process[byCpu[k]] == game) continue;
+                        double t = Math.Min(o.To, back) - o.From, x;
+                        string name = NameOf(programs, process[byCpu[k]], o.From);
+                        if (name.Length == 0) name = "unknown";
+                        by.TryGetValue(name, out x);
+                        by[name] = x + t;
+                        sum += t;
+                    }
+                }
+                if (!last) continue;
+                if (sum / perMs > w.Stutter.KeptMs)
+                {
+                    w.Stutter.KeptMs = sum / perMs;
+                    double most = 0.0;
+                    foreach (KeyValuePair<string, double> kv in by) { if (kv.Value > most) { most = kv.Value; w.Stutter.KeptBy = kv.Key; } }
+                    w.Stutter.KeptByMs = most / perMs;
+                }
+                by.Clear();
+                sum = 0.0;
+            }
+        }
+    }
+
+    // The shaders that Direct3D 12 compiled for a game during a check (ZhShaderTrace.Read)
+    public sealed class ZhShaderResult
+    {
+        public const int MaxMarks = 2000;
+        public bool Ok;
+        public string Error = "";
+        public int Count;
+        public double TotalMs;     // the compile times added up: several can run at the same time
+        public double LongestMs;
+        public double UsualPct;    // the share of the time outside the stutters in which at least one was being compiled
+        // For the graph, in time order: when each compile began, in seconds from the measured seconds' start, and how long
+        // it took. With more than MaxMarks, the longest ones.
+        public double[] At = new double[0];
+        public double[] Ms = new double[0];
+    }
+
+    // Reads Windows' own events about Direct3D 12 pipelines (a game's compiled shaders), from a trace that ran next to the
+    // kernel trace. DirectX 11 and Vulkan games have none.
+    public static class ZhShaderTrace
+    {
+        public const string SessionName = "ZeroHook-Shaders";
+        // Microsoft-Windows-Direct3D12, its keywords and level for the pipelines, and the events as a compile starts and ends
+        public const string Provider = "{5d8087dd-3a9b-4f56-90df-49196cdc4f11}";
+        public const string Keywords = "0x2000000000000400";
+        public const int Level = 4;
+        const int StartEvent = 155;
+        const int EndEvent = 156;
+        const int MaxEvents = 2000000;
+        static readonly byte[] ProviderBytes = new Guid(Provider).ToByteArray();
+
+        static bool IsProvider(byte[] d, int at)
+        {
+            for (int i = 0; i < 16; i++) { if (d[at + i] != ProviderBytes[i]) return false; }
+            return true;
+        }
+
+        public static ZhShaderResult Read(string etlPath, long windowStartQpc, long windowEndQpc, int gameProcess, ZhFrameStutter[] stutters)
+        {
+            ZhShaderResult res = new ZhShaderResult();
+            try
+            {
+                if (gameProcess <= 0 || windowStartQpc <= 0 || windowEndQpc <= windowStartQpc) { res.Error = "No game to look up."; return res; }
+                ulong ws = (ulong)windowStartQpc, we = (ulong)windowEndQpc;
+                double perMs = Stopwatch.Frequency / 1000.0;
+                // A compile's two events come from the same thread, which can move to another CPU meanwhile. Each mark has
+                // its time, and the thread x 2 (+ 1 at the end of a compile).
+                List<KeyValuePair<ulong, ulong>> marks = new List<KeyValuePair<ulong, ulong>>();
+                using (ZhEtlFile etl = ZhEtlFile.Open(etlPath))
+                {
+                    if (etl == null) { res.Error = "Trace file could not be opened."; return res; }
+                    while (etl.NextBuffer())
+                    {
+                        byte[] d = etl.Data;
+                        while (etl.NextEvent())
+                        {
+                            if (etl.Group != -1 || (etl.Type != StartEvent && etl.Type != EndEvent)) continue;
+                            if (ZhEtlDpcParser.U32(d, etl.Header + 12) != (uint)gameProcess || !IsProvider(d, etl.Header + 24) || marks.Count >= MaxEvents) continue;
+                            marks.Add(new KeyValuePair<ulong, ulong>(etl.Time, (ulong)ZhEtlDpcParser.U32(d, etl.Header + 8) * 2UL + (etl.Type == EndEvent ? 1UL : 0UL)));
+                        }
+                    }
+                    if (!etl.SameClock) { res.Error = "The trace has another clock."; return res; }
+                }
+                marks.Sort(delegate(KeyValuePair<ulong, ulong> x, KeyValuePair<ulong, ulong> y) { int c = x.Key.CompareTo(y.Key); return c != 0 ? c : x.Value.CompareTo(y.Value); });
+                Dictionary<ulong, ulong> open = new Dictionary<ulong, ulong>();
+                List<KeyValuePair<ulong, ulong>> compiles = new List<KeyValuePair<ulong, ulong>>();
+                ZhSpans all = new ZhSpans();
+                foreach (KeyValuePair<ulong, ulong> m in marks)
+                {
+                    ulong id = m.Value >> 1, from;
+                    if ((m.Value & 1UL) == 0UL) { open[id] = m.Key; continue; }
+                    if (!open.TryGetValue(id, out from)) continue;
+                    open.Remove(id);
+                    if (m.Key <= from || m.Key < ws || from > we) continue;
+                    compiles.Add(new KeyValuePair<ulong, ulong>(from, m.Key));
+                    all.Add(from, m.Key);
+                    double ms = (m.Key - from) / perMs;
+                    res.TotalMs += ms;
+                    if (ms > res.LongestMs) res.LongestMs = ms;
+                }
+                res.Count = compiles.Count;
+
+                double inside = 0.0, insideOn = 0.0;
+                List<ZhFrameStutter> st = new List<ZhFrameStutter>();
+                foreach (ZhFrameStutter s in stutters ?? new ZhFrameStutter[0])
+                {
+                    if (s == null || s.StartQpc <= 0 || s.EndQpc <= s.StartQpc) continue;
+                    st.Add(s);
+                    inside += s.EndQpc - s.StartQpc;
+                    insideOn += all.Covered((ulong)s.StartQpc, (ulong)s.EndQpc);
+                }
+                double outside = (double)(we - ws) - inside;
+                if (outside > 0.0) res.UsualPct = Math.Max(0.0, 100.0 * (all.Covered(ws, we) - insideOn) / outside);
+                compiles.Sort(delegate(KeyValuePair<ulong, ulong> x, KeyValuePair<ulong, ulong> y) { return x.Value.CompareTo(y.Value); });
+                ulong[] ends = new ulong[compiles.Count];
+                for (int i = 0; i < ends.Length; i++) ends[i] = compiles[i].Value;
+                foreach (ZhFrameStutter s in st)
+                {
+                    ulong a = (ulong)s.StartQpc, b = (ulong)s.EndQpc;
+                    // Only the ones that ended inside the frame: it didn't wait for one that went on
+                    int i = Array.BinarySearch(ends, a);
+                    if (i < 0) i = ~i;
+                    while (i < ends.Length && ends[i] <= a) i++;
+                    ZhSpans inFrame = new ZhSpans();
+                    for (; i < ends.Length && ends[i] <= b; i++) inFrame.Add(Math.Max(a, compiles[i].Key), ends[i]);
+                    s.Shaders = inFrame.Count;
+                    s.ShaderMs = inFrame.Covered(a, b) / perMs;
+                    s.ShaderUsualPct = res.UsualPct;
+                }
+
+                if (compiles.Count > ZhShaderResult.MaxMarks)
+                {
+                    compiles.Sort(delegate(KeyValuePair<ulong, ulong> x, KeyValuePair<ulong, ulong> y) { return (y.Value - y.Key).CompareTo(x.Value - x.Key); });
+                    compiles.RemoveRange(ZhShaderResult.MaxMarks, compiles.Count - ZhShaderResult.MaxMarks);
+                }
+                compiles.Sort(delegate(KeyValuePair<ulong, ulong> x, KeyValuePair<ulong, ulong> y) { return x.Key.CompareTo(y.Key); });
+                res.At = new double[compiles.Count];
+                res.Ms = new double[compiles.Count];
+                for (int i = 0; i < compiles.Count; i++)
+                {
+                    res.At[i] = compiles[i].Key > ws ? (compiles[i].Key - ws) / (perMs * 1000.0) : 0.0;
+                    res.Ms[i] = (compiles[i].Value - compiles[i].Key) / perMs;
+                }
+                res.Ok = true;
+            }
+            catch (Exception ex) { res.Ok = false; res.Error = ex.Message; }
+            return res;
+        }
+    }
+
+    // One stutter: a frame that took more than 2.5 times the running average of the frames up to and with it.
+    public sealed class ZhFrameStutter
+    {
+        public double AtSec;    // where the frame began, in seconds from the start of the measured seconds
+        public double FrameMs;
+        public double UsualMs;  // the running average at that frame
+        public long StartQpc;   // the frame's span as QueryPerformanceCounter values, the kernel trace's clock as well
+        public long EndQpc;
+        // From the kernel trace (ZhEtlDpcParser.Parse), once Matched: the DPC or ISR that overlaps the frame longest, the
+        // core with the most DPC and ISR time inside the frame, and how many DPCs or ISRs that long any span of this
+        // length would hold, going by the rest of the check (ByChance).
+        public bool Matched;
+        public double LongestUs;
+        public string LongestKind;
+        public string LongestDriver;
+        public int LongestCpu;
+        public double LongestAtSec;
+        public double BusiestMs;
+        public int BusiestCpu;
+        public string BusiestDriver;
+        public double ByChance;
+        // From the kernel trace's thread switches (ZhStutterTrace), once Explained: the longest time one of the game's
+        // threads ran, and the longest time one was ready but other programs' threads ran on its CPU (KeptBy: the one that
+        // did the longest, KeptByMs); the share of all CPUs' time in which threads ran (AllBusyPct), other programs' threads
+        // did (OthersPct), and the program with the most of it; the time with a disk read for the game under way and with
+        // the game waiting for a page from the disk, each ended inside the frame; and a program that was started then. The
+        // Usual ones are the same as a share of the time outside the stutters.
+        public bool Explained;
+        public double GameBusyMs;
+        public double KeptMs;
+        public string KeptBy = "";
+        public double KeptByMs;
+        public double KeptUsualPct;
+        public double AllBusyPct;
+        public double OthersPct;
+        public double OthersUsualPct;
+        public double OtherPct;
+        public string OtherProgram = "";
+        public double ReadMs;
+        public double ReadMB;
+        public double ReadUsualPct;
+        public double FaultMs;
+        public double FaultUsualPct;
+        public string Started = "";
+        // From the shader trace (ZhShaderTrace): the compiles that ended inside the frame, and the time they covered
+        public int Shaders;
+        public double ShaderMs;
+        public double ShaderUsualPct;
+        // From PresentMon: the longest the graphics card worked on this frame or the ones next to it, and its median. The
+        // graphics card is a frame or two behind, so a long one there can show up a little later in the game.
+        public double GpuMs;
+        public double GpuUsualMs;
+    }
+
+    public sealed class ZhFrameResult
+    {
+        public bool Ok;
+        public string Error;
+        public string App;
+        public int Pid;
+        public string Runtime;
+        public int Frames;
+        public double Seconds;
+        public double AvgFps;
+        public double Low1Fps;
+        public double Low01Fps;
+        public double MedianMs;
+        public double WorstMs;
+        public int StutterCount;
+        public double StutterPct;
+        public ZhFrameStutter[] Stutters;
+        // Presents that come in pairs or more, as frame generation makes them: the FPS figures then use the times the
+        // frames reached the screen, and RenderedFps is the rate of the frames the game itself rendered
+        public bool FrameGen;
+        public double RenderedFps;
+        // InFront: only frames drawn while the game was in front were counted. InFrontPct: the share of the measured
+        // seconds it was in front, -1 when that wasn't watched.
+        public bool InFront;
+        public double InFrontPct;
+        // What set the pace, as shares of the counted time (see Limits). GpuBusyPct is -1 without GPU times.
+        public double GpuBusyPct;
+        public double GpuPct;
+        public double GpuMaybePct;
+        public double CpuPct;
+        public double CapPct;
+        public double VsyncPct;
+        public double CapFps;
+        public double CapFps2; // a second cap in the same recording (a menu's and the game's), 0 without one
+        public string Limit;
+        public string PresentMode;
+        public double PresentModePct;
+        public string PresentMode2;
+        public double PresentMode2Pct;
+        public int SyncInterval;  // -1 when the game's graphics API doesn't report it
+        // The refresh rate of the screen the game was on, as Windows counts it (59 for 59.94 Hz); 0 when unknown. Filled in
+        // by the check (ZhFrameCapture.GetScreen).
+        public int ScreenHz;
+        public bool Tearing;
+        public double NotShownPct; // frames that never reached the screen, -1 when unknown
+        // PC latency: from a click or key press reaching the game to the frame on the screen, as NVIDIA's overlay and
+        // CapFrameX show it. The average over the frames that have it, -1 when fewer than 40% do (CapFrameX's rule):
+        // only games that send NVIDIA Reflex' markers have it.
+        public double PcLatencyMs;
+        public ZhFrameGraph Graph;
+        public byte[] Csv; // the counted frames as a CSV file for CapFrameX (ZhFrameAnalyzer.Export)
+        public ZhFrameDetail Detail; // and for the graph's lanes and the charts
+    }
+
+    // One run's frame times for the report's graph. The measured seconds are divided into equal columns. Each one keeps
+    // the shortest and the longest frame that was on then, so that no spike gets lost. ToText and FromText are for the
+    // file of a saved check.
+    public sealed class ZhFrameGraph
+    {
+        public const int MaxColumns = 1200;
+        public const int MaxStutters = 200;
+        public double Seconds;
+        public double MedianMs;
+        public double MaxMs;
+        public bool OnScreen;  // the line has the times the frames reached the screen (frame generation), else the presents
+        public double[] Low = new double[0];  // ms, 0 where no counted frame was
+        public double[] High = new double[0];
+        // The stutters, the longest first: when the frame began, how long it took, the running average then, and whether
+        // the report matches it with driver work (ZeroHook.ps1 sets that)
+        public double[] StutterAt = new double[0];
+        public double[] StutterMs = new double[0];
+        public double[] StutterUsual = new double[0];
+        public bool[] StutterHit = new bool[0];
+        // What was behind each stutter (ZeroHook.ps1 sets that): a short name for the badge and a sentence, "" without one
+        public string[] StutterCause = new string[0];
+        public string[] StutterText = new string[0];
+        // The kernel trace's DPCs and ISRs over 250 us (ZhEtlParseResult.GraphSpikes)
+        public bool HasTrace;
+        public ZhDpcSpikeRow[] Spikes = new ZhDpcSpikeRow[0];
+        // The shaders that were compiled meanwhile (ZhShaderResult), when that was recorded
+        public bool HasShaders;
+        public int ShaderCount;
+        public double ShaderTotalMs;
+        public double[] ShaderAt = new double[0];
+        public double[] ShaderMs = new double[0];
+        // The other programs' share of all CPUs' time in equal columns, and the program with the most then (its place in
+        // OtherNames, -1 for none): ZhActivity. Empty without the thread switches.
+        public double[] Others = new double[0];
+        public int[] OthersTop = new int[0];
+        public string[] OtherNames = new string[0];
+
+        public static int ColumnOf(double share, int columns)
+        {
+            int c = (int)(share * columns);
+            return c < 0 ? 0 : (c >= columns ? columns - 1 : c);
+        }
+
+        // The upper edge of the graph and the distance of its lines, in ms. The longest frame fits, unless it took more
+        // than 12 times the usual one: a long loading pause would flatten everything else, so it ends at the edge.
+        public double[] Axis() { return AxisFor(MaxMs, MedianMs); }
+
+        // The same for a part of the check, with the longest frame there
+        public static double[] AxisFor(double longestMs, double medianMs)
+        {
+            return AxisUpTo(1.06 * Math.Max(Math.Min(longestMs, 12.0 * medianMs), 2.0 * medianMs));
+        }
+
+        // An axis with round steps that reaches at least that high
+        public static double[] AxisUpTo(double want)
+        {
+            if (!(want > 0.0)) want = 10.0;
+            double step = Math.Ceiling(want / 5.0);
+            foreach (double s in new double[] { 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000 }) { if (want / s <= 5.0) { step = s; break; } }
+            return new double[] { Math.Ceiling(want / step) * step, step };
+        }
+
+        // The shortest and the longest frame between two shares of the time (0 to 1), both 0 where no frame was
+        public double[] RangeOf(double from, double to)
+        {
+            double lo = 0.0, hi = 0.0;
+            int n = High.Length;
+            if (n > 0) Range(ColumnOf(from, n), Math.Max(ColumnOf(from, n), (int)Math.Ceiling(to * n) - 1), ref lo, ref hi);
+            return new double[] { lo, hi };
+        }
+
+        void Range(int first, int last, ref double lo, ref double hi)
+        {
+            for (int c = first; c <= last && c < High.Length; c++)
+            {
+                if (!(High[c] > 0.0)) continue;
+                if (lo == 0.0 || Low[c] < lo) lo = Low[c];
+                if (High[c] > hi) hi = High[c];
+            }
+        }
+
+        // Where the line has its highest point for a stutter: the share of the time, and the ms there
+        public double[] PeakOf(int stutter)
+        {
+            int n = High.Length;
+            // With frame generation, the line has the times on the screen, which come a moment after the frame began
+            double at = StutterAt[stutter], len = StutterMs[stutter] / 1000.0 + (OnScreen ? 0.06 : 0.0);
+            int a = ColumnOf(at / Seconds, n), b = ColumnOf((at + len) / Seconds, n), best = a;
+            for (int c = a; c <= b; c++) { if (High[c] > High[best]) best = c; }
+            int last = best;
+            while (last < b && High[last + 1] == High[best]) last++;
+            return new double[] { 0.5 * (best + last + 1) / n, High[best] };
+        }
+
+        // Whether a spike ran inside a stutter that the report matches with driver work
+        public bool InMatchedStutter(ZhDpcSpikeRow spike)
+        {
+            for (int i = 0; i < StutterAt.Length; i++)
+            {
+                if (StutterHit[i] && spike.AtSec <= StutterAt[i] + StutterMs[i] / 1000.0 && spike.AtSec + spike.Us / 1000000.0 >= StutterAt[i]) return true;
+            }
+            return false;
+        }
+
+        // When each spike began and how long it ran, for a lane of the graph (ZhFrameDetail.MarkPath): two rows, the seconds
+        // and the ms. matched: those inside a stutter that the report matches with driver work, else the others.
+        public double[][] SpikeMarks(bool matched)
+        {
+            List<double> at = new List<double>(), ms = new List<double>();
+            foreach (ZhDpcSpikeRow s in Spikes)
+            {
+                if (InMatchedStutter(s) != matched) continue;
+                at.Add(s.AtSec);
+                ms.Add(s.Us / 1000.0);
+            }
+            return new double[][] { at.ToArray(), ms.ToArray() };
+        }
+
+        // The same for the compiled shaders: those inside a stutter, else the others
+        public double[][] ShaderMarks(bool inStutter)
+        {
+            List<double> at = new List<double>(), ms = new List<double>();
+            for (int i = 0; i < ShaderAt.Length && i < ShaderMs.Length; i++)
+            {
+                bool hit = false;
+                for (int k = 0; !hit && k < StutterAt.Length; k++) hit = ShaderAt[i] <= StutterAt[k] + StutterMs[k] / 1000.0 && ShaderAt[i] + ShaderMs[i] / 1000.0 >= StutterAt[k];
+                if (hit != inStutter) continue;
+                at.Add(ShaderAt[i]);
+                ms.Add(ShaderMs[i]);
+            }
+            return new double[][] { at.ToArray(), ms.ToArray() };
+        }
+
+        // The compiled shaders between two moments: how many, and their ms in all
+        public double[] ShadersIn(double from, double to)
+        {
+            double n = 0.0, ms = 0.0;
+            for (int i = 0; i < ShaderAt.Length && i < ShaderMs.Length; i++)
+            {
+                if (ShaderAt[i] >= to || ShaderAt[i] + ShaderMs[i] / 1000.0 <= from) continue;
+                n++;
+                ms += ShaderMs[i];
+            }
+            return new double[] { n, ms };
+        }
+
+        // The longest driver spike between two moments (its place in Spikes), -1 for none
+        public int SpikeIn(double from, double to)
+        {
+            int best = -1;
+            for (int i = 0; i < Spikes.Length; i++)
+            {
+                if (Spikes[i].AtSec < to && Spikes[i].AtSec + Spikes[i].Us / 1000000.0 > from && (best < 0 || Spikes[i].Us > Spikes[best].Us)) best = i;
+            }
+            return best;
+        }
+
+        // The other programs' highest share of all CPUs' time between two moments, and the program with the most then (its
+        // place in OtherNames), -1 for both when that wasn't recorded
+        public double[] OthersIn(double from, double to)
+        {
+            double top = -1.0, who = -1.0;
+            if (Others.Length == 0 || !(Seconds > 0.0)) return new double[] { top, who };
+            for (int c = ColumnOf(from / Seconds, Others.Length); c <= ColumnOf(to / Seconds, Others.Length); c++)
+            {
+                if (Others[c] > top) { top = Others[c]; who = c < OthersTop.Length ? OthersTop[c] : -1.0; }
+            }
+            return new double[] { top, who };
+        }
+
+        // The line as a WPF path for a graph of this size; topMs is its upper edge. Every pixel column runs from its
+        // shortest to its longest frame, the nearer end first. Nothing is drawn where no frame was.
+        public string LinePath(double width, double height, double topMs)
+        {
+            int cols = High.Length;
+            if (cols == 0 || !(width >= 2.0) || !(height >= 2.0) || !(topMs > 0.0)) return "";
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            int n = Math.Min(cols, (int)width);
+            StringBuilder sb = new StringBuilder(n * 24);
+            bool open = false;
+            double lastY = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double lo = 0.0, hi = 0.0;
+                Range((int)((long)i * cols / n), (int)((long)(i + 1) * cols / n) - 1, ref lo, ref hi);
+                if (!(hi > 0.0)) { open = false; continue; }
+                string x = ((i + 0.5) * width / n).ToString("0.#", inv);
+                double yLo = height * (1.0 - Math.Min(lo, topMs) / topMs), yHi = height * (1.0 - Math.Min(hi, topMs) / topMs);
+                bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                sb.Append(open ? " L" : " M").Append(x).Append(',').Append(first.ToString("0.#", inv));
+                if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(second.ToString("0.#", inv));
+                else if (!open) sb.Append(" h0.5");
+                open = true;
+                lastY = second;
+            }
+            return sb.ToString();
+        }
+
+        static void Values(StringBuilder sb, double[] v)
+        {
+            for (int i = 0; i < v.Length; i++)
+            {
+                if (i > 0) sb.Append(',');
+                if (v[i] > 0.0) sb.Append(Math.Max(1L, (long)Math.Round(v[i] * 100.0)).ToString(CultureInfo.InvariantCulture));
+            }
+            sb.Append('\n');
+        }
+
+        public string ToText()
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            StringBuilder sb = new StringBuilder(32768);
+            sb.AppendFormat(inv, "2;{0:0.####};{1:0.###};{2};{3}", Seconds, MedianMs, OnScreen ? 1 : 0, HasTrace ? 1 : 0).Append('\n');
+            Values(sb, Low);
+            Values(sb, High);
+            for (int i = 0; i < StutterAt.Length; i++) sb.AppendFormat(inv, "{0}{1:0.###}:{2:0.##}:{3:0.##}:{4}", i > 0 ? "," : "", StutterAt[i], StutterMs[i], StutterUsual[i], StutterHit[i] ? 1 : 0);
+            sb.Append('\n');
+            for (int i = 0; i < Spikes.Length; i++) sb.AppendFormat(inv, "{0}{1:0.####}:{2:0.#}:{3}:{4}:{5}", i > 0 ? "," : "", Spikes[i].AtSec, Spikes[i].Us, Spikes[i].Kind, Spikes[i].Cpu, Clean(Spikes[i].Driver));
+            // Since format 2: the stutters' causes, the compiled shaders, the other programs' names and their share
+            sb.Append('\n');
+            for (int i = 0; i < StutterCause.Length && i < StutterAt.Length; i++) sb.Append(i > 0 ? "\t" : "").Append(Plain(StutterCause[i], 40)).Append('|').Append(Plain(i < StutterText.Length ? StutterText[i] : "", 400));
+            sb.Append('\n');
+            if (HasShaders) sb.AppendFormat(inv, "{0};{1:0.##};", ShaderCount, ShaderTotalMs);
+            for (int i = 0; HasShaders && i < ShaderAt.Length; i++) sb.AppendFormat(inv, "{0}{1:0.####}:{2:0.##}", i > 0 ? "," : "", ShaderAt[i], ShaderMs[i]);
+            sb.Append('\n');
+            for (int i = 0; i < OtherNames.Length; i++) sb.Append(i > 0 ? "\t" : "").Append(Plain(OtherNames[i], 64));
+            sb.Append('\n');
+            for (int i = 0; i < Others.Length; i++) sb.AppendFormat(inv, "{0}{1:0.#}:{2}", i > 0 ? "," : "", Others[i], OthersTop[i]);
+            return sb.ToString();
+        }
+
+        // A text for the file: without the characters that divide it
+        static string Plain(string text, int most)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in text ?? "") { if (sb.Length < most) sb.Append(char.IsControl(c) || c == '|' ? ' ' : c); }
+            return sb.ToString().Trim();
+        }
+
+        static string Clean(string driver)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in driver ?? "") { if (sb.Length < 64 && c < 127 && (char.IsLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == ' ')) sb.Append(c); }
+            return sb.ToString();
+        }
+
+        static double Number(string s, double max)
+        {
+            double d;
+            if (!double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d) || !(d >= 0.0) || d > max) throw new FormatException();
+            return d;
+        }
+
+        static double[] Values(string line)
+        {
+            string[] p = line.Split(',');
+            if (p.Length < 2 || p.Length > MaxColumns) throw new FormatException();
+            double[] v = new double[p.Length];
+            for (int i = 0; i < v.Length; i++) v[i] = p[i].Length == 0 ? 0.0 : Number(p[i], 1e9) / 100.0;
+            return v;
+        }
+
+        // null when the text isn't a graph: a saved check's file can have been changed by any program
+        public static ZhFrameGraph FromText(string text)
+        {
+            if (text == null || text.Length > 1000000) return null;
+            try
+            {
+                string[] l = text.Split('\n');
+                string[] h = l[0].Split(';');
+                if (h.Length != 5 || l.Length != (h[0] == "2" ? 9 : 5) || (h[0] != "1" && h[0] != "2")) return null;
+                ZhFrameGraph g = new ZhFrameGraph();
+                g.Seconds = Number(h[1], 36000.0);
+                g.MedianMs = Number(h[2], 1e7);
+                g.OnScreen = h[3] == "1";
+                g.HasTrace = h[4] == "1";
+                g.Low = Values(l[1]);
+                g.High = Values(l[2]);
+                if (!(g.Seconds > 0.0) || g.Low.Length != g.High.Length) return null;
+                foreach (double v in g.High) g.MaxMs = Math.Max(g.MaxMs, v);
+                string[] s = l[3].Length == 0 ? new string[0] : l[3].Split(',');
+                if (s.Length > MaxStutters) return null;
+                g.StutterAt = new double[s.Length];
+                g.StutterMs = new double[s.Length];
+                g.StutterUsual = new double[s.Length];
+                g.StutterHit = new bool[s.Length];
+                for (int i = 0; i < s.Length; i++)
+                {
+                    string[] f = s[i].Split(':');
+                    g.StutterAt[i] = g.Time(f[0]);
+                    g.StutterMs[i] = Number(f[1], 1e7);
+                    g.StutterUsual[i] = Number(f[2], 1e7);
+                    g.StutterHit[i] = f[3] == "1";
+                }
+                string[] d = l[4].Length == 0 ? new string[0] : l[4].Split(',');
+                if (d.Length > MaxColumns) return null;
+                g.Spikes = new ZhDpcSpikeRow[d.Length];
+                for (int i = 0; i < d.Length; i++)
+                {
+                    string[] f = d[i].Split(':');
+                    ZhDpcSpikeRow r = new ZhDpcSpikeRow();
+                    r.AtSec = g.Time(f[0]);
+                    r.Us = Number(f[1], 1e7);
+                    r.Kind = f[2] == "ISR" ? "ISR" : "DPC";
+                    r.Cpu = (int)Number(f[3], 4096.0);
+                    r.Driver = Clean(f[4]);
+                    r.ExclusiveUs = r.Us;
+                    r.PreemptedByDriver = "";
+                    g.Spikes[i] = r;
+                }
+                if (h[0] == "2") g.Read2(l);
+                return g;
+            }
+            catch { return null; }
+        }
+
+        // A time in the check. Rounded, the last one can be a hair after the end.
+        double Time(string s)
+        {
+            return Math.Min(Seconds, Number(s, Seconds + 0.01));
+        }
+
+        void Read2(string[] l)
+        {
+            string[] c = l[5].Length == 0 ? new string[0] : l[5].Split('\t');
+            if (c.Length != 0 && c.Length != StutterAt.Length) throw new FormatException();
+            StutterCause = new string[c.Length];
+            StutterText = new string[c.Length];
+            for (int i = 0; i < c.Length; i++)
+            {
+                int cut = c[i].IndexOf('|');
+                if (cut < 0) throw new FormatException();
+                StutterCause[i] = Plain(c[i].Substring(0, cut), 40);
+                StutterText[i] = Plain(c[i].Substring(cut + 1), 400);
+            }
+            if (l[6].Length > 0)
+            {
+                string[] f = l[6].Split(';');
+                string[] m = f[2].Length == 0 ? new string[0] : f[2].Split(',');
+                if (f.Length != 3 || m.Length > ZhShaderResult.MaxMarks) throw new FormatException();
+                HasShaders = true;
+                ShaderCount = (int)Number(f[0], 1e8);
+                ShaderTotalMs = Number(f[1], 1e10);
+                ShaderAt = new double[m.Length];
+                ShaderMs = new double[m.Length];
+                for (int i = 0; i < m.Length; i++)
+                {
+                    string[] v = m[i].Split(':');
+                    ShaderAt[i] = Time(v[0]);
+                    ShaderMs[i] = Number(v[1], 1e7);
+                }
+            }
+            OtherNames = l[7].Length == 0 ? new string[0] : l[7].Split('\t');
+            string[] o = l[8].Length == 0 ? new string[0] : l[8].Split(',');
+            if (OtherNames.Length > 100 || o.Length > MaxColumns) throw new FormatException();
+            for (int i = 0; i < OtherNames.Length; i++) OtherNames[i] = Plain(OtherNames[i], 64);
+            Others = new double[o.Length];
+            OthersTop = new int[o.Length];
+            for (int i = 0; i < o.Length; i++)
+            {
+                string[] v = o[i].Split(':');
+                Others[i] = Number(v[0], 10000.0);
+                OthersTop[i] = v[1] == "-1" ? -1 : (int)Number(v[1], OtherNames.Length - 1);
+            }
+        }
+    }
+
+    // Every counted frame of one run, for the graph's lanes and its zoom, and for the charts. ZhFrameAnalyzer.Detail reads it
+    // from the run's CSV file, so a saved check has it as well. All times are in seconds from the measured seconds' start.
+    public sealed class ZhFrameDetail
+    {
+        public double Seconds;
+        public bool FrameGen;
+        public bool OnScreen;   // the line has the times the frames reached the screen, as in ZhFrameGraph
+        public double MedianMs;
+        public double MaxMs;
+        // The line, as the FPS figures count it: when each frame began and how long it took
+        public double[] LineAt = new double[0];
+        public double[] LineMs = new double[0];
+        // The frames the game rendered: when each began, how long it took, how long the CPU and the graphics card worked on
+        // it, and its PC latency (0 without one; see SteadyLatency)
+        public double[] FrameAt = new double[0];
+        public double[] FrameMs = new double[0];
+        public double[] CpuMs = new double[0];
+        public double[] GpuMs = new double[0];
+        public double[] PcMs = new double[0];
+        public bool HasGpu;
+        public bool HasPc;
+        public double PcMedianMs;
+        // A frame's way from your click to the screen, on average: until the game hands the frame over, until the graphics
+        // card has finished it, and until the screen gets it. All 0 when the game doesn't send the markers for it.
+        public double WayGameMs;
+        public double WayGpuMs;
+        public double WayScreenMs;
+
+        // --- Where things are ---
+
+        // The first frame of a row of frames that ends after the moment
+        static int FirstAt(double[] at, double[] ms, double sec)
+        {
+            int i = Array.BinarySearch(at, sec);
+            if (i < 0) i = Math.Max(0, (~i) - 1);
+            while (i > 0 && at[i - 1] + ms[i - 1] / 1000.0 > sec) i--;
+            while (i < at.Length && at[i] + ms[i] / 1000.0 <= sec) i++;
+            return i;
+        }
+
+        static int IndexAt(double[] at, double[] ms, double sec)
+        {
+            int i = FirstAt(at, ms, sec);
+            return i < at.Length && at[i] <= sec ? i : -1;
+        }
+
+        // The line's frame and the rendered frame at a moment, -1 for none
+        public int LineIndex(double sec) { return IndexAt(LineAt, LineMs, sec); }
+        public int FrameIndex(double sec) { return IndexAt(FrameAt, FrameMs, sec); }
+
+        public int LineCount(double from, double to)
+        {
+            int a = FirstAt(LineAt, LineMs, from), b = FirstAt(LineAt, LineMs, to);
+            return Math.Max(0, b - a + (b < LineAt.Length && LineAt[b] < to ? 1 : 0));
+        }
+
+        // The longest value of a row of frames between two moments
+        static double Highest(double[] at, double[] ms, double[] value, double from, double to)
+        {
+            double top = 0.0;
+            for (int i = FirstAt(at, ms, from); i < at.Length && at[i] < to; i++) { if (value[i] > top) top = value[i]; }
+            return top;
+        }
+
+        public double LongestLine(double from, double to) { return Highest(LineAt, LineMs, LineMs, from, to); }
+        public double LongestCpu(double from, double to) { return Highest(FrameAt, FrameMs, CpuMs, from, to); }
+        public double LongestGpu(double from, double to) { return Highest(FrameAt, FrameMs, GpuMs, from, to); }
+        public double LongestPc(double from, double to) { return Highest(FrameAt, FrameMs, PcMs, from, to); }
+
+        // The shortest and the longest frame of the line between two moments, both 0 where none was
+        public double[] RangeOf(double from, double to)
+        {
+            double lo = 0.0, hi = 0.0;
+            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            {
+                if (lo == 0.0 || LineMs[i] < lo) lo = LineMs[i];
+                if (LineMs[i] > hi) hi = LineMs[i];
+            }
+            return new double[] { lo, hi };
+        }
+
+        // The line's longest frame for a stutter that began then and took so long: when it began, and its ms. With frame
+        // generation, the line has the times on the screen, which come a moment after the frame began.
+        public double[] PeakOf(double at, double ms)
+        {
+            double to = at + ms / 1000.0 + (OnScreen ? 0.06 : 0.0);
+            int best = -1;
+            for (int i = FirstAt(LineAt, LineMs, at); i < LineAt.Length && LineAt[i] < to; i++) { if (best < 0 || LineMs[i] > LineMs[best]) best = i; }
+            return best < 0 ? new double[] { at, 0.0 } : new double[] { LineAt[best], LineMs[best] };
+        }
+
+        // --- Paths for WPF ---
+
+        static string N(double v) { return v.ToString("0.#", CultureInfo.InvariantCulture); }
+
+        // The line between two moments: every pixel column runs from its shortest to its longest frame, the nearer end
+        // first. Nothing is drawn where no frame was.
+        public string LinePath(double from, double to, double width, double height, double topMs)
+        {
+            int n = (int)width;
+            if (n < 2 || !(height >= 2.0) || !(topMs > 0.0) || !(to > from)) return "";
+            double[] lo = new double[n], hi = new double[n];
+            double scale = n / (to - from);
+            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            {
+                int a = Math.Max(0, (int)((LineAt[i] - from) * scale)), b = Math.Min(n - 1, (int)((LineAt[i] + LineMs[i] / 1000.0 - from) * scale));
+                for (int c = a; c <= b; c++)
+                {
+                    if (lo[c] == 0.0 || LineMs[i] < lo[c]) lo[c] = LineMs[i];
+                    if (LineMs[i] > hi[c]) hi[c] = LineMs[i];
+                }
+            }
+            StringBuilder sb = new StringBuilder(n * 24);
+            bool open = false;
+            double lastY = 0.0;
+            for (int c = 0; c < n; c++)
+            {
+                if (!(hi[c] > 0.0)) { open = false; continue; }
+                string x = N((c + 0.5) * width / n);
+                double yLo = height * (1.0 - Math.Min(lo[c], topMs) / topMs), yHi = height * (1.0 - Math.Min(hi[c], topMs) / topMs);
+                bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                else if (!open) sb.Append(" h0.5");
+                open = true;
+                lastY = second;
+            }
+            return sb.ToString();
+        }
+
+        // One bar per frame, for a close look. late: only the frames over this many ms, or with -ms only the others.
+        public string BarPath(double from, double to, double width, double height, double topMs, double late)
+        {
+            if (!(width >= 2.0) || !(height >= 2.0) || !(topMs > 0.0) || !(to > from)) return "";
+            double scale = width / (to - from);
+            StringBuilder sb = new StringBuilder(4096);
+            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            {
+                if (late > 0.0 ? LineMs[i] <= late : (late < 0.0 && LineMs[i] > -late)) continue;
+                double a = Math.Max(0.0, (LineAt[i] - from) * scale), b = Math.Min(width, (LineAt[i] + LineMs[i] / 1000.0 - from) * scale);
+                double gap = b - a > 4.0 ? 1.0 : 0.25 * (b - a);
+                Box(sb, a, b - gap, height, height * Math.Min(LineMs[i], topMs) / topMs);
+            }
+            return sb.ToString();
+        }
+
+        static void Box(StringBuilder sb, double left, double right, double bottom, double high)
+        {
+            sb.Append(" M").Append(N(left)).Append(',').Append(N(bottom)).Append(" V").Append(N(bottom - high)).Append(" H").Append(N(Math.Max(right, left + 0.3))).Append(" V").Append(N(bottom)).Append(" Z");
+        }
+
+        // A value of the rendered frames as a line: in every pixel column, the highest one
+        string ValuePath(double[] value, double from, double to, double width, double height, double top)
+        {
+            int n = (int)width;
+            if (n < 2 || !(height >= 2.0) || !(top > 0.0) || !(to > from)) return "";
+            double[] hi = new double[n];
+            double scale = n / (to - from);
+            for (int i = FirstAt(FrameAt, FrameMs, from); i < FrameAt.Length && FrameAt[i] < to; i++)
+            {
+                int a = Math.Max(0, (int)((FrameAt[i] - from) * scale)), b = Math.Min(n - 1, (int)((FrameAt[i] + FrameMs[i] / 1000.0 - from) * scale));
+                for (int c = a; c <= b; c++) { if (value[i] > hi[c]) hi[c] = value[i]; }
+            }
+            StringBuilder sb = new StringBuilder(n * 12);
+            bool open = false;
+            string before = "";
+            for (int c = 0; c < n; c++)
+            {
+                if (!(hi[c] > 0.0)) { open = false; continue; }
+                string y = N(height * (1.0 - Math.Min(hi[c], top) / top));
+                // The points between two of the same height are left out
+                if (open && y == before && c + 1 < n && hi[c + 1] > 0.0 && N(height * (1.0 - Math.Min(hi[c + 1], top) / top)) == y) continue;
+                sb.Append(open ? " L" : " M").Append(N((c + 0.5) * width / n)).Append(',').Append(y);
+                if (!open) sb.Append(" h0.5");
+                open = true;
+                before = y;
+            }
+            return sb.ToString();
+        }
+
+        public string CpuPath(double from, double to, double width, double height, double top) { return ValuePath(CpuMs, from, to, width, height, top); }
+        public string GpuPath(double from, double to, double width, double height, double top) { return ValuePath(GpuMs, from, to, width, height, top); }
+        public string PcPath(double from, double to, double width, double height, double top) { return ValuePath(PcMs, from, to, width, height, top); }
+
+        // Events on a lane: one box each, as wide as it lasted (2 pixels at least) and as high as its share of full. Of those
+        // that would cover each other, the highest is drawn.
+        public static string MarkPath(double[] at, double[] ms, double from, double to, double width, double height, double full)
+        {
+            int n = (int)(width / 2.0);
+            if (at == null || ms == null || n < 2 || !(height >= 2.0) || !(full > 0.0) || !(to > from)) return "";
+            double[] hi = new double[n];
+            double scale = n / (to - from);
+            for (int i = 0; i < at.Length && i < ms.Length; i++)
+            {
+                double end = at[i] + ms[i] / 1000.0;
+                if (end < from || at[i] >= to) continue;
+                int a = Math.Max(0, (int)((at[i] - from) * scale)), b = Math.Max(a, Math.Min(n - 1, (int)((end - from) * scale)));
+                for (int c = a; c <= b && c < n; c++) { if (ms[i] > hi[c]) hi[c] = ms[i]; }
+            }
+            return Steps(hi, width, height, full, Math.Min(3.0, height));
+        }
+
+        // Values that fill the whole time in equal columns (ZhActivity.Others), as a filled shape
+        public static string ColumnPath(double[] value, double seconds, double from, double to, double width, double height, double full)
+        {
+            int n = (int)width;
+            if (value == null || value.Length == 0 || n < 2 || !(height >= 2.0) || !(full > 0.0) || !(to > from) || !(seconds > 0.0)) return "";
+            double[] hi = new double[n];
+            for (int c = 0; c < n; c++)
+            {
+                int a = ZhFrameGraph.ColumnOf((from + (to - from) * c / n) / seconds, value.Length), b = ZhFrameGraph.ColumnOf((from + (to - from) * (c + 0.999) / n) / seconds, value.Length);
+                for (int i = a; i <= b; i++) { if (value[i] > hi[c]) hi[c] = value[i]; }
+            }
+            return Steps(hi, width, height, full, 0.0);
+        }
+
+        static string Steps(double[] hi, double width, double height, double full, double least)
+        {
+            int n = hi.Length;
+            StringBuilder sb = new StringBuilder(1024);
+            for (int c = 0; c < n; )
+            {
+                if (!(hi[c] > 0.0)) { c++; continue; }
+                int e = c + 1;
+                while (e < n && hi[e] == hi[c]) e++;
+                Box(sb, c * width / n, e * width / n, height, Math.Max(least, height * Math.Min(1.0, hi[c] / full)));
+                c = e;
+            }
+            return sb.ToString();
+        }
+
+        // --- The chart of the time at each frame rate ---
+
+        // The FPS of every quarter of a second, each as {FPS, its share of the time}: the FPS there are the frames that went
+        // through it, over its length. A single frame's own rate says little: with frame generation they differ from one
+        // frame to the next.
+        public double[][] Rates()
+        {
+            const double Step = 0.25;
+            int n = (int)Math.Ceiling(Seconds / Step);
+            if (n < 1 || n > 200000) return new double[0][];
+            double[] frames = new double[n], time = new double[n];
+            double all = 0.0;
+            for (int i = 0; i < LineAt.Length; i++)
+            {
+                double a = LineAt[i], len = LineMs[i] / 1000.0, b = a + len;
+                if (!(len > 0.0)) continue;
+                for (int c = Math.Max(0, (int)(a / Step)); c < n && c * Step < b; c++)
+                {
+                    double part = Math.Min(b, (c + 1) * Step) - Math.Max(a, c * Step);
+                    if (part <= 0.0) continue;
+                    frames[c] += part / len;
+                    time[c] += part;
+                    all += part;
+                }
+            }
+            List<double[]> res = new List<double[]>();
+            for (int c = 0; c < n; c++) { if (time[c] > 0.2 * Step) res.Add(new double[] { frames[c] / time[c], time[c] / all }); }
+            return res.ToArray();
+        }
+    }
+
+    // Runs PresentMon next to the kernel trace and notes which program is in front meanwhile. PresentMon reads Windows'
+    // own frame events through a trace session of its own (SessionName); nothing is loaded into the game. It stops on
+    // its own after maxSeconds, so a ZeroHook that was killed doesn't leave it recording.
+    public static class ZhFrameCapture
+    {
+        public const string SessionName = "ZeroHook-Frames";
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
+        [DllImport("user32.dll")]
+        static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool GetMonitorInfoW(IntPtr monitor, ref ScreenInfo info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref int size);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct ScreenInfo // MONITORINFOEXW
+        {
+            public int Size, Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom, Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+        }
+
+        static readonly object sync = new object();
+        static Process tool;
+        static System.Threading.Timer focusTimer;
+        static readonly List<long> focusQpc = new List<long>();
+        static readonly List<int> focusPid = new List<int>();
+        static readonly Dictionary<int, IntPtr> focusWindow = new Dictionary<int, IntPtr>(); // a program's last window in front
+        static readonly StringBuilder toolText = new StringBuilder();
+
+        // The CPU time PresentMon took for the last recording, in ms (-1 when unknown)
+        public static double ToolCpuMs = -1.0;
+        // How many more times Stop asks Windows to end the shader trace: 0 when none runs
+        static int shadersOn;
+
+        public static bool IsRunning
+        {
+            get
+            {
+                lock (sync)
+                {
+                    try { return tool != null && !tool.HasExited; }
+                    catch { return false; }
+                }
+            }
+        }
+
+        // A program's path, also for one that only lets itself be asked for its name (many anti-cheat protected games).
+        public static string GetProgramPath(int processId)
+        {
+            IntPtr h = OpenProcess(0x1000u, false, processId); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return "";
+            try
+            {
+                StringBuilder sb = new StringBuilder(1024);
+                int size = sb.Capacity;
+                return QueryFullProcessImageNameW(h, 0u, sb, ref size) ? sb.ToString() : "";
+            }
+            catch { return ""; }
+            finally { CloseHandle(h); }
+        }
+
+        static void OnText(object sender, DataReceivedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(e.Data)) return;
+            lock (toolText)
+            {
+                if (toolText.Length < 2000) toolText.Append(e.Data.Trim()).Append(' ');
+            }
+        }
+
+        static void NoteFocus(object state)
+        {
+            try
+            {
+                int pid = 0;
+                IntPtr w = GetForegroundWindow();
+                if (w != IntPtr.Zero)
+                {
+                    // A Store app's window belongs to Windows' frame host; the app's own window is inside it
+                    IntPtr inner = FindWindowExW(w, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+                    GetWindowThreadProcessId(inner != IntPtr.Zero ? inner : w, out pid);
+                }
+                long now = Stopwatch.GetTimestamp();
+                lock (focusQpc)
+                {
+                    if (focusQpc.Count < 100000) { focusQpc.Add(now); focusPid.Add(pid); }
+                    if (pid != 0) focusWindow[pid] = w;
+                }
+            }
+            catch { }
+        }
+
+        // Records the frames of the named program files only (PresentMon goes by the name, so a game that restarts is
+        // still seen). pcLatency: also listen to the markers of games with NVIDIA Reflex (PresentMon 2.4.0 and later; it
+        // costs a game at 240 FPS under 0.1%). "" when PresentMon was started, otherwise why not.
+        public static string Start(string toolPath, string csvPath, int maxSeconds, string[] programs, bool pcLatency)
+        {
+            lock (sync)
+            {
+                if (tool != null)
+                {
+                    bool gone;
+                    try { gone = tool.HasExited; } catch { gone = true; }
+                    if (!gone) return "an earlier recording is still ending";
+                    try { tool.Dispose(); } catch { }
+                    tool = null;
+                }
+                if (focusTimer != null) { try { focusTimer.Dispose(); } catch { } focusTimer = null; }
+                lock (focusQpc) { focusQpc.Clear(); focusPid.Clear(); focusWindow.Clear(); }
+                lock (toolText) { toolText.Length = 0; }
+                try
+                {
+                    StringBuilder only = new StringBuilder();
+                    foreach (string name in programs ?? new string[0])
+                    {
+                        if (string.IsNullOrWhiteSpace(name) || name.IndexOf('"') >= 0) continue;
+                        only.Append(" --process_name \"").Append(name).Append('"');
+                    }
+                    if (only.Length == 0) return "no program to record";
+                    ProcessStartInfo si = new ProcessStartInfo();
+                    si.FileName = toolPath;
+                    si.Arguments = string.Format(CultureInfo.InvariantCulture,
+                        "--output_file \"{0}\" --qpc_time --no_console_stats --no_track_input --session_name {1} --stop_existing_session --timed {2} --terminate_after_timed{3}",
+                        csvPath, SessionName, Math.Max(5, Math.Min(3600, maxSeconds)), pcLatency ? " --track_pc_latency" : "") + only;
+                    si.WorkingDirectory = Environment.SystemDirectory;
+                    si.UseShellExecute = false;
+                    si.CreateNoWindow = true;
+                    si.RedirectStandardOutput = true;
+                    si.RedirectStandardError = true;
+                    Process p = new Process();
+                    p.StartInfo = si;
+                    p.OutputDataReceived += OnText;
+                    p.ErrorDataReceived += OnText;
+                    if (!p.Start()) { p.Dispose(); return "it didn't start"; }
+                    tool = p;
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    focusTimer = new System.Threading.Timer(NoteFocus, null, 0, 100);
+                    return "";
+                }
+                catch (Exception ex)
+                {
+                    return ex.Message;
+                }
+            }
+        }
+
+        // Next to PresentMon: Windows' own events about the shaders that Direct3D 12 compiles (ZhShaderTrace), in a small
+        // trace session of their own. One that a killed ZeroHook left behind is ended first. False when it didn't start.
+        public static bool StartShaders(string logmanPath, string etlPath)
+        {
+            lock (sync)
+            {
+                if (tool == null) return false;
+                string start = string.Format(CultureInfo.InvariantCulture, "start {0} -p \"{1}\" {2} {3} -ct perf -bs 64 -nb 16 64 -max 64 -o \"{4}\" -ets",
+                    ZhShaderTrace.SessionName, ZhShaderTrace.Provider, ZhShaderTrace.Keywords, ZhShaderTrace.Level, etlPath);
+                if (Logman(logmanPath, start) != 0)
+                {
+                    Logman(logmanPath, "stop " + ZhShaderTrace.SessionName + " -ets");
+                    if (Logman(logmanPath, start) != 0) return false;
+                }
+                shadersOn = 2;
+                return true;
+            }
+        }
+
+        // Ends the recording: the trace sessions are stopped with Windows' logman, and PresentMon then writes its last
+        // frames and closes. "" when it did, otherwise what went wrong. Does nothing when none runs.
+        public static string Stop(string logmanPath)
+        {
+            Process p;
+            bool shaders;
+            lock (sync)
+            {
+                p = tool;
+                shaders = shadersOn > 0;
+                if (shaders) shadersOn--;
+                if (focusTimer != null) { try { focusTimer.Dispose(); } catch { } focusTimer = null; }
+            }
+            if (shaders && Logman(logmanPath, "stop " + ZhShaderTrace.SessionName + " -ets") == 0) { lock (sync) { shadersOn = 0; } }
+            ToolCpuMs = -1.0;
+            if (p == null) return "";
+            string problem = "";
+            try
+            {
+                if (!p.HasExited)
+                {
+                    Logman(logmanPath, "stop " + SessionName + " -ets");
+                    if (!p.WaitForExit(6000))
+                    {
+                        problem = "it didn't end by itself";
+                        try { p.Kill(); p.WaitForExit(3000); } catch { }
+                        Logman(logmanPath, "stop " + SessionName + " -ets");
+                    }
+                }
+                if (problem.Length == 0)
+                {
+                    int code = p.ExitCode;
+                    if (code != 0)
+                    {
+                        string said;
+                        lock (toolText) { said = toolText.ToString().Replace("Started recording.", "").Trim(); }
+                        problem = said.Length > 0 ? said : "it ended with code " + code.ToString(CultureInfo.InvariantCulture);
+                    }
+                }
+            }
+            catch (Exception ex) { problem = ex.Message; }
+            finally
+            {
+                try { ToolCpuMs = p.TotalProcessorTime.TotalMilliseconds; } catch { }
+                lock (sync) { if (tool == p) tool = null; }
+                try { p.Dispose(); } catch { }
+            }
+            return problem;
+        }
+
+        // Its exit code, -1 when it couldn't run
+        static int Logman(string logmanPath, string arguments)
+        {
+            try
+            {
+                ProcessStartInfo si = new ProcessStartInfo();
+                si.FileName = logmanPath;
+                si.Arguments = arguments;
+                si.UseShellExecute = false;
+                si.CreateNoWindow = true;
+                using (Process l = Process.Start(si))
+                {
+                    if (l == null) return -1;
+                    if (l.WaitForExit(8000)) return l.ExitCode;
+                    try { l.Kill(); } catch { }
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        // Windows' name of the screen that a recorded program's window is on ("\\.\DISPLAY1"), from its window that was
+        // in front last; "" when none was, or when it has closed
+        public static string GetScreen(string program)
+        {
+            List<KeyValuePair<int, IntPtr>> seen;
+            lock (focusQpc) { seen = new List<KeyValuePair<int, IntPtr>>(focusWindow); }
+            foreach (KeyValuePair<int, IntPtr> kv in seen)
+            {
+                string path = GetProgramPath(kv.Key);
+                if (!string.Equals(path.Substring(path.LastIndexOf('\\') + 1), program, StringComparison.OrdinalIgnoreCase)) continue;
+                IntPtr screen = MonitorFromWindow(kv.Value, 0u); // MONITOR_DEFAULTTONULL
+                ScreenInfo info = new ScreenInfo();
+                info.Size = Marshal.SizeOf(typeof(ScreenInfo));
+                if (screen != IntPtr.Zero && GetMonitorInfoW(screen, ref info)) return info.Device ?? "";
+            }
+            return "";
+        }
+
+        public static long[] FocusTimes() { lock (focusQpc) { return focusQpc.ToArray(); } }
+        public static int[] FocusPrograms() { lock (focusQpc) { return focusPid.ToArray(); } }
+    }
+
+    // Reads the CSV file PresentMon 2.x wrote and works out a game's frame times with CapFrameX's definitions: average
+    // FPS = frames / time; 1% and 0.1% low = the average of the slowest 1% and 0.1% of the frames; stutter = a frame that
+    // took more than 2.5 times the running average of the frames up to and with it.
+    public static class ZhFrameAnalyzer
+    {
+        struct Fr
+        {
+            public long P;       // when the game presented the frame (QPC)
+            public long D;       // when the frame reached the screen (QPC), 0 when it didn't
+            public double Wait;  // ms the game waited in or after its Present call
+            public double Gpu;   // ms the GPU worked on the frame
+            public double Cpu;   // ms the game's CPU work on it took (only in Detail)
+            public double Pc;    // PC latency in ms, 0 without one
+            public double Sim;   // ms from the game starting on the frame before to it starting on this one, 0 without one (only in Detail)
+            public int Sync;
+            public int Mode;
+            public int Line;     // the row's number in the file
+            public bool Tear;
+        }
+
+        sealed class Chain
+        {
+            public int Pid;
+            public string App = "";
+            public string Runtime = "";
+            public readonly List<Fr> Rows = new List<Fr>(4096);
+        }
+
+        struct Span { public long Start; public long End; }
+
+        struct Frame
+        {
+            public long Start;
+            public long End;
+            public double Ms;
+            public double Wait;
+            public double Gpu;
+            public double Cpu;
+            public double Pc;
+            public int Sync;
+        }
+
+        sealed class Slice
+        {
+            public double Ms;
+            public double Count;
+            public double Gpu;
+            public double Wait;
+            public double SyncMs;
+            public readonly List<double> Frames = new List<double>(256);
+            public double Rate;
+            public char Kind = '?';
+        }
+
+        const double StutterFactor = 2.5;
+        const int MaxGenerated = 7; // the most generated frames after a rendered one that still count as such
+        const int MaxRows = 4000000;
+
+        // --- CapFrameX's maths ---
+
+        // MathNet's Quantile (R-8), which CapFrameX uses
+        public static double Quantile(double[] sorted, double tau)
+        {
+            int n = sorted.Length;
+            if (n == 0) return double.NaN;
+            if (tau <= 0.0 || n == 1) return sorted[0];
+            if (tau >= 1.0) return sorted[n - 1];
+            double h = (n + 1.0 / 3.0) * tau + 1.0 / 3.0;
+            int k = (int)h;
+            if (k < 1) return sorted[0];
+            if (k >= n) return sorted[n - 1];
+            return sorted[k - 1] + (h - k) * (sorted[k] - sorted[k - 1]);
+        }
+
+        // The FPS of the slowest share of the frames (tau 0.99: the slowest 1%): 1000 / their average frame time
+        public static double LowFps(double[] sorted, double tau)
+        {
+            if (sorted.Length == 0) return 0.0;
+            double cut = Quantile(sorted, tau);
+            double sum = 0.0;
+            int n = 0;
+            for (int i = sorted.Length - 1; i >= 0 && sorted[i] >= cut; i--) { sum += sorted[i]; n++; }
+            return (n > 0 && sum > 0.0) ? 1000.0 * n / sum : 0.0;
+        }
+
+        // CapFrameX's moving average: over the last sqrt(average) * 10 frames, where a frame more than three times as long
+        // as the one before it counts with that one's length
+        public static double[] MovingAverage(double[] v)
+        {
+            double[] avg = new double[v.Length];
+            if (v.Length == 0) return avg;
+            double total = 0.0;
+            for (int i = 0; i < v.Length; i++) total += v[i];
+            int win = Math.Max(1, Convert.ToInt32(Math.Sqrt(total / v.Length) * 10.0));
+            double sum = 0.0;
+            for (int i = 0; i < v.Length; i++)
+            {
+                sum += Part(v, i);
+                if (i >= win) sum -= Part(v, i - win);
+                avg[i] = sum / Math.Min(i + 1, win);
+            }
+            return avg;
+        }
+
+        static double Part(double[] v, int i) { return (i > 0 && v[i] > v[i - 1] * 3.0) ? v[i - 1] : v[i]; }
+
+        static double Median(List<double> v)
+        {
+            if (v.Count == 0) return 0.0;
+            double[] a = v.ToArray();
+            Array.Sort(a);
+            return Quantile(a, 0.5);
+        }
+
+        // --- The file ---
+
+        static int Col(Dictionary<string, int> map, params string[] names)
+        {
+            int i;
+            foreach (string n in names) { if (map.TryGetValue(n, out i)) return i; }
+            return -1;
+        }
+
+        static double Num(string s)
+        {
+            double d;
+            return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : double.NaN;
+        }
+
+        // A column's time in ms: 0 without one, and for a number that can't be one (10 hours and more)
+        static double TimeMs(string line, int[] cut, int n, int col)
+        {
+            double v = col < 0 ? 0.0 : Num(Field(line, cut, n, col));
+            return v > 0.0 && v < 3.6e7 ? v : 0.0;
+        }
+
+        static List<Chain> Read(string csvPath, HashSet<string> apps, List<string> modes, double ticksPerMs, out string error)
+        {
+            error = "";
+            Dictionary<string, Chain> chains = new Dictionary<string, Chain>(StringComparer.Ordinal);
+            List<Chain> list = new List<Chain>();
+            using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
+            {
+                if (fs == null) { error = "PresentMon wrote no file."; return list; }
+                using (StreamReader rd = new StreamReader(fs, Encoding.UTF8, true, 65536))
+                {
+                    string head = rd.ReadLine();
+                    if (string.IsNullOrWhiteSpace(head)) { error = "PresentMon's file is empty."; return list; }
+                    string[] names = head.Split(',');
+                    int cols = names.Length;
+                    Dictionary<string, int> map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < cols; i++) { string n = names[i].Trim(); if (n.Length > 0 && !map.ContainsKey(n)) map[n] = i; }
+                    // PresentMon 2.3.1 and later / 2.1 to 2.3.0 / 2.0
+                    int cApp = Col(map, "Application"), cPid = Col(map, "ProcessID"), cSwap = Col(map, "SwapChainAddress");
+                    int cRun = Col(map, "PresentRuntime", "Runtime"), cSync = Col(map, "SyncInterval"), cTear = Col(map, "AllowsTearing"), cMode = Col(map, "PresentMode");
+                    int cTime = Col(map, "TimeInQPC"), cStart = Col(map, "CPUStartQPC"), cBusy = Col(map, "MsCPUBusy", "CPUBusy"), cWait = Col(map, "MsCPUWait", "CPUWait");
+                    int cGpu = Col(map, "MsGPUBusy", "GPUBusy"), cShown = Col(map, "MsUntilDisplayed"), cLat = Col(map, "DisplayLatency");
+                    int cPc = Col(map, "MsPCLatency");
+                    if (cApp != 0 || cPid < 0 || cSwap < 0 || cMode < 0 || (cTime < 0 && (cStart < 0 || cBusy < 0)))
+                    {
+                        error = "This PresentMon version's file has columns ZeroHook doesn't know.";
+                        return list;
+                    }
+                    int[] cut = new int[cols + 16];
+                    string line;
+                    int rows = 0, lineNo = 0;
+                    while ((line = rd.ReadLine()) != null)
+                    {
+                        lineNo++;
+                        int n = Cuts(line, cut);
+                        // A comma in the program's name moves the other columns; a line cut short is left out
+                        int shift = n + 1 - cols;
+                        if (shift < 0 || n > cut.Length) continue;
+                        string app = line.Substring(0, cut[shift]).Trim();
+                        int pid;
+                        if (!int.TryParse(Field(line, cut, n, cPid + shift), NumberStyles.Integer, CultureInfo.InvariantCulture, out pid)) continue;
+                        if (!apps.Contains(app)) continue;
+
+                        Fr f = new Fr();
+                        f.Line = lineNo;
+                        double start = cStart >= 0 ? Num(Field(line, cut, n, cStart + shift)) : double.NaN;
+                        double busy = cBusy >= 0 ? Num(Field(line, cut, n, cBusy + shift)) : double.NaN;
+                        double at = cTime >= 0 ? Num(Field(line, cut, n, cTime + shift)) : start + busy * ticksPerMs;
+                        if (double.IsNaN(at) || at <= 0.0) continue;
+                        f.P = (long)at;
+                        double ms = cShown >= 0 ? Num(Field(line, cut, n, cShown + shift)) : double.NaN;
+                        if (ms > 0.0) f.D = f.P + (long)(ms * ticksPerMs);
+                        else if (cShown < 0 && cLat >= 0)
+                        {
+                            ms = Num(Field(line, cut, n, cLat + shift));
+                            if (ms > 0.0 && !double.IsNaN(start)) f.D = (long)(start + ms * ticksPerMs);
+                        }
+                        double w = cWait >= 0 ? Num(Field(line, cut, n, cWait + shift)) : 0.0;
+                        f.Wait = w > 0.0 ? w : 0.0;
+                        double g = cGpu >= 0 ? Num(Field(line, cut, n, cGpu + shift)) : 0.0;
+                        f.Gpu = g > 0.0 ? g : 0.0;
+                        double pc = cPc >= 0 ? Num(Field(line, cut, n, cPc + shift)) : 0.0;
+                        f.Pc = pc > 0.0 ? pc : 0.0;
+                        int sync;
+                        f.Sync = (cSync >= 0 && int.TryParse(Field(line, cut, n, cSync + shift), NumberStyles.Integer, CultureInfo.InvariantCulture, out sync)) ? sync : -1;
+                        f.Tear = cTear >= 0 && Field(line, cut, n, cTear + shift) == "1";
+                        string mode = Field(line, cut, n, cMode + shift).Trim();
+                        f.Mode = modes.IndexOf(mode);
+                        if (f.Mode < 0) { f.Mode = modes.Count; modes.Add(mode); }
+
+                        string key = pid.ToString(CultureInfo.InvariantCulture) + "|" + Field(line, cut, n, cSwap + shift);
+                        Chain c;
+                        if (!chains.TryGetValue(key, out c))
+                        {
+                            if (chains.Count >= 4096) continue;
+                            c = new Chain();
+                            c.Pid = pid;
+                            c.App = app;
+                            c.Runtime = cRun >= 0 ? Field(line, cut, n, cRun + shift).Trim() : "";
+                            chains[key] = c;
+                            list.Add(c);
+                        }
+                        c.Rows.Add(f);
+                        if (++rows >= MaxRows) break;
+                    }
+                }
+            }
+            foreach (Chain c in list) c.Rows.Sort(delegate(Fr x, Fr y) { return x.P.CompareTo(y.P); });
+            return list;
+        }
+
+        // Where a line's commas are, and how many it has
+        static int Cuts(string line, int[] cut)
+        {
+            int n = 0;
+            for (int i = 0; i < line.Length; i++)
+            {
+                if (line[i] != ',') continue;
+                if (n < cut.Length) cut[n] = i;
+                n++;
+            }
+            return n;
+        }
+
+        static string Field(string line, int[] cut, int commas, int i)
+        {
+            int a = i == 0 ? 0 : cut[i - 1] + 1;
+            int b = i >= commas ? line.Length : cut[i];
+            return line.Substring(a, b - a);
+        }
+
+        // The columns of the CSV file for CapFrameX that are written first, and those that only say the same again
+        static readonly string[] OwnColumns = new string[] { "Application", "ProcessID", "SwapChainAddress", "PresentRuntime", "Runtime", "SyncInterval", "PresentFlags", "AllowsTearing",
+            "PresentMode", "Dropped", "TimeInSeconds", "MsBetweenPresents", "MsBetweenDisplayChange", "MsUntilDisplayed", "TimeInQPC", "CPUStartQPC", "FrameTime", "DisplayedTime", "DisplayLatency" };
+
+        // The counted frames as a CSV file that CapFrameX opens, without its first lines about the PC (ZeroHook.ps1 adds
+        // them when it saves the file). CapFrameX needs TimeInSeconds, Dropped, MsBetweenPresents and
+        // MsBetweenDisplayChange: these are the times the figures use. PresentMon's other columns follow as they are.
+        static byte[] Export(string csvPath, List<Fr> rows, List<int> used, long ws, double perMs)
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            Dictionary<int, int> byLine = new Dictionary<int, int>(used.Count);
+            // From the frame shown before to this one, -1 without a time (0 when both were shown at the same moment)
+            double[] change = new double[used.Count];
+            List<int> shown = new List<int>(used.Count);
+            for (int k = 0; k < used.Count; k++)
+            {
+                byLine[rows[used[k]].Line] = k;
+                change[k] = -1.0;
+                if (rows[used[k]].D > 0) shown.Add(k);
+            }
+            shown.Sort(delegate(int x, int y) { int by = rows[used[x]].D.CompareTo(rows[used[y]].D); return by != 0 ? by : x.CompareTo(y); });
+            for (int i = 1; i < shown.Count; i++) change[shown[i]] = (rows[used[shown[i]]].D - rows[used[shown[i - 1]]].D) / perMs;
+            string[] lines = new string[used.Count];
+            StringBuilder o = new StringBuilder("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange,MsUntilDisplayed");
+            using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
+            using (StreamReader rd = new StreamReader(fs, Encoding.UTF8, true, 65536))
+            {
+                string[] names = rd.ReadLine().Split(',');
+                int cols = names.Length;
+                Dictionary<string, int> map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                List<int> rest = new List<int>();
+                for (int i = 0; i < cols; i++)
+                {
+                    names[i] = names[i].Trim();
+                    if (names[i].Length == 0 || map.ContainsKey(names[i])) continue;
+                    map[names[i]] = i;
+                    if (Array.FindIndex(OwnColumns, delegate(string x) { return x.Equals(names[i], StringComparison.OrdinalIgnoreCase); }) >= 0) continue;
+                    rest.Add(i);
+                    o.Append(',').Append(names[i]);
+                }
+                int[] first = new int[] { Col(map, "ProcessID"), Col(map, "SwapChainAddress"), Col(map, "PresentRuntime", "Runtime"), Col(map, "SyncInterval"), Col(map, "PresentFlags"), Col(map, "AllowsTearing"), Col(map, "PresentMode") };
+                string head = o.ToString();
+                int[] cut = new int[cols + 16];
+                string line;
+                int lineNo = 0;
+                while ((line = rd.ReadLine()) != null)
+                {
+                    lineNo++;
+                    int k;
+                    if (!byLine.TryGetValue(lineNo, out k)) continue;
+                    int n = Cuts(line, cut), shift = n + 1 - cols;
+                    Fr f = rows[used[k]];
+                    o.Length = 0;
+                    o.Append(line.Substring(0, cut[shift]).Trim().Replace(',', ' '));
+                    foreach (int c in first) o.Append(',').Append(c >= 0 ? Field(line, cut, n, c + shift).Trim() : "NA");
+                    o.Append(f.D > 0 ? ",0," : ",1,").Append(((f.P - ws) / (perMs * 1000.0)).ToString("0.0######", inv));
+                    o.Append(',').Append(((f.P - rows[used[k] - 1].P) / perMs).ToString("0.####", inv));
+                    o.Append(',').Append(change[k] >= 0.0 ? change[k].ToString("0.####", inv) : "NA");
+                    o.Append(',').Append(f.D > 0 ? ((f.D - f.P) / perMs).ToString("0.####", inv) : "NA");
+                    foreach (int c in rest)
+                    {
+                        // PresentMon's times are whole steps of 0.0001 ms, written with ten more places
+                        string v = Field(line, cut, n, c + shift);
+                        double d;
+                        int dot = v.IndexOf('.');
+                        if (dot >= 0 && v.Length - dot > 5 && double.TryParse(v, NumberStyles.Float, inv, out d)) v = d.ToString("0.####", inv);
+                        o.Append(',').Append(v);
+                    }
+                    lines[k] = o.ToString();
+                }
+                using (MemoryStream ms = new MemoryStream(used.Count * 180 + 1024))
+                using (StreamWriter w = new StreamWriter(ms, new UTF8Encoding(false), 65536))
+                {
+                    w.Write(head + "\r\n");
+                    foreach (string l in lines) { if (l != null) w.Write(l + "\r\n"); }
+                    w.Flush();
+                    return ms.ToArray();
+                }
+            }
+        }
+
+        // --- When the game was in front ---
+
+        // The stretches in which one of the programs was in front, from samples about 100 ms apart. One starts half a
+        // second after the switch to the game (switching itself makes long frames) and ends at the last sample that saw it.
+        static List<Span> FrontSpans(long[] qpc, int[] pid, HashSet<int> pids, double ticksPerMs)
+        {
+            List<Span> spans = new List<Span>();
+            int n = (qpc == null || pid == null) ? 0 : Math.Min(qpc.Length, pid.Length);
+            int i = 0;
+            while (i < n)
+            {
+                if (!pids.Contains(pid[i])) { i++; continue; }
+                int j = i;
+                while (j + 1 < n && pids.Contains(pid[j + 1])) j++;
+                Span s = new Span();
+                s.Start = i == 0 ? qpc[0] : qpc[i] + (long)(500.0 * ticksPerMs);
+                s.End = j == n - 1 ? long.MaxValue : qpc[j];
+                if (s.End > s.Start) spans.Add(s);
+                i = j + 1;
+            }
+            return spans;
+        }
+
+        static bool Inside(List<Span> spans, long a, long b)
+        {
+            for (int i = 0; i < spans.Count; i++) { if (a >= spans[i].Start && b <= spans[i].End) return true; }
+            return false;
+        }
+
+        // --- The result ---
+
+        // apps: the names of the game's program files. windowStartQpc / windowEndQpc: the measured seconds (ZhDpcTimer),
+        // 0 / 0 for the whole file. focusQpc / focusPids: ZhFrameCapture's samples of the program in front. hags:
+        // Hardware-accelerated GPU scheduling is on (see Limits).
+        public static ZhFrameResult Analyze(string csvPath, string[] apps, long windowStartQpc, long windowEndQpc, long[] focusQpc, int[] focusPids, bool hags)
+        {
+            ZhFrameResult res = new ZhFrameResult();
+            res.Error = "";
+            res.App = "";
+            res.Runtime = "";
+            res.Limit = "";
+            res.PresentMode = "";
+            res.PresentMode2 = "";
+            res.Stutters = new ZhFrameStutter[0];
+            res.GpuBusyPct = -1.0;
+            res.InFrontPct = -1.0;
+            res.NotShownPct = -1.0;
+            res.PcLatencyMs = -1.0;
+            res.SyncInterval = -1;
+            try
+            {
+                double perMs = Stopwatch.Frequency / 1000.0;
+                HashSet<int> pidSet = new HashSet<int>();
+                HashSet<string> appSet = new HashSet<string>(apps ?? new string[0], StringComparer.OrdinalIgnoreCase);
+                List<string> modes = new List<string>();
+                string err;
+                List<Chain> chains = Read(csvPath, appSet, modes, perMs, out err);
+                if (err.Length > 0) { res.Error = err; return res; }
+                if (chains.Count == 0) { res.Error = "PresentMon saw no frames from the game."; return res; }
+                foreach (Chain c in chains) pidSet.Add(c.Pid);
+
+                long ws = windowStartQpc, we = windowEndQpc;
+                if (ws <= 0 || we <= ws)
+                {
+                    ws = long.MaxValue; we = 0;
+                    foreach (Chain c in chains)
+                    {
+                        if (c.Rows.Count == 0) continue;
+                        ws = Math.Min(ws, c.Rows[0].P);
+                        we = Math.Max(we, c.Rows[c.Rows.Count - 1].P);
+                    }
+                }
+
+                List<Span> front = FrontSpans(focusQpc, focusPids, pidSet, perMs);
+                if (focusQpc != null && focusQpc.Length > 0)
+                {
+                    double ticks = 0.0;
+                    foreach (Span s in front)
+                    {
+                        long a = Math.Max(s.Start, ws), b = Math.Min(s.End, we);
+                        if (b > a) ticks += b - a;
+                    }
+                    res.InFrontPct = we > ws ? 100.0 * ticks / (we - ws) : 0.0;
+                }
+
+                // The game's swap chain with the most frames in the measured seconds, counted only while the game was in
+                // front when that leaves at least two seconds and a quarter of them
+                Chain best = null;
+                bool useFront = false;
+                for (int pass = 0; pass < 2 && best == null; pass++)
+                {
+                    int most = 0;
+                    foreach (Chain c in chains)
+                    {
+                        int cnt = 0;
+                        double ms = 0.0;
+                        for (int i = 1; i < c.Rows.Count; i++)
+                        {
+                            long a = c.Rows[i - 1].P, b = c.Rows[i].P;
+                            if (a < ws || b > we || b <= a) continue;
+                            if (pass == 0 && !Inside(front, a, b)) continue;
+                            cnt++;
+                            ms += (b - a) / perMs;
+                        }
+                        if (pass == 0 && (ms < 2000.0 || ms < 0.25 * (we - ws) / perMs)) continue;
+                        if (cnt > most) { most = cnt; best = c; useFront = pass == 0; }
+                    }
+                }
+                if (best == null) { res.Error = "PresentMon saw no frames from the game in the measured seconds."; return res; }
+                res.App = best.App;
+                res.Pid = best.Pid;
+                res.Runtime = best.Runtime;
+                res.InFront = useFront;
+
+                List<Fr> rows = best.Rows;
+                List<int> used = new List<int>(rows.Count);
+                double total = 0.0;
+                for (int i = 1; i < rows.Count; i++)
+                {
+                    long a = rows[i - 1].P, b = rows[i].P;
+                    if (a < ws || b > we || b <= a) continue;
+                    if (useFront && !Inside(front, a, b)) continue;
+                    used.Add(i);
+                    total += (b - a) / perMs;
+                }
+                if (used.Count < 30 || total < 1000.0) { res.Error = "PresentMon saw too few frames from the game to judge (" + used.Count.ToString(CultureInfo.InvariantCulture) + ")."; return res; }
+
+                double tinyMs;
+                res.FrameGen = Generated(rows, used, perMs, total, out tinyMs);
+                List<Frame> frames = Rendered(rows, used, perMs, res.FrameGen, tinyMs);
+                if (frames.Count < 15) { res.Error = "PresentMon saw too few frames from the game to judge (" + frames.Count.ToString(CultureInfo.InvariantCulture) + ")."; return res; }
+
+                double[] ft = new double[frames.Count];
+                double ftSum = 0.0;
+                for (int i = 0; i < ft.Length; i++) { ft[i] = frames[i].Ms; ftSum += ft[i]; }
+
+                // The FPS figures: the presents, or with frame generation the times the frames reached the screen
+                List<Span> line = res.FrameGen ? ShownSpans(rows, used, ws, front, useFront) : null;
+                bool onScreen = line != null && line.Count >= 30;
+                if (!onScreen)
+                {
+                    line = new List<Span>(frames.Count);
+                    foreach (Frame f in frames) { Span s = new Span(); s.Start = f.Start; s.End = f.End; line.Add(s); }
+                }
+                double[] v = new double[line.Count];
+                for (int i = 0; i < v.Length; i++) v[i] = (line[i].End - line[i].Start) / perMs;
+                double sum = 0.0;
+                for (int i = 0; i < v.Length; i++) sum += v[i];
+                Array.Sort(v);
+                res.Frames = v.Length;
+                res.Seconds = sum / 1000.0;
+                res.AvgFps = 1000.0 * v.Length / sum;
+                res.Low1Fps = LowFps(v, 0.99);
+                res.Low01Fps = LowFps(v, 0.999);
+                res.MedianMs = Quantile(v, 0.5);
+                res.WorstMs = v[v.Length - 1];
+                res.RenderedFps = 1000.0 * ft.Length / ftSum;
+
+                // Stutters, on the frames the game rendered
+                double[] avg = MovingAverage(ft);
+                List<double> gpuTimes = new List<double>(frames.Count);
+                foreach (Frame f in frames) { if (f.Gpu > 0.0) gpuTimes.Add(f.Gpu); }
+                double gpuUsual = Median(gpuTimes);
+                List<ZhFrameStutter> st = new List<ZhFrameStutter>();
+                double stMs = 0.0;
+                for (int i = 0; i < ft.Length; i++)
+                {
+                    if (!(ft[i] > StutterFactor * avg[i])) continue;
+                    stMs += ft[i];
+                    ZhFrameStutter s = new ZhFrameStutter();
+                    s.FrameMs = ft[i];
+                    s.UsualMs = avg[i];
+                    s.StartQpc = frames[i].Start;
+                    s.EndQpc = frames[i].End;
+                    s.AtSec = (frames[i].Start - ws) / (perMs * 1000.0);
+                    s.LongestKind = ""; s.LongestDriver = ""; s.BusiestDriver = "";
+                    s.LongestCpu = -1; s.BusiestCpu = -1;
+                    for (int k = Math.Max(0, i - 2); k <= i + 1 && k < frames.Count; k++) s.GpuMs = Math.Max(s.GpuMs, frames[k].Gpu);
+                    s.GpuUsualMs = gpuUsual;
+                    st.Add(s);
+                }
+                res.StutterCount = st.Count;
+                res.StutterPct = 100.0 * stMs / ftSum;
+                st.Sort(delegate(ZhFrameStutter x, ZhFrameStutter y) { return y.FrameMs.CompareTo(x.FrameMs); });
+                if (st.Count > ZhFrameGraph.MaxStutters) st.RemoveRange(ZhFrameGraph.MaxStutters, st.Count - ZhFrameGraph.MaxStutters);
+                res.Stutters = st.ToArray();
+
+                double pcSum = 0.0;
+                int pcCount = 0;
+                foreach (int i in used) { if (rows[i].Pc > 0.0) { pcSum += rows[i].Pc; pcCount++; } }
+                if (pcCount >= 0.4 * used.Count) res.PcLatencyMs = pcSum / pcCount;
+
+                Shown(res, rows, used, modes);
+                Limits(res, frames, ws, perMs, ftSum, hags);
+                res.Ok = true;
+
+                // Extras: a problem with one of them must not cost the figures
+                try { res.Graph = Graph(res, line, onScreen, ws, we, perMs); }
+                catch { res.Graph = null; }
+                try { res.Csv = Export(csvPath, rows, used, ws, perMs); res.Detail = Detail(res.Csv, (we - ws) / (perMs * 1000.0)); }
+                catch { }
+            }
+            catch (Exception ex)
+            {
+                res.Ok = false;
+                res.Error = ex.Message;
+            }
+            return res;
+        }
+
+        // Frame generation shows as presents right behind one another: each generated frame is presented within a moment of a
+        // rendered one, so the gaps alternate between almost nothing and a whole frame. "Almost nothing" is under 2 ms (as
+        // 99.9% of them are in real recordings, at any FPS) and under a fifth of the usual gap: the one that half of the
+        // time goes to, or to longer ones, so neither long pauses nor thousands of loading-screen frames decide it. It counts
+        // as on when such frames fill at least 40% of the time. A loading screen at thousands of FPS isn't taken for it,
+        // because its rows of tiny gaps are far longer than frame generation makes them.
+        static bool Generated(List<Fr> rows, List<int> used, double perMs, double total, out double tinyMs)
+        {
+            double[] gaps = new double[used.Count];
+            for (int i = 0; i < gaps.Length; i++) gaps[i] = (rows[used[i]].P - rows[used[i] - 1].P) / perMs;
+            double[] byLength = (double[])gaps.Clone();
+            Array.Sort(byLength);
+            double usual = 0.0, coveredMs = 0.0;
+            for (int i = byLength.Length - 1; i >= 0 && coveredMs < 0.5 * total; i--) { usual = byLength[i]; coveredMs += usual; }
+            tinyMs = Math.Min(2.0, 0.2 * usual);
+            int inRow = 0;
+            double groupMs = 0.0, generatedMs = 0.0;
+            foreach (double g in gaps)
+            {
+                groupMs += g;
+                if (g < tinyMs) { inRow++; continue; }
+                if (inRow >= 1 && inRow <= MaxGenerated) generatedMs += groupMs;
+                inRow = 0;
+                groupMs = 0.0;
+            }
+            return used.Count >= 60 && generatedMs >= 0.4 * total;
+        }
+
+        // The frames the game rendered: every present, or with frame generation each group of presents as one
+        static List<Frame> Rendered(List<Fr> rows, List<int> used, double perMs, bool frameGen, double tinyMs)
+        {
+            List<Frame> frames = new List<Frame>(used.Count);
+            Frame cur = new Frame();
+            cur.Start = rows[used[0] - 1].P;
+            long last = cur.Start;
+            int inRow = 0, pcs = 0;
+            foreach (int i in used)
+            {
+                long a = rows[i - 1].P, b = rows[i].P;
+                if (a != last) { cur = new Frame(); cur.Start = a; inRow = 0; pcs = 0; }
+                cur.Gpu += rows[i].Gpu;
+                cur.Cpu += rows[i].Cpu;
+                cur.Wait += rows[i].Wait;
+                if (rows[i].Pc > 0.0) { cur.Pc += rows[i].Pc; pcs++; }
+                cur.Sync = Math.Max(cur.Sync, rows[i].Sync);
+                last = b;
+                if (frameGen && (b - a) / perMs < tinyMs && ++inRow <= MaxGenerated) continue;
+                inRow = 0;
+                cur.End = b;
+                cur.Ms = (b - cur.Start) / perMs;
+                if (pcs > 1) cur.Pc /= pcs;
+                frames.Add(cur);
+                cur = new Frame();
+                cur.Start = b;
+                pcs = 0;
+            }
+            return frames;
+        }
+
+        // Takes the chance out of the frames' PC latency. PresentMon's figure has two parts: how long NVIDIA's test clicks
+        // waited until the game started on its next frame (a moving average of the last ones), and that frame's way to the
+        // screen. The clicks come at random moments, 3 to 10 a second: one that has just missed a frame waits for nearly a
+        // whole one, the next one hardly at all. So the first part wanders by a few ms while nothing changes in the game.
+        // It only changes with a new click, so the times between the frames' starts tell it apart. Every frame gets the
+        // average wait instead, half the time since the game started on the frame before. The run's average stays the same.
+        // Where the parts don't add up, the figures stay as PresentMon wrote them.
+        static void SteadyLatency(List<Fr> rows, List<int> used, long zero, double perMs)
+        {
+            int n = used.Count, clicks = 0, last = -1;
+            double[] waited = new double[n], half = new double[n];
+            List<int> from = new List<int>(); // the stretches that belong together
+            double began = 0.0, gap = 0.0, seconds = 0.0;
+            for (int k = 0; k < n; k++)
+            {
+                Fr f = rows[used[k]];
+                if (k == 0 || used[k] - 1 != used[k - 1]) { from.Add(k); began = 0.0; gap = 0.0; last = -1; }
+                if (f.Sim > 0.0) { began += f.Sim; gap = f.Sim; }
+                seconds += (f.P - rows[used[k] - 1].P) / (perMs * 1000.0);
+                waited[k] = double.NaN;
+                if (!(f.Pc > 0.0) || f.D <= 0 || !(gap > 0.0)) continue;
+                waited[k] = f.Pc - (f.D - zero) / perMs + began;
+                half[k] = 0.5 * gap;
+                if (last >= 0)
+                {
+                    // A click counts for a tenth, so a bigger step is a frame whose start isn't in the file: it is made up for
+                    double step = waited[k] - waited[last];
+                    if (Math.Abs(step) > 0.25 * gap + 0.1) { began -= step; waited[k] = waited[last]; }
+                    if (Math.Abs(step) > 0.02) clicks++;
+                }
+                last = k;
+            }
+            if (clicks > 12.0 * seconds + 3.0) return;
+            from.Add(n);
+            for (int s = 0; s + 1 < from.Count; s++)
+            {
+                double wait = 0.0, usual = 0.0;
+                int m = 0;
+                for (int k = from[s]; k < from[s + 1]; k++) { if (!double.IsNaN(waited[k])) { wait += waited[k]; usual += half[k]; m++; } }
+                for (int k = from[s]; k < from[s + 1]; k++)
+                {
+                    if (double.IsNaN(waited[k])) continue;
+                    Fr f = rows[used[k]];
+                    f.Pc = Math.Max(0.01, f.Pc - (waited[k] - wait / m) + (half[k] - usual / m));
+                    rows[used[k]] = f;
+                }
+            }
+        }
+
+        // A run's counted frames for the graph's lanes and the charts, from its CSV file (Export; ZeroHook.ps1 puts lines that
+        // start with // before it). seconds: the measured ones. null when it isn't such a file.
+        public static ZhFrameDetail Detail(byte[] csv, double seconds)
+        {
+            if (csv == null || !(seconds > 0.0) || seconds > 36000.0) return null;
+            const double PerMs = 10000.0; // the file has its times in steps of 0.0001 ms
+            const long Zero = 1000000000L;
+            List<Fr> rows = new List<Fr>();
+            List<int> used = new List<int>();
+            List<Span> parts = new List<Span>(); // the stretches without a gap
+            double total = 0.0, wayGame = 0.0, wayGpu = 0.0, wayScreen = 0.0;
+            int ways = 0;
+            bool hasDone, hasSim;
+            using (StreamReader rd = new StreamReader(new MemoryStream(csv), Encoding.UTF8, true, 65536))
+            {
+                string line = rd.ReadLine();
+                while (line != null && line.StartsWith("//", StringComparison.Ordinal)) line = rd.ReadLine();
+                if (line == null) return null;
+                string[] names = line.Split(',');
+                Dictionary<string, int> map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < names.Length; i++) { string n = names[i].Trim(); if (n.Length > 0 && !map.ContainsKey(n)) map[n] = i; }
+                int cAt = Col(map, "TimeInSeconds"), cMs = Col(map, "MsBetweenPresents"), cShown = Col(map, "MsUntilDisplayed");
+                int cCpu = Col(map, "MsCPUBusy", "CPUBusy"), cGpu = Col(map, "MsGPUBusy", "GPUBusy"), cPc = Col(map, "MsPCLatency"), cDone = Col(map, "MsRenderPresentLatency"), cSim = Col(map, "MsBetweenSimulationStart");
+                if (cAt < 0 || cMs < 0) return null;
+                hasDone = cDone >= 0;
+                hasSim = cSim >= 0;
+                int[] cut = new int[names.Length + 16];
+                while ((line = rd.ReadLine()) != null && used.Count < MaxRows)
+                {
+                    int n = Cuts(line, cut);
+                    if (n + 1 != names.Length) continue;
+                    double at = Num(Field(line, cut, n, cAt)), ms = Num(Field(line, cut, n, cMs));
+                    if (!(at >= 0.0) || at > 36000.0 || !(ms > 0.0) || ms > 3.6e7) continue;
+                    Fr f = new Fr();
+                    f.P = Zero + (long)Math.Round(at * 1000.0 * PerMs);
+                    long before = f.P - Math.Max(1L, (long)Math.Round(ms * PerMs));
+                    if (rows.Count == 0 || Math.Abs(rows[rows.Count - 1].P - before) > 5L)
+                    {
+                        // The first frame, or the first one after a stretch that didn't count: the present before it
+                        Fr b = new Fr();
+                        b.P = before;
+                        rows.Add(b);
+                        Span part = new Span();
+                        part.Start = before;
+                        parts.Add(part);
+                    }
+                    double shown = TimeMs(line, cut, n, cShown);
+                    if (shown > 0.0) f.D = f.P + (long)Math.Round(shown * PerMs);
+                    f.Cpu = TimeMs(line, cut, n, cCpu);
+                    f.Gpu = TimeMs(line, cut, n, cGpu);
+                    f.Pc = TimeMs(line, cut, n, cPc);
+                    f.Sim = TimeMs(line, cut, n, cSim);
+                    if (f.Pc > 0.0 && shown > 0.0 && f.Pc >= shown)
+                    {
+                        double done = Math.Min(TimeMs(line, cut, n, cDone), shown);
+                        wayGame += f.Pc - shown;
+                        wayGpu += done;
+                        wayScreen += shown - done;
+                        ways++;
+                    }
+                    Span open = parts[parts.Count - 1];
+                    open.End = Math.Max(open.End, Math.Max(f.P, f.D));
+                    parts[parts.Count - 1] = open;
+                    total += (f.P - rows[rows.Count - 1].P) / PerMs;
+                    used.Add(rows.Count);
+                    rows.Add(f);
+                }
+            }
+            if (used.Count < 2) return null;
+            for (int i = 0; i + 1 < parts.Count; i++) { Span s = parts[i]; s.End = Math.Min(s.End, parts[i + 1].Start); parts[i] = s; }
+            if (hasSim) SteadyLatency(rows, used, Zero, PerMs);
+
+            ZhFrameDetail res = new ZhFrameDetail();
+            double tinyMs;
+            res.Seconds = seconds;
+            res.FrameGen = Generated(rows, used, PerMs, total, out tinyMs);
+            List<Frame> frames = Rendered(rows, used, PerMs, res.FrameGen, tinyMs);
+            List<Span> shownLine = res.FrameGen ? ShownSpans(rows, used, Zero, parts, parts.Count > 1) : null;
+            res.OnScreen = shownLine != null && shownLine.Count >= 30;
+            int k = frames.Count;
+            res.FrameAt = new double[k];
+            res.FrameMs = new double[k];
+            res.CpuMs = new double[k];
+            res.GpuMs = new double[k];
+            res.PcMs = new double[k];
+            for (int i = 0; i < k; i++)
+            {
+                res.FrameAt[i] = (frames[i].Start - Zero) / (PerMs * 1000.0);
+                res.FrameMs[i] = frames[i].Ms;
+                res.CpuMs[i] = frames[i].Cpu;
+                res.GpuMs[i] = frames[i].Gpu;
+                res.PcMs[i] = frames[i].Pc;
+                res.HasGpu |= frames[i].Gpu > 0.0;
+                res.HasPc |= frames[i].Pc > 0.0;
+            }
+            if (res.OnScreen)
+            {
+                res.LineAt = new double[shownLine.Count];
+                res.LineMs = new double[shownLine.Count];
+                for (int i = 0; i < shownLine.Count; i++)
+                {
+                    res.LineAt[i] = (shownLine[i].Start - Zero) / (PerMs * 1000.0);
+                    res.LineMs[i] = (shownLine[i].End - shownLine[i].Start) / PerMs;
+                }
+            }
+            else { res.LineAt = res.FrameAt; res.LineMs = res.FrameMs; }
+            double[] sorted = (double[])res.LineMs.Clone();
+            Array.Sort(sorted);
+            res.MedianMs = Quantile(sorted, 0.5);
+            res.MaxMs = sorted[sorted.Length - 1];
+            if (res.HasPc)
+            {
+                double[] pcs = Array.FindAll(res.PcMs, delegate(double v) { return v > 0.0; });
+                Array.Sort(pcs);
+                res.PcMedianMs = Quantile(pcs, 0.5);
+            }
+            if (ways > 0 && ways >= 0.4 * used.Count)
+            {
+                res.WayGameMs = wayGame / ways;
+                res.WayGpuMs = hasDone ? wayGpu / ways : 0.0;
+                res.WayScreenMs = wayScreen / ways;
+            }
+            return res;
+        }
+
+        // From one counted frame reaching the screen to the next one
+        static List<Span> ShownSpans(List<Fr> rows, List<int> used, long ws, List<Span> front, bool useFront)
+        {
+            List<long> at = new List<long>(used.Count);
+            foreach (int i in used) { if (rows[i].D > 0) at.Add(rows[i].D); }
+            at.Sort();
+            List<Span> gaps = new List<Span>(at.Count);
+            for (int i = 1; i < at.Count; i++)
+            {
+                Span s = new Span();
+                s.Start = at[i - 1];
+                s.End = at[i];
+                if (s.Start < ws || s.End <= s.Start) continue;
+                if (useFront && !Inside(front, s.Start, s.End)) continue;
+                gaps.Add(s);
+            }
+            return gaps;
+        }
+
+        static ZhFrameGraph Graph(ZhFrameResult res, List<Span> line, bool onScreen, long ws, long we, double perMs)
+        {
+            ZhFrameGraph g = new ZhFrameGraph();
+            double ticks = we - ws;
+            int n = ZhFrameGraph.MaxColumns;
+            g.Seconds = ticks / (perMs * 1000.0);
+            g.MedianMs = res.MedianMs;
+            g.MaxMs = res.WorstMs;
+            g.OnScreen = onScreen;
+            g.Low = new double[n];
+            g.High = new double[n];
+            foreach (Span s in line)
+            {
+                double ms = (s.End - s.Start) / perMs;
+                int last = ZhFrameGraph.ColumnOf((s.End - ws) / ticks, n);
+                for (int c = ZhFrameGraph.ColumnOf((s.Start - ws) / ticks, n); c <= last; c++)
+                {
+                    if (g.Low[c] == 0.0 || ms < g.Low[c]) g.Low[c] = ms;
+                    if (ms > g.High[c]) g.High[c] = ms;
+                }
+            }
+            int k = res.Stutters.Length;
+            g.StutterAt = new double[k];
+            g.StutterMs = new double[k];
+            g.StutterUsual = new double[k];
+            g.StutterHit = new bool[k];
+            for (int i = 0; i < k; i++)
+            {
+                g.StutterAt[i] = Math.Max(0.0, res.Stutters[i].AtSec);
+                g.StutterMs[i] = res.Stutters[i].FrameMs;
+                g.StutterUsual[i] = res.Stutters[i].UsualMs;
+            }
+            return g;
+        }
+
+        // How the frames got to the screen: the present modes, VSync (the sync interval) and tearing
+        static void Shown(ZhFrameResult res, List<Fr> rows, List<int> used, List<string> modes)
+        {
+            int[] byMode = new int[modes.Count];
+            int tear = 0, missing = 0, known = 0;
+            Dictionary<int, int> bySync = new Dictionary<int, int>();
+            foreach (int i in used)
+            {
+                Fr f = rows[i];
+                byMode[f.Mode]++;
+                if (f.Tear) tear++;
+                if (f.D > 0) known++; else missing++;
+                int n;
+                bySync[f.Sync] = bySync.TryGetValue(f.Sync, out n) ? n + 1 : 1;
+            }
+            int first = -1, second = -1;
+            for (int m = 0; m < byMode.Length; m++)
+            {
+                if (byMode[m] == 0) continue;
+                if (first < 0 || byMode[m] > byMode[first]) { second = first; first = m; }
+                else if (second < 0 || byMode[m] > byMode[second]) second = m;
+            }
+            if (first >= 0) { res.PresentMode = modes[first]; res.PresentModePct = 100.0 * byMode[first] / used.Count; }
+            if (second >= 0) { res.PresentMode2 = modes[second]; res.PresentMode2Pct = 100.0 * byMode[second] / used.Count; }
+            res.Tearing = tear * 2 > used.Count;
+            if (known > 0) res.NotShownPct = 100.0 * missing / used.Count;
+            int most = 0;
+            foreach (KeyValuePair<int, int> kv in bySync) { if (kv.Value > most) { most = kv.Value; res.SyncInterval = kv.Key; } }
+        }
+
+        // What set the pace, decided for each second (half second in a short recording):
+        // - FPS cap or VSync: the FPS stay the same from second to second (FindCaps) while the GPU isn't busy all the time;
+        //   or the game waits in its Present calls while the GPU has time. It counts as VSync when the frames were
+        //   presented with a sync interval.
+        // - GPU: the GPU was busy at least 90% of the time. With Hardware-accelerated GPU scheduling, GPU times can read
+        //   about 0.5 ms per frame too high, so without that half millisecond it must still be 90%, or the game must have
+        //   waited for the GPU in its Present calls; otherwise it counts as "maybe" (GpuMaybePct).
+        // - CPU: the rest.
+        static void Limits(ZhFrameResult res, List<Frame> frames, long ws, double perMs, double total, bool hags)
+        {
+            double gpuAll = 0.0;
+            foreach (Frame f in frames) gpuAll += f.Gpu;
+            bool hasGpu = gpuAll > 0.0;
+            if (hasGpu) res.GpuBusyPct = Math.Min(100.0, 100.0 * gpuAll / total);
+
+            double len = total >= 8000.0 ? 1000.0 : 500.0;
+            SortedDictionary<int, Slice> map = new SortedDictionary<int, Slice>();
+            foreach (Frame f in frames)
+            {
+                double a = (f.Start - ws) / perMs, b = (f.End - ws) / perMs;
+                int w0 = (int)Math.Floor(a / len), w1 = (int)Math.Floor(b / len);
+                for (int w = w0; w <= w1; w++)
+                {
+                    double part = Math.Min(b, (w + 1) * len) - Math.Max(a, w * len);
+                    if (part <= 0.0) continue;
+                    Slice s;
+                    if (!map.TryGetValue(w, out s)) { s = new Slice(); map[w] = s; }
+                    double share = part / f.Ms;
+                    s.Ms += part;
+                    s.Count += share;
+                    s.Gpu += share * f.Gpu;
+                    s.Wait += share * f.Wait;
+                    if (f.Sync >= 1) s.SyncMs += part;
+                    if (w == w1) s.Frames.Add(f.Ms);
+                }
+            }
+
+            List<KeyValuePair<int, Slice>> all = new List<KeyValuePair<int, Slice>>();
+            foreach (KeyValuePair<int, Slice> kv in map) { if (kv.Value.Ms >= 0.6 * len) all.Add(kv); }
+            if (all.Count == 0) return;
+            foreach (KeyValuePair<int, Slice> kv in all) kv.Value.Rate = 1000.0 * kv.Value.Count / kv.Value.Ms;
+            // A cap can keep the GPU nearly busy, so the seconds with the GPU under 97% are looked at first; when they show
+            // no cap, only the ones where it had time to spare
+            if (!FindCaps(res, all, 0.97, len)) FindCaps(res, all, 0.9, len);
+
+            double gMs = 0.0, mMs = 0.0, cMs = 0.0, vMs = 0.0, pMs = 0.0, sumMs = 0.0;
+            foreach (KeyValuePair<int, Slice> kv in all)
+            {
+                Slice s = kv.Value;
+                double g = s.Gpu / s.Ms, w = s.Wait / s.Ms;
+                if (s.Kind == '?' && hasGpu && g >= 0.9)
+                {
+                    bool sure = !hags || w >= 0.1 || (s.Gpu - 0.5 * s.Count) / s.Ms >= 0.9;
+                    s.Kind = sure ? 'G' : 'g';
+                }
+                else if (s.Kind == '?' && w >= 0.25 && (!hasGpu || g < 0.85))
+                    s.Kind = s.SyncMs >= 0.8 * s.Ms ? 'V' : 'C';
+                sumMs += s.Ms;
+                if (s.Kind == 'G') gMs += s.Ms;
+                else if (s.Kind == 'g') mMs += s.Ms;
+                else if (s.Kind == 'C') cMs += s.Ms;
+                else if (s.Kind == 'V') vMs += s.Ms;
+                else pMs += s.Ms;
+            }
+            res.GpuPct = 100.0 * gMs / sumMs;
+            res.GpuMaybePct = 100.0 * mMs / sumMs;
+            res.CapPct = 100.0 * cMs / sumMs;
+            res.VsyncPct = 100.0 * vMs / sumMs;
+            res.CpuPct = hasGpu ? 100.0 * pMs / sumMs : 0.0;
+            if (res.GpuPct + res.GpuMaybePct >= 65.0) res.Limit = res.GpuPct >= res.GpuMaybePct ? "GPU" : "GPU?";
+            else if (res.CapPct + res.VsyncPct >= 65.0) res.Limit = res.VsyncPct > res.CapPct ? "VSYNC" : "CAP";
+            else if (res.CpuPct >= 65.0) res.Limit = "CPU";
+            else if (hasGpu) res.Limit = "MIXED";
+        }
+
+        // Finds one or two FPS caps (a menu's and the game's) among the seconds with the GPU busy less than the given share,
+        // and marks the seconds at them. A limiter makes up for a long frame with a short one, so a capped game's FPS hardly
+        // move from one second to the next: by 0.03 to 0.2% in real recordings, the others by 0.33% and up. They must also
+        // move less than frames this uneven would by chance, or the frames must be almost all equally long.
+        static bool FindCaps(ZhFrameResult res, List<KeyValuePair<int, Slice>> all, double gpuBelow, double len)
+        {
+            List<KeyValuePair<int, Slice>> rest = new List<KeyValuePair<int, Slice>>();
+            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Gpu < gpuBelow * kv.Value.Ms) rest.Add(kv); }
+            List<double> spread = new List<double>(), chance = new List<double>(), steps = new List<double>();
+            for (int i = 0; i < rest.Count; i++)
+            {
+                Slice s = rest[i].Value;
+                if (s.Frames.Count >= 8)
+                {
+                    double[] a = s.Frames.ToArray();
+                    Array.Sort(a);
+                    double iqr = (Quantile(a, 0.75) - Quantile(a, 0.25)) / Quantile(a, 0.5);
+                    spread.Add(iqr);
+                    chance.Add(iqr / 1.349 / Math.Sqrt(s.Count));
+                }
+                if (i > 0 && rest[i].Key == rest[i - 1].Key + 1)
+                    steps.Add(Math.Abs(s.Rate - rest[i - 1].Value.Rate) * 2.0 / (s.Rate + rest[i - 1].Value.Rate));
+            }
+            if (steps.Count < 3 || spread.Count < 3) return false;
+            // The FPS' own spread, from the typical step between two seconds (half seconds vary twice as much)
+            double unit = 1000.0 / len, own = Median(steps) / 0.954;
+            if (own > 0.003 * unit || (own > 0.6 * Median(chance) && Median(spread) > 0.025)) return false;
+            bool found = false;
+            for (int round = 0; round < 3; round++)
+            {
+                // The value with the most seconds within 0.3%. They must be most of the ones within 1% (which count as capped
+                // as well): FPS that only drift slowly, as in a quiet scene, don't gather around one value like that
+                double at = 0.0;
+                int most = 0, around = 0;
+                foreach (KeyValuePair<int, Slice> c in rest)
+                {
+                    if (c.Value.Kind != '?') continue;
+                    int close = 0, near = 0;
+                    foreach (KeyValuePair<int, Slice> o in rest)
+                    {
+                        if (o.Value.Kind != '?') continue;
+                        double off = Math.Abs(o.Value.Rate - c.Value.Rate) / c.Value.Rate;
+                        if (off <= 0.003 * unit) close++;
+                        if (off <= 0.01 * unit) near++;
+                    }
+                    if (close > most) { most = close; around = near; at = c.Value.Rate; }
+                }
+                if (around < 3 || around < 0.15 * all.Count || most < 0.7 * around) break;
+                List<double> rates = new List<double>();
+                foreach (KeyValuePair<int, Slice> o in rest)
+                {
+                    Slice s = o.Value;
+                    if (s.Kind != '?' || Math.Abs(s.Rate - at) > 0.01 * unit * at) continue;
+                    s.Kind = s.SyncMs >= 0.8 * s.Ms ? 'V' : 'C';
+                    rates.Add(s.Rate);
+                }
+                found = true;
+                if (round == 0) res.CapFps = Median(rates);
+                else if (round == 1) res.CapFps2 = Median(rates);
+            }
+            return found;
+        }
+    }
+
+    // One key combination that works while another program is in front, to start and end a check from inside a game.
+    // Windows itself tells this class's own thread (RegisterHotKey): no keyboard hook, and nothing in the game. The
+    // thread passes it on to the window's thread.
+    public static class ZhHotkey
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct MSG { public IntPtr Window; public uint Message; public IntPtr W; public IntPtr L; public uint Time; public int X; public int Y; public uint Reserved; }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+        [DllImport("user32.dll")]
+        static extern bool UnregisterHotKey(IntPtr window, int id);
+        [DllImport("user32.dll")]
+        static extern int GetMessageW(out MSG message, IntPtr window, uint first, uint last);
+        [DllImport("user32.dll")]
+        static extern bool PeekMessageW(out MSG message, IntPtr window, uint first, uint last, uint remove);
+        [DllImport("user32.dll")]
+        static extern bool PostThreadMessageW(uint threadId, uint message, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll")]
+        static extern uint GetCurrentThreadId();
+        // False for the main window while a dialog is open over it: Windows doesn't let it take any input then
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowEnabled(IntPtr window);
+
+        static readonly object sync = new object();
+        static Thread thread;
+        static uint threadId;
+
+        public static bool IsSet { get { lock (sync) { return thread != null; } } }
+
+        // modifiers: 1 Alt, 2 Ctrl, 4 Shift. key: the virtual-key code. "" when it works from now on, "used" when another
+        // program has this combination, otherwise what went wrong. The one set before ends first.
+        public static string Set(uint modifiers, uint key, SynchronizationContext window, SendOrPostCallback pressed)
+        {
+            lock (sync)
+            {
+                End();
+                string problem = "";
+                uint id = 0;
+                bool late = false, done; // late: nobody waits for the thread any more, so it must not keep the keys
+                using (ManualResetEvent ready = new ManualResetEvent(false))
+                {
+                    Thread t = new Thread(delegate()
+                    {
+                        MSG m;
+                        PeekMessageW(out m, IntPtr.Zero, 0, 0, 0); // gives the thread its message queue
+                        id = GetCurrentThreadId();
+                        // 0x4000: a key that is held down counts once
+                        bool ok = RegisterHotKey(IntPtr.Zero, 1, modifiers | 0x4000u, key);
+                        int code = ok ? 0 : Marshal.GetLastWin32Error();
+                        problem = ok ? "" : (code == 1409 ? "used" : new System.ComponentModel.Win32Exception(code).Message);
+                        try { ready.Set(); } catch { }
+                        if (!ok) return;
+                        while (!late && GetMessageW(out m, IntPtr.Zero, 0, 0) > 0)
+                        {
+                            if (m.Message != 0x0312) continue;
+                            try { window.Post(pressed, null); } catch { }
+                        }
+                        UnregisterHotKey(IntPtr.Zero, 1);
+                    });
+                    t.IsBackground = true;
+                    t.Start();
+                    done = ready.WaitOne(3000);
+                    if (!done)
+                    {
+                        late = true;
+                        Thread.MemoryBarrier();
+                        if (id != 0) PostThreadMessageW(id, 0x0012, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    else if (problem.Length == 0) { thread = t; threadId = id; }
+                }
+                return done ? problem : "it took too long";
+            }
+        }
+
+        public static void Clear() { lock (sync) { End(); } }
+
+        static void End()
+        {
+            if (thread == null) return;
+            PostThreadMessageW(threadId, 0x0012, IntPtr.Zero, IntPtr.Zero); // WM_QUIT
+            thread.Join(2000);
+            thread = null;
+        }
+    }
 }
 
 // --- 7. SecNative (Handle-safe ACLs, Registry REG_LINK checks, Admin ownership checks, Handle-safe Cache Cleaner, 8.3 Expansion) ---
@@ -4202,6 +7380,24 @@ namespace ZeroHook
         public int SkippedFiles;
         public int SkippedUnsafe;
         public bool AbortedRootUnsafe;
+    }
+
+    // What is in one cache folder. Moved: the folder is there, but a link leads to it, so it is left alone.
+    public sealed class CacheFolderInfo
+    {
+        public bool Exists;
+        public bool Moved;
+        public int Files;
+        public long Bytes;
+    }
+
+    // DirectX shader caches whose program is gone
+    public sealed class GoneCacheInfo
+    {
+        public int Caches;
+        public int Files;
+        public long Bytes;
+        public string[] Programs = new string[0];
     }
 
     public static class SecNative
@@ -5058,11 +8254,314 @@ namespace ZeroHook
             return SetFileInformationByHandle(h, 0, ref bi, (uint)Marshal.SizeOf(typeof(FILE_BASIC_INFO)));
         }
 
-        static bool MarkDeleteOnHandle(SafeFileHandle h)
+        // delete false takes the mark off again
+        static bool MarkDeleteOnHandle(SafeFileHandle h, bool delete)
         {
             FILE_DISPOSITION_INFO di = new FILE_DISPOSITION_INFO();
-            di.DeleteFile = 1;
+            if (delete) di.DeleteFile = 1;
             return SetFileInformationByHandle(h, 4, ref di, (uint)Marshal.SizeOf(typeof(FILE_DISPOSITION_INFO)));
+        }
+
+        // What the files of one cache entry have in common: DirectX keeps a database with a -wal and a -shm file (before
+        // late 2025: .idx, .val and .lock), NVIDIA's OpenGL and Vulkan cache a .toc and a .bin. Null for any other file.
+        static readonly string[] CacheSetEnds = new string[] { ".dxcache-wal", ".dxcache-shm", ".dxcache-journal", ".dxcache", ".idx", ".val", ".lock", ".toc", ".bin" };
+
+        static string GetCacheSetName(string name)
+        {
+            for (int i = 0; i < CacheSetEnds.Length; i++)
+                if (name.Length > CacheSetEnds[i].Length && name.EndsWith(CacheSetEnds[i], StringComparison.OrdinalIgnoreCase))
+                    return name.Substring(0, name.Length - CacheSetEnds[i].Length);
+            return null;
+        }
+
+        // Opens one cache file for deleting, without following links, and checks on the open handle that it is a plain file
+        // in its place below the cache's folder. Null when it isn't (isUnsafe) or can't be opened. share 0: not while any
+        // program has it open.
+        static SafeFileHandle OpenCacheFile(string path, string rootPrefix, uint share, StringBuilder pathSb, out BY_HANDLE_FILE_INFORMATION info, out bool isUnsafe)
+        {
+            isUnsafe = false;
+            info = new BY_HANDLE_FILE_INFORMATION();
+            string ext = ToExtendedPath(path);
+            SafeFileHandle h = CreateFileW(ext, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, share, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (h.IsInvalid && Marshal.GetLastWin32Error() == 5)
+            {
+                h.Dispose();
+                h = CreateFileW(ext, DELETE | FILE_READ_ATTRIBUTES, share, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            }
+            if (h.IsInvalid) { h.Dispose(); return null; }
+            if (GetFileInformationByHandle(h, out info) && (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0)
+            {
+                string final = GetFinalPathClean(h, pathSb);
+                if (string.Equals(final, path, StringComparison.OrdinalIgnoreCase) && final.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) return h;
+            }
+            h.Dispose();
+            isUnsafe = true;
+            return null;
+        }
+
+        // Deletes the files of one cache entry: all of them, or none when a program has one of them open. A file that
+        // stands alone is also deleted while a program that allows it has it open.
+        static void DeleteCacheSet(List<string> files, string rootPrefix, StringBuilder pathSb, CacheCleanResult res)
+        {
+            List<SafeFileHandle> open = new List<SafeFileHandle>();
+            try
+            {
+                long bytes = 0;
+                uint share = files.Count > 1 ? 0u : FILE_SHARE_ALL;
+                List<uint> attrs = new List<uint>();
+                foreach (string f in files)
+                {
+                    BY_HANDLE_FILE_INFORMATION fi;
+                    bool isUnsafe;
+                    SafeFileHandle h = OpenCacheFile(f, rootPrefix, share, pathSb, out fi, out isUnsafe);
+                    if (h == null)
+                    {
+                        if (isUnsafe) res.SkippedUnsafe++;
+                        res.SkippedFiles += files.Count;
+                        return;
+                    }
+                    open.Add(h);
+                    attrs.Add(fi.dwFileAttributes);
+                    bytes += ((long)fi.nFileSizeHigh << 32) | fi.nFileSizeLow;
+                }
+                int marked = 0;
+                while (marked < open.Count)
+                {
+                    ClearReadOnlyOnHandle(open[marked], attrs[marked]);
+                    if (!MarkDeleteOnHandle(open[marked], true)) break;
+                    marked++;
+                }
+                if (marked < open.Count)
+                {
+                    for (int i = 0; i < marked; i++) MarkDeleteOnHandle(open[i], false);
+                    res.SkippedFiles += files.Count;
+                    return;
+                }
+                res.DeletedFiles += files.Count;
+                res.FreedBytes += bytes;
+            }
+            finally
+            {
+                foreach (SafeFileHandle h in open) h.Dispose();
+            }
+        }
+
+        // Removes a folder of a cache when nothing is left in it (Windows refuses otherwise), on a checked open handle
+        static void DeleteEmptyCacheFolder(string sub, string rootPrefix, StringBuilder pathSb)
+        {
+            if (!sub.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) return;
+            try
+            {
+                using (SafeFileHandle sh = CreateFileW(
+                    ToExtendedPath(sub),
+                    DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                    FILE_SHARE_ALL,
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    IntPtr.Zero))
+                {
+                    if (sh.IsInvalid) return;
+                    BY_HANDLE_FILE_INFORMATION sfi;
+                    if (!GetFileInformationByHandle(sh, out sfi) ||
+                        (sfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+                        (sfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                        return;
+                    string sFinal = GetFinalPathClean(sh, pathSb).TrimEnd('\\');
+                    if (!string.Equals(sFinal, sub, StringComparison.OrdinalIgnoreCase) ||
+                        !sFinal.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    if ((sfi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0)
+                        ClearReadOnlyOnHandle(sh, sfi.dwFileAttributes);
+                    MarkDeleteOnHandle(sh, true);
+                }
+            }
+            catch { }
+        }
+
+        // Counts the files of one cache folder and its subfolders. Follows no links. Only looks.
+        public static CacheFolderInfo MeasureCacheDirectory(string rootPath)
+        {
+            CacheFolderInfo info = new CacheFolderInfo();
+            if (string.IsNullOrWhiteSpace(rootPath)) return info;
+            Stack<DirectoryInfo> todo = new Stack<DirectoryInfo>();
+            try
+            {
+                string rootFull = ExpandShortPath(rootPath).TrimEnd('\\');
+                if (!IsLocalDrivePath(rootFull + "\\") || rootFull.Length <= 3 || !Directory.Exists(rootFull)) return info;
+                info.Moved = HasAnyAncestorReparsePoint(rootFull);
+                if (info.Moved) return info;
+                info.Exists = true;
+                todo.Push(new DirectoryInfo(rootFull));
+            }
+            catch { return info; }
+            while (todo.Count > 0)
+            {
+                try
+                {
+                    foreach (FileSystemInfo e in todo.Pop().EnumerateFileSystemInfos())
+                    {
+                        if ((e.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        DirectoryInfo sub = e as DirectoryInfo;
+                        if (sub != null) { todo.Push(sub); continue; }
+                        try { info.Bytes += ((FileInfo)e).Length; info.Files++; } catch { }
+                    }
+                }
+                catch { }
+            }
+            return info;
+        }
+
+        // Windows' own SQLite, for the databases of DirectX's shader cache
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_open_v2(byte[] name, out IntPtr db, int flags, IntPtr vfs);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_close_v2(IntPtr db);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int bytes, out IntPtr query, IntPtr tail);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_step(IntPtr query);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_finalize(IntPtr query);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern IntPtr sqlite3_column_text(IntPtr query, int column);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_column_bytes(IntPtr query, int column);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        static extern int sqlite3_limit(IntPtr db, int id, int newValue);
+
+        // The first column of a query's rows as text. Null when SQLite can't run it.
+        static List<string> ReadSql(IntPtr db, string sql)
+        {
+            IntPtr query = IntPtr.Zero;
+            try
+            {
+                if (sqlite3_prepare_v2(db, Encoding.UTF8.GetBytes(sql + "\0"), -1, out query, IntPtr.Zero) != 0) return null;
+                List<string> rows = new List<string>();
+                int rc;
+                while ((rc = sqlite3_step(query)) == 100) // SQLITE_ROW
+                {
+                    IntPtr text = sqlite3_column_text(query, 0);
+                    int bytes = sqlite3_column_bytes(query, 0);
+                    if (text == IntPtr.Zero || bytes <= 0 || bytes > 65536) { rows.Add(""); continue; }
+                    byte[] raw = new byte[bytes];
+                    Marshal.Copy(text, raw, 0, bytes);
+                    rows.Add(Encoding.UTF8.GetString(raw));
+                }
+                return rc == 101 ? rows : null; // SQLITE_DONE
+            }
+            finally
+            {
+                if (query != IntPtr.Zero) sqlite3_finalize(query);
+            }
+        }
+
+        // The programs that a DirectX shader cache says it belongs to. Only reads, without locking the file or touching the
+        // ones next to it ("immutable"). Null when it can't be read.
+        static List<string> ReadCachePrograms(string database)
+        {
+            IntPtr db = IntPtr.Zero;
+            try
+            {
+                string uri = "file:///" + database.Replace("%", "%25").Replace("?", "%3f").Replace("#", "%23").Replace('\\', '/') + "?immutable=1";
+                if (sqlite3_open_v2(Encoding.UTF8.GetBytes(uri + "\0"), out db, 0x1 | 0x40, IntPtr.Zero) != 0) return null; // READONLY | URI
+                // Any program of the user can write these files: only a plain table is read, with no text over 1 MB
+                sqlite3_limit(db, 0, 1000000); // SQLITE_LIMIT_LENGTH
+                ReadSql(db, "PRAGMA trusted_schema=OFF");
+                List<string> plain = ReadSql(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_id' AND rootpage>0");
+                if (plain == null || plain.Count != 1) return null;
+                return ReadSql(db, "SELECT exe_path FROM app_id LIMIT 1000");
+            }
+            catch (DllNotFoundException) { return null; }
+            catch (EntryPointNotFoundException) { return null; }
+            finally
+            {
+                if (db != IntPtr.Zero) sqlite3_close_v2(db);
+            }
+        }
+
+        // The program of a DirectX shader cache when it is gone for sure: every path that the cache names is on a drive that
+        // is there and goes through no link (its target could be away), and Windows says that the file isn't there. Null in
+        // every other case.
+        static string GetGoneProgram(string database)
+        {
+            List<string> paths = ReadCachePrograms(database);
+            if (paths == null || paths.Count == 0) return null;
+            foreach (string p in paths)
+            {
+                if (!IsLocalDrivePath(p)) return null;
+                DriveInfo drive = new DriveInfo(p.Substring(0, 1));
+                if ((drive.DriveType != DriveType.Fixed && drive.DriveType != DriveType.Removable) || !drive.IsReady) return null;
+                if (GetFileAttributesW(ToExtendedPath(p)) != INVALID_FILE_ATTRIBUTES) return null;
+                int err = Marshal.GetLastWin32Error();
+                if ((err != 2 && err != 3) || HasAnyAncestorReparsePoint(p)) return null; // only "file not found" and "path not found" count
+            }
+            return paths[0];
+        }
+
+        static GoneCacheInfo WalkGoneCaches(string rootPath, CacheCleanResult res)
+        {
+            GoneCacheInfo info = new GoneCacheInfo();
+            if (string.IsNullOrWhiteSpace(rootPath)) return info;
+            string rootFull;
+            string[] dirs;
+            try
+            {
+                rootFull = ExpandShortPath(rootPath).TrimEnd('\\');
+                if (!IsLocalDrivePath(rootFull + "\\") || rootFull.Length <= 3 || !Directory.Exists(rootFull) || HasAnyAncestorReparsePoint(rootFull)) return info;
+                dirs = Directory.GetDirectories(rootFull);
+            }
+            catch { return info; }
+            string rootPrefix = rootFull + "\\";
+            StringBuilder pathSb = new StringBuilder(1024);
+            List<string> programs = new List<string>();
+            foreach (string dir in dirs)
+            {
+                bool deleted = false;
+                try
+                {
+                    if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                    string[] all = Directory.GetFiles(dir);
+                    foreach (string database in all)
+                    {
+                        if (!database.EndsWith(".dxcache", StringComparison.OrdinalIgnoreCase) || (File.GetAttributes(database) & FileAttributes.ReparsePoint) != 0) continue;
+                        string setName = GetCacheSetName(Path.GetFileName(database));
+                        if (setName == null) continue;
+                        string gone = GetGoneProgram(database);
+                        if (gone == null) continue;
+                        List<string> files = new List<string>();
+                        foreach (string f in all)
+                        {
+                            if (!string.Equals(GetCacheSetName(Path.GetFileName(f)), setName, StringComparison.OrdinalIgnoreCase)) continue;
+                            files.Add(f);
+                            info.Bytes += new FileInfo(f).Length;
+                        }
+                        info.Caches++;
+                        info.Files += files.Count;
+                        string program = gone.Substring(gone.LastIndexOf('\\') + 1);
+                        if (program.Length > 0 && !programs.Contains(program)) programs.Add(program);
+                        if (res != null) { DeleteCacheSet(files, rootPrefix, pathSb, res); deleted = true; }
+                    }
+                }
+                catch { }
+                if (deleted) DeleteEmptyCacheFolder(dir, rootPrefix, pathSb);
+            }
+            info.Programs = programs.ToArray();
+            return info;
+        }
+
+        // DirectX's shader caches of programs that are gone. rootPath: the D3DSCache folder. Only looks.
+        public static GoneCacheInfo FindGoneCaches(string rootPath)
+        {
+            return WalkGoneCaches(rootPath, null);
+        }
+
+        // Deletes them, after looking again, each with the files that belong to it
+        public static CacheCleanResult CleanGoneCaches(string rootPath)
+        {
+            CacheCleanResult res = new CacheCleanResult();
+            WalkGoneCaches(rootPath, res);
+            return res;
         }
 
         // Handle-based recursive cache cleaner: verifies every directory and file on an open FILE_FLAG_OPEN_REPARSE_POINT
@@ -5148,6 +8647,7 @@ namespace ZeroHook
                     }
                 }
 
+                Dictionary<string, List<string>> sets = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 WIN32_FIND_DATAW fd;
                 IntPtr hFind = FindFirstFileExW(ToExtendedPath(curDir) + @"\*", 1, out fd, 0, IntPtr.Zero, 2u);
                 if (hFind == INVALID_HANDLE_VALUE) continue;
@@ -5175,66 +8675,16 @@ namespace ZeroHook
                         }
                         else
                         {
-                            bool wantRoClear = (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
-                            string extChild = ToExtendedPath(childPath);
-                            SafeFileHandle fh = CreateFileW(
-                                extChild,
-                                DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                                FILE_SHARE_ALL,
-                                IntPtr.Zero,
-                                OPEN_EXISTING,
-                                FILE_FLAG_OPEN_REPARSE_POINT,
-                                IntPtr.Zero);
-                            if (fh.IsInvalid && !wantRoClear && Marshal.GetLastWin32Error() == 5)
+                            // Files that belong together are deleted together, once the whole folder was listed
+                            string setName = GetCacheSetName(name);
+                            if (setName == null)
                             {
-                                fh.Dispose();
-                                fh = CreateFileW(
-                                    extChild,
-                                    DELETE | FILE_READ_ATTRIBUTES,
-                                    FILE_SHARE_ALL,
-                                    IntPtr.Zero,
-                                    OPEN_EXISTING,
-                                    FILE_FLAG_OPEN_REPARSE_POINT,
-                                    IntPtr.Zero);
+                                DeleteCacheSet(new List<string>(new string[] { childPath }), rootPrefix, pathSb, res);
+                                continue;
                             }
-                            using (fh)
-                            {
-                                if (fh.IsInvalid)
-                                {
-                                    res.SkippedFiles++;
-                                    continue;
-                                }
-                                BY_HANDLE_FILE_INFORMATION ffi;
-                                if (!GetFileInformationByHandle(fh, out ffi) ||
-                                    (ffi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0)
-                                {
-                                    res.SkippedUnsafe++;
-                                    res.SkippedFiles++;
-                                    continue;
-                                }
-                                string fFinal = GetFinalPathClean(fh, pathSb);
-                                if (!string.Equals(fFinal, childPath, StringComparison.OrdinalIgnoreCase) ||
-                                    !fFinal.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    res.SkippedUnsafe++;
-                                    res.SkippedFiles++;
-                                    continue;
-                                }
-                                if ((ffi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0)
-                                {
-                                    ClearReadOnlyOnHandle(fh, ffi.dwFileAttributes);
-                                }
-                                if (MarkDeleteOnHandle(fh))
-                                {
-                                    long fsize = ((long)ffi.nFileSizeHigh << 32) | ffi.nFileSizeLow;
-                                    res.DeletedFiles++;
-                                    res.FreedBytes += fsize;
-                                }
-                                else
-                                {
-                                    res.SkippedFiles++;
-                                }
-                            }
+                            List<string> set;
+                            if (!sets.TryGetValue(setName, out set)) { set = new List<string>(); sets.Add(setName, set); }
+                            set.Add(childPath);
                         }
                     } while (FindNextFileW(hFind, out fd));
                 }
@@ -5242,43 +8692,747 @@ namespace ZeroHook
                 {
                     FindClose(hFind);
                 }
+                foreach (List<string> files in sets.Values) DeleteCacheSet(files, rootPrefix, pathSb, res);
             }
 
             // Bottom-up empty subdirectory removal via verified open handle (never deletes rootFull).
-            for (int si = subDirs.Count - 1; si >= 0; si--)
-            {
-                string sub = subDirs[si];
-                if (!sub.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
-                try
-                {
-                    using (SafeFileHandle sh = CreateFileW(
-                        ToExtendedPath(sub),
-                        DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                        FILE_SHARE_ALL,
-                        IntPtr.Zero,
-                        OPEN_EXISTING,
-                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                        IntPtr.Zero))
-                    {
-                        if (sh.IsInvalid) continue;
-                        BY_HANDLE_FILE_INFORMATION sfi;
-                        if (!GetFileInformationByHandle(sh, out sfi) ||
-                            (sfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-                            (sfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-                            continue;
-                        string sFinal = GetFinalPathClean(sh, pathSb).TrimEnd('\\');
-                        if (!string.Equals(sFinal, sub, StringComparison.OrdinalIgnoreCase) ||
-                            !sFinal.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        if ((sfi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0)
-                            ClearReadOnlyOnHandle(sh, sfi.dwFileAttributes);
-                        MarkDeleteOnHandle(sh);
-                    }
-                }
-                catch { }
-            }
+            for (int si = subDirs.Count - 1; si >= 0; si--) DeleteEmptyCacheFolder(subDirs[si], rootPrefix, pathSb);
 
             return res;
+        }
+    }
+}
+
+// --- 8. PowerPlanNative (Windows power plans and power mode through powrprof.dll) ---
+namespace ZeroHook
+{
+    // One setting of a power plan and the number ZeroHook's plan has for it
+    public sealed class PowerPlanValue
+    {
+        public Guid Group;
+        public Guid Setting;
+        public long Value;
+    }
+
+    // Windows' power plans through Windows' own functions (powrprof.dll), as Control Panel and powercfg use them.
+    // Numbers are the plugged-in ones unless a name says battery; -1: this PC doesn't have the setting. Other results
+    // are Windows error codes, 0 = fine.
+    public static class PowerPlanNative
+    {
+        const string Dll = "powrprof.dll";
+        [DllImport(Dll)] static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
+        [DllImport(Dll)] static extern uint PowerSetActiveScheme(IntPtr root, ref Guid scheme);
+        [DllImport(Dll)] static extern uint PowerDuplicateScheme(IntPtr root, ref Guid from, ref IntPtr to);
+        [DllImport(Dll)] static extern uint PowerDeleteScheme(IntPtr root, ref Guid scheme);
+        [DllImport(Dll, CharSet = CharSet.Unicode)] static extern uint PowerWriteFriendlyName(IntPtr root, ref Guid scheme, IntPtr group, IntPtr setting, string text, uint bytes);
+        [DllImport(Dll, CharSet = CharSet.Unicode)] static extern uint PowerWriteDescription(IntPtr root, ref Guid scheme, IntPtr group, IntPtr setting, string text, uint bytes);
+        [DllImport(Dll)] static extern uint PowerReadFriendlyName(IntPtr root, ref Guid scheme, IntPtr group, IntPtr setting, byte[] text, ref uint bytes);
+        [DllImport(Dll)] static extern uint PowerReadACDefaultIndex(IntPtr root, ref Guid type, ref Guid group, ref Guid setting, out uint value);
+        [DllImport(Dll)] static extern uint PowerReadACValueIndex(IntPtr root, ref Guid scheme, ref Guid group, ref Guid setting, out uint value);
+        [DllImport(Dll)] static extern uint PowerReadDCValueIndex(IntPtr root, ref Guid scheme, ref Guid group, ref Guid setting, out uint value);
+        [DllImport(Dll)] static extern uint PowerWriteACValueIndex(IntPtr root, ref Guid scheme, ref Guid group, ref Guid setting, uint value);
+        [DllImport(Dll)] static extern uint PowerWriteDCValueIndex(IntPtr root, ref Guid scheme, ref Guid group, ref Guid setting, uint value);
+        [DllImport(Dll, EntryPoint = "PowerEnumerate")] static extern uint PowerEnumeratePlans(IntPtr root, IntPtr scheme, IntPtr group, uint access, uint index, byte[] buffer, ref uint bytes);
+        [DllImport(Dll, EntryPoint = "PowerEnumerate")] static extern uint PowerEnumerateSettings(IntPtr root, IntPtr scheme, ref Guid group, uint access, uint index, byte[] buffer, ref uint bytes);
+        [DllImport(Dll)] static extern uint PowerSettingAccessCheck(uint access, IntPtr setting);
+        [DllImport(Dll)] static extern uint PowerSetActiveOverlayScheme(Guid mode);
+        [DllImport(Dll)] static extern uint PowerGetActualOverlayScheme(out Guid mode);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalAlloc(uint flags, UIntPtr bytes);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+
+        public static readonly Guid Balanced = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e");
+        public static readonly Guid HighPerformance = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+        public static readonly Guid BestPerformanceMode = new Guid("ded574b5-45a0-4f42-8737-46345c09c238");
+        public static readonly Guid CpuGroup = new Guid("54533251-82be-4824-96c1-47b60b740d00");
+        static readonly Guid PlainGroup = new Guid("fea3413e-7e05-4911-9a71-700331f1c294");
+        static readonly Guid PlanType = new Guid("245d8541-3943-4422-b025-13a784f679b7");
+        static readonly Guid DiskGroup = new Guid("0012ee47-9041-4b5d-9b77-535fba8b1442");
+        static readonly Guid UsbGroup = new Guid("2a737441-1930-4402-8d77-b2bebba308a3");
+        static readonly Guid PcieGroup = new Guid("501a4d13-42af-4429-9fd1-a8218c268e20");
+        static readonly Guid PcieLinks = new Guid("ee12f906-d277-404b-b6da-e5fa1a576df5");
+
+        // Set for a PC with an Intel Arc graphics card: without the power saving of its PCIe link, the card can't save power
+        // while it has nothing to do (Intel's support article 000092564). ZeroHook's plan then has that setting as it is on
+        // the plan in use.
+        public static bool KeepLinkSaving;
+
+        // Set where a comparison in a game was for it and the user then chose it: tasks that take only a moment start on any
+        // CPU (0) instead of the fastest ones first. One game gets faster with that and another one less smooth, so
+        // ZeroHook's plan has Windows' own value otherwise.
+        public static bool ShortTasks;
+        public static readonly Guid ShortTaskPolicy = new Guid("bae08b81-2d5e-4688-ad6a-13243356654b");
+
+        // How quickly the CPU goes to a high clock: ZeroHook's plan takes these from High performance
+        static readonly Guid[] SpeedSettings = new Guid[] {
+            new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6863"), new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6864"), new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6865"), // speed or saving power, for each type of core
+            new Guid("45bcc044-d885-43e2-8605-ee0ec6e96b59"),                                                   // boost
+            new Guid("06cadf0e-64ed-448a-8927-ce7bf90eb35d"), new Guid("06cadf0e-64ed-448a-8927-ce7bf90eb35e"), // from which load the clock goes up
+            new Guid("465e1f50-b610-473a-ab58-00d1077dc418"), new Guid("465e1f50-b610-473a-ab58-00d1077dc419"), // how far it goes up
+            new Guid("40fbefc7-2e9d-4d25-a185-0cfd8574bac6"), new Guid("40fbefc7-2e9d-4d25-a185-0cfd8574bac7"), // how far it goes down
+            new Guid("4d2b0152-7d5c-498b-88e2-34345392a2c5")                                                    // how often Windows checks it
+        };
+        // The lowest clock for each type of core: 100%, as Windows itself sets it on Balanced while a game runs
+        static readonly Guid[] LowestClock = new Guid[] {
+            new Guid("893dee8e-2bef-41e0-89c6-b55d0929964c"), new Guid("893dee8e-2bef-41e0-89c6-b55d0929964d"), new Guid("893dee8e-2bef-41e0-89c6-b55d0929964e")
+        };
+        // Power saving of devices, off (0) in ZeroHook's plan: pairs of group and setting
+        static readonly Guid[] DeviceSettings = new Guid[] {
+            PcieGroup, PcieLinks,                                                                               // PCI Express links
+            UsbGroup, new Guid("48e6b7a6-50f5-4782-a5d4-53bb8f07e226"),                                         // USB devices
+            UsbGroup, new Guid("d4e98f31-5ffe-4ce1-be31-1b38b384c009"),                                         // USB 3 links
+            DiskGroup, new Guid("fc95af4d-40e7-4b6d-835a-56d131dbc80e"),                                        // NVMe: no time to wake up allowed
+            DiskGroup, new Guid("dbc9e238-6de9-49e3-92cd-8c2b4946b472"),
+            DiskGroup, new Guid("0b2d69d7-a2a1-449c-9680-f91c70521c60"),                                        // SATA links
+            DiskGroup, new Guid("dab60367-53fe-4fbc-825e-521d069d2456"),
+            DiskGroup, new Guid("6738e2c4-e8a5-4a42-b16a-e040e769756e"),                                        // hard disks don't spin down
+            new Guid("19cbb8fa-5279-450e-9fac-8a3d5fedd0c1"), new Guid("12bbebe6-58d6-4636-95bb-3217ef867c1a")  // Wi-Fi (off in Windows' own plans too)
+        };
+        // What a user sees of a plan, taken over from the plan in use: screen, sleep, power buttons and lid, background
+        // slide show, media sharing, and the two settings without a group (password after sleep, network in standby)
+        static readonly Guid[] UserGroups = new Guid[] {
+            new Guid("7516b95f-f776-4464-8c53-06167f40cc99"), new Guid("238c9fa8-0aad-41ed-83f4-97be242c8f20"), new Guid("4f971e89-eebd-4455-a8de-9e59040e7347"),
+            new Guid("0d7dbae2-4294-402a-ba8e-26777e8488cd"), new Guid("9596fb26-9850-41fd-ac3e-f7c3c00afd4b")
+        };
+        static readonly Guid[] UserSettings = new Guid[] { new Guid("0e796bdb-100d-47d6-a2d5-f7d2daa51f51"), new Guid("f15576e8-98b7-4186-b944-eafa664402d9") };
+
+        public static Guid Active()
+        {
+            IntPtr p;
+            if (PowerGetActiveScheme(IntPtr.Zero, out p) != 0 || p == IntPtr.Zero) return Guid.Empty;
+            try { return (Guid)Marshal.PtrToStructure(p, typeof(Guid)); }
+            finally { LocalFree(p); }
+        }
+
+        public static int Use(Guid plan) { return (int)PowerSetActiveScheme(IntPtr.Zero, ref plan); }
+
+        public static int Copy(Guid from, Guid to)
+        {
+            IntPtr p = LocalAlloc(0x40, (UIntPtr)16);
+            if (p == IntPtr.Zero) return 14;
+            try
+            {
+                Marshal.StructureToPtr(to, p, false);
+                return (int)PowerDuplicateScheme(IntPtr.Zero, ref from, ref p);
+            }
+            finally { LocalFree(p); }
+        }
+
+        public static int Delete(Guid plan) { return (int)PowerDeleteScheme(IntPtr.Zero, ref plan); }
+
+        public static int SetName(Guid plan, string name, string description)
+        {
+            uint r = PowerWriteFriendlyName(IntPtr.Zero, ref plan, IntPtr.Zero, IntPtr.Zero, name, (uint)(name.Length + 1) * 2);
+            if (r != 0) return (int)r;
+            return (int)PowerWriteDescription(IntPtr.Zero, ref plan, IntPtr.Zero, IntPtr.Zero, description, (uint)(description.Length + 1) * 2);
+        }
+
+        // The plan's name as Control Panel shows it, "" when Windows has no such plan
+        public static string NameOf(Guid plan)
+        {
+            uint n = 0;
+            uint r = PowerReadFriendlyName(IntPtr.Zero, ref plan, IntPtr.Zero, IntPtr.Zero, null, ref n);
+            if ((r != 0 && r != 234) || n < 2 || n > 65536) return "";
+            byte[] b = new byte[n];
+            if (PowerReadFriendlyName(IntPtr.Zero, ref plan, IntPtr.Zero, IntPtr.Zero, b, ref n) != 0) return "";
+            return System.Text.Encoding.Unicode.GetString(b, 0, (int)n).TrimEnd('\0').Trim();
+        }
+
+        public static Guid[] Plans()
+        {
+            List<Guid> found = new List<Guid>();
+            for (uint i = 0; i < 1000; i++)
+            {
+                byte[] g = new byte[16];
+                uint n = 16;
+                if (PowerEnumeratePlans(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 16, i, g, ref n) != 0) break;
+                found.Add(new Guid(g));
+            }
+            return found.ToArray();
+        }
+
+        public static bool Exists(Guid plan) { return Array.IndexOf(Plans(), plan) >= 0; }
+
+        // The settings of one group on this PC, also the ones Control Panel hides
+        public static Guid[] SettingsOf(Guid group)
+        {
+            List<Guid> found = new List<Guid>();
+            for (uint i = 0; i < 1000; i++)
+            {
+                byte[] g = new byte[16];
+                uint n = 16;
+                if (PowerEnumerateSettings(IntPtr.Zero, IntPtr.Zero, ref group, 18, i, g, ref n) != 0) break;
+                found.Add(new Guid(g));
+            }
+            return found.ToArray();
+        }
+
+        // A setting's number on a plan, and the one that Windows and the CPU's maker have for a type of plan on this PC
+        // (the type is named by the GUID of Windows' own plan, or of its power mode)
+        public static long Value(Guid plan, Guid group, Guid setting) { uint v; return PowerReadACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out v) == 0 ? (long)v : -1L; }
+        public static long BatteryValue(Guid plan, Guid group, Guid setting) { uint v; return PowerReadDCValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out v) == 0 ? (long)v : -1L; }
+        public static long DefaultValue(Guid type, Guid group, Guid setting) { uint v; return PowerReadACDefaultIndex(IntPtr.Zero, ref type, ref group, ref setting, out v) == 0 ? (long)v : -1L; }
+        public static int SetValue(Guid plan, Guid group, Guid setting, long value) { return (int)PowerWriteACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, (uint)value); }
+        public static int SetBatteryValue(Guid plan, Guid group, Guid setting, long value) { return (int)PowerWriteDCValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, (uint)value); }
+
+        // Windows' power mode lies over Balanced and every copy of it: whether a plan is of that type
+        public static bool UsesMode(Guid plan) { return Value(plan, PlainGroup, PlanType) == 2; }
+
+        // The number that counts with this power mode (Guid.Empty: the mode "Balanced", which changes nothing). A mode has
+        // numbers of its own for a few settings only, such as "Best performance" for two of the CPU's; they count more
+        // than the plan's, also when the plan was changed by hand.
+        public static long ValueInMode(Guid plan, Guid mode, Guid group, Guid setting)
+        {
+            long own = Value(plan, group, setting);
+            if (own < 0 || mode == Guid.Empty || !ModeHas(mode, group, setting) || !UsesMode(plan)) return own;
+            long over = DefaultValue(mode, group, setting);
+            return over >= 0 ? over : own;
+        }
+        static bool ModeHas(Guid mode, Guid group, Guid setting)
+        {
+            try
+            {
+                string at = "SYSTEM\\CurrentControlSet\\Control\\Power\\PowerSettings\\" + group + "\\" + setting + "\\DefaultPowerSchemeValues\\" + mode;
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(at, false)) { return k != null; }
+            }
+            catch { return false; }
+        }
+
+        // Windows' power mode now, Guid.Empty for "Balanced" and on a Windows without power modes. SetMode: 127 there.
+        public static Guid Mode()
+        {
+            try { Guid g; return PowerGetActualOverlayScheme(out g) == 0 ? g : Guid.Empty; }
+            catch (EntryPointNotFoundException) { return Guid.Empty; }
+        }
+        public static int SetMode(Guid mode)
+        {
+            try { return (int)PowerSetActiveOverlayScheme(mode); }
+            catch (EntryPointNotFoundException) { return 127; }
+        }
+
+        // Whether Windows' energy saver is on now, which holds the PC back whatever the plan says
+        [StructLayout(LayoutKind.Sequential)] struct PowerStatus { public byte Line; public byte Battery; public byte Percent; public byte Saver; public uint LifeTime; public uint FullLifeTime; }
+        [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetSystemPowerStatus(out PowerStatus status);
+        public static bool SaverOn() { PowerStatus s; return GetSystemPowerStatus(out s) && s.Saver == 1; }
+
+        // Whether a company policy lets a user choose another plan (0: yes) and make one
+        public static int MayChoose() { return (int)PowerSettingAccessCheck(19, IntPtr.Zero); }
+        public static int MayCreate() { return (int)PowerSettingAccessCheck(20, IntPtr.Zero); }
+
+        // Every number ZeroHook's plan sets for speed, as this PC has them: the CPU's from High performance where they
+        // are about speed, 100% as the lowest clock and Balanced's own for the rest (also when a tool changed Balanced),
+        // and no power saving for devices. Settings this PC doesn't have are left out.
+        public static PowerPlanValue[] Wanted()
+        {
+            List<PowerPlanValue> list = new List<PowerPlanValue>();
+            foreach (Guid s in SettingsOf(CpuGroup))
+            {
+                long v;
+                if (Array.IndexOf(LowestClock, s) >= 0) v = 100;
+                else if (ShortTasks && s == ShortTaskPolicy) v = 0;
+                else v = DefaultValue(Array.IndexOf(SpeedSettings, s) >= 0 ? HighPerformance : Balanced, CpuGroup, s);
+                if (v < 0 || Value(Balanced, CpuGroup, s) < 0) continue;
+                PowerPlanValue w = new PowerPlanValue();
+                w.Group = CpuGroup; w.Setting = s; w.Value = v;
+                list.Add(w);
+            }
+            for (int i = 0; i + 1 < DeviceSettings.Length; i += 2)
+            {
+                if (KeepLinkSaving && DeviceSettings[i + 1] == PcieLinks) continue;
+                if (Value(Balanced, DeviceSettings[i], DeviceSettings[i + 1]) < 0) continue;
+                PowerPlanValue w = new PowerPlanValue();
+                w.Group = DeviceSettings[i]; w.Setting = DeviceSettings[i + 1]; w.Value = 0;
+                list.Add(w);
+            }
+            return list.ToArray();
+        }
+
+        // Whether this PC has the setting for short tasks, with another value on Balanced than "any CPU"
+        public static bool HasShortTasks() { return Value(Balanced, CpuGroup, ShortTaskPolicy) >= 0 && DefaultValue(Balanced, CpuGroup, ShortTaskPolicy) > 0; }
+
+        // How many of these numbers a plan has differently
+        public static int Differences(Guid plan)
+        {
+            int n = 0;
+            foreach (PowerPlanValue w in Wanted()) { if (Value(plan, w.Group, w.Setting) != w.Value) n++; }
+            return n;
+        }
+
+        // Writes these numbers into a plan. Returns how many it changed, or -1 with the error.
+        public static int WriteWanted(Guid plan, out int error)
+        {
+            error = 0;
+            int n = 0;
+            foreach (PowerPlanValue w in Wanted())
+            {
+                if (Value(plan, w.Group, w.Setting) == w.Value) continue;
+                int r = SetValue(plan, w.Group, w.Setting, w.Value);
+                if (r != 0) { error = r; return -1; }
+                n++;
+            }
+            return n;
+        }
+
+        static int CopyUserSetting(Guid from, Guid to, Guid group, Guid setting)
+        {
+            long v = Value(from, group, setting);
+            if (v >= 0 && v != Value(to, group, setting)) { int r = SetValue(to, group, setting, v); if (r != 0) return r; }
+            v = BatteryValue(from, group, setting);
+            if (v >= 0 && v != BatteryValue(to, group, setting)) { int r = SetBatteryValue(to, group, setting, v); if (r != 0) return r; }
+            return 0;
+        }
+
+        // Builds ZeroHook's plan under this GUID: a copy of Balanced with the numbers above, and with the screen, sleep
+        // and button settings of the plan in use. The plan is not set active. A half-made one is deleted. Returns a
+        // Windows error code.
+        public static int Build(Guid plan, Guid userSettingsFrom, string name, string description)
+        {
+            if (!Exists(Balanced)) return 2;
+            if (Active() == plan) return 170;
+            if (Exists(plan)) { int d = Delete(plan); if (d != 0) return d; }
+            int r = Copy(Balanced, plan);
+            if (r != 0) return r;
+            r = SetName(plan, name, description);
+            if (r == 0) WriteWanted(plan, out r);
+            if (r == 0 && userSettingsFrom != Balanced && Exists(userSettingsFrom))
+            {
+                foreach (Guid g in UserGroups)
+                {
+                    foreach (Guid s in SettingsOf(g)) { if (r == 0) r = CopyUserSetting(userSettingsFrom, plan, g, s); }
+                }
+                foreach (Guid s in UserSettings) { if (r == 0) r = CopyUserSetting(userSettingsFrom, plan, PlainGroup, s); }
+                if (r == 0 && KeepLinkSaving) r = CopyUserSetting(userSettingsFrom, plan, PcieGroup, PcieLinks);
+            }
+            if (r != 0) Delete(plan);
+            return r;
+        }
+    }
+}
+
+// --- 9. DiskWritesNative (what each program wrote to the drives, and an NVMe drive's health log) ---
+namespace ZeroHook
+{
+    // A program in the Disk Writes window, with all its processes
+    public sealed class DiskWriter
+    {
+        public string Name;      // steam.exe, System, Registry ...
+        public string Path;      // \Device\HarddiskVolume3\...\steam.exe
+        public string Service;   // svchost.exe, which has a row per process: the Windows services in it
+        public int Pid;          // svchost.exe only
+        public int Count;        // its processes that run now
+        public double Hours;     // since the oldest of them started
+        public double Total;     // bytes that reached a drive since they started
+        public double Recent;    // the same for the last part of the time (Covered), with processes that have closed since
+    }
+
+    // What an NVMe drive says about itself in its health log
+    public sealed class DriveLog
+    {
+        public int Used;         // % of the life it is rated for; can go past 100
+        public int Spare;        // % of its spare blocks that are left
+        public int Celsius;
+        public double Hours;     // switched on
+        public double Written;   // bytes in its life
+        public double Read;
+    }
+
+    // Which programs write to the drives, from the counters Windows keeps for every process. They count what reached a
+    // drive, not what a program wrote to files in memory, to pipes or to the network. Not in them: the file system's own
+    // records and the copies that restore points make, which Windows books to nobody. Read-only.
+    public sealed class DiskWriteReader
+    {
+        [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int infoClass, IntPtr info, int length, out int needed);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle device, uint code, byte[] input, int inputLength, byte[] output, int outputLength, out int got, IntPtr overlapped);
+
+        sealed class Proc { public string Name, Image; public int Pid; public long Start; public ulong Written; }
+        sealed class Step { public long From; public Dictionary<string, double> Bytes = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase); }
+
+        public Dictionary<int, string> Services = new Dictionary<int, string>();   // by process ID, for svchost.exe
+        public int Seconds = 60;      // how far Recent goes back
+        public string Error = "";
+
+        byte[] buffer = new byte[1 << 20];
+        Dictionary<string, Proc> last;
+        readonly LinkedList<Step> steps = new LinkedList<Step>();
+        long lastAt;
+
+        // Seconds that Recent covers now
+        public double Covered
+        {
+            get { return steps.Count == 0 ? 0 : (lastAt - steps.First.Value.From) / (double)Stopwatch.Frequency; }
+        }
+
+        // SystemFullProcessInformation (148): a process's entry, its threads, then its disk counters
+        List<Proc> Read()
+        {
+            if (IntPtr.Size != 8) { Error = "not a 64-bit process"; return null; }
+            while (true)
+            {
+                int needed, status;
+                GCHandle pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                try
+                {
+                    long start = pin.AddrOfPinnedObject().ToInt64();
+                    status = NtQuerySystemInformation(148, pin.AddrOfPinnedObject(), buffer.Length, out needed);
+                    if (status == 0) return Parse(start);
+                }
+                finally { pin.Free(); }
+                if (status != unchecked((int)0xC0000004) || buffer.Length >= (64 << 20)) { Error = "0x" + status.ToString("X8"); return null; }
+                buffer = new byte[Math.Max(needed + (256 << 10), buffer.Length * 2)];
+            }
+        }
+
+        List<Proc> Parse(long start)
+        {
+            var list = new List<Proc>(256);
+            int at = 0;
+            while (at + 256 <= buffer.Length)
+            {
+                int next = BitConverter.ToInt32(buffer, at), bytes = BitConverter.ToUInt16(buffer, at + 56);
+                long name = BitConverter.ToInt64(buffer, at + 64) - start, counters = at + 256 + (long)BitConverter.ToUInt32(buffer, at + 4) * 136;
+                if (counters + 40 > buffer.Length) break;
+                string image = bytes > 0 && name >= 0 && name + bytes <= buffer.Length ? Encoding.Unicode.GetString(buffer, (int)name, bytes) : "";
+                int pid = (int)BitConverter.ToInt64(buffer, at + 80);
+                if (pid != 0) list.Add(new Proc
+                {
+                    Name = image.Substring(image.LastIndexOf('\\') + 1),
+                    Image = image,
+                    Pid = pid,
+                    Start = BitConverter.ToInt64(buffer, at + 32),
+                    Written = BitConverter.ToUInt64(buffer, (int)counters + 8)
+                });
+                if (next <= 0) break;
+                at += next;
+            }
+            return list;
+        }
+
+        // Processes of the same program share a row. svchost.exe has one per process: each runs other services.
+        static string KeyOf(Proc p)
+        {
+            return p.Name.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) ? p.Name + "|" + p.Pid : p.Name;
+        }
+
+        // One more look at the counters. False: Windows didn't give them (Error).
+        public bool Take()
+        {
+            long now = Stopwatch.GetTimestamp();
+            List<Proc> read = Read();
+            if (read == null) return false;
+            var seen = new Dictionary<string, Proc>(read.Count);
+            var step = new Step { From = lastAt };
+            foreach (Proc p in read)
+            {
+                string id = p.Pid + "|" + p.Start;
+                seen[id] = p;
+                Proc before;
+                ulong had = last != null && last.TryGetValue(id, out before) ? before.Written : 0;
+                if (last == null || p.Written <= had) continue;
+                double sum;
+                step.Bytes.TryGetValue(KeyOf(p), out sum);
+                step.Bytes[KeyOf(p)] = sum + (p.Written - had);
+            }
+            if (last != null) steps.AddLast(step);
+            last = seen;
+            lastAt = now;
+            while (steps.Count > 1 && Covered > Seconds + 0.5) steps.RemoveFirst();
+            return true;
+        }
+
+        // After a pause: the last part of the time starts again at the next look
+        public void Restart()
+        {
+            steps.Clear();
+            last = null;
+        }
+
+        // Every program, the ones that wrote the most since they started first
+        public List<DiskWriter> Rows()
+        {
+            var rows = new Dictionary<string, DiskWriter>(StringComparer.OrdinalIgnoreCase);
+            if (last != null)
+            {
+                long now = DateTime.UtcNow.ToFileTimeUtc();
+                foreach (Proc p in last.Values)
+                {
+                    DiskWriter w = Row(rows, KeyOf(p));
+                    if (w.Path.Length == 0) w.Path = p.Image;
+                    w.Count++;
+                    w.Total += p.Written;
+                    if (p.Start > 0 && now > p.Start) w.Hours = Math.Max(w.Hours, (now - p.Start) / 36e9);
+                }
+            }
+            foreach (Step s in steps)
+                foreach (KeyValuePair<string, double> b in s.Bytes) Row(rows, b.Key).Recent += b.Value;
+            var list = new List<DiskWriter>(rows.Values);
+            list.Sort((a, b) => a.Total != b.Total ? b.Total.CompareTo(a.Total) : string.CompareOrdinal(a.Name, b.Name));
+            return list;
+        }
+
+        DiskWriter Row(Dictionary<string, DiskWriter> rows, string key)
+        {
+            DiskWriter w;
+            if (rows.TryGetValue(key, out w)) return w;
+            int cut = key.IndexOf('|');
+            w = new DiskWriter { Name = cut < 0 ? key : key.Substring(0, cut), Path = "", Service = "" };
+            if (cut > 0)
+            {
+                string services;
+                w.Pid = int.Parse(key.Substring(cut + 1));
+                if (Services.TryGetValue(w.Pid, out services)) w.Service = services;
+            }
+            rows[key] = w;
+            return w;
+        }
+
+        // An NVMe drive's health log (page 2), null when the drive doesn't give one. Device: its name as Windows reports it
+        // (Win32_DiskDrive.DeviceID), opened without the right to read or write anything on it.
+        public static DriveLog Health(string device)
+        {
+            using (SafeFileHandle h = CreateFileW(device, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (h.IsInvalid) return null;
+                // IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceProtocolSpecificProperty (50): NVMe (3), a log page (2), page 2,
+                // the answer 40 bytes further on, 512 bytes of it
+                const int At = 8 + 40;
+                var b = new byte[At + 512];
+                Buffer.BlockCopy(new int[] { 50, 0, 3, 2, 2, 0, 40, 512 }, 0, b, 0, 32);
+                int got;
+                if (!DeviceIoControl(h, 0x2D1400, b, b.Length, b, b.Length, out got, IntPtr.Zero) || got < b.Length) return null;
+                var log = new DriveLog
+                {
+                    Celsius = BitConverter.ToUInt16(b, At + 1) - 273,
+                    Spare = b[At + 3],
+                    Used = b[At + 5],
+                    Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
+                    Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
+                    Hours = BitConverter.ToUInt64(b, At + 128)
+                };
+                return log.Hours > 0 || log.Written > 0 ? log : null;
+            }
+        }
+    }
+}
+
+// --- 10. SearchIndexNative (how big Windows' search index is, and which folder fills it) ---
+namespace ZeroHook
+{
+    using F = System.Reflection.BindingFlags;
+
+    // What the Windows Search service says about its index
+    public sealed class SearchIndexInfo
+    {
+        public bool Ok;             // it answered
+        public int State;           // 0 idle, 1 paused, 2 recovering, 3 and 4 going through the folders, 5 taking in changes, 6 ending
+        public int Items;           // files, mail, Start menu entries and so on
+        public int ToDo;            // changes it hasn't taken in yet
+        public int Files = -1;      // how many of the items are files and folders, -1 when nobody counted them
+        public string Folder = "";  // the folder that most of those are in (SearchIndexNative.FolderOf), "" for none
+        public int InFolder;        // how many it holds, with the folders in it
+        public string Error = "";
+    }
+
+    // How big the index of Windows Search is and which folder fills it, asked of the service itself. Read-only. For a service
+    // that runs: asking a stopped one would start it.
+    public static class SearchIndexNative
+    {
+        // From searchapi.h. The methods that nobody needs here only keep their place in the table.
+        [ComImport, Guid("AB310581-AC80-11D1-8DF3-00C04FB6EF69"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface ISearchManager
+        {
+            void Unused1(); void Unused2(); void Unused3(); void Unused4(); void Unused5(); void Unused6(); void Unused7();
+            ISearchCatalogManager GetCatalog([MarshalAs(UnmanagedType.LPWStr)] string catalog);
+        }
+
+        [ComImport, Guid("AB310581-AC80-11D1-8DF3-00C04FB6EF50"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface ISearchCatalogManager
+        {
+            void Unused1(); void Unused2(); void Unused3();
+            void GetCatalogStatus(out int status, out int pausedReason);
+            void Unused5(); void Unused6(); void Unused7(); void Unused8(); void Unused9(); void Unused10(); void Unused11(); void Unused12();
+            void NumberOfItems(out int count);
+            void NumberOfItemsToIndex(out int incremental, out int notifications, out int highPriority);
+        }
+
+        [ComImport, Guid("7D096C5F-AC08-4F1F-BEB7-5C22C517CE39")]
+        class SearchManager { }
+
+        const int Large = 100000;   // from this many items on, the files are counted by folder too (half a second for 220,000)
+
+        // Waits 5 seconds at most: a service that is busy or hangs must not hold up the rest of PC Health Check
+        public static SearchIndexInfo Look()
+        {
+            var now = new SearchIndexInfo { Error = "no answer within 5 seconds" };
+            var asker = new Thread(delegate()
+            {
+                var i = new SearchIndexInfo();
+                try
+                {
+                    ISearchCatalogManager index = ((ISearchManager)new SearchManager()).GetCatalog("SystemIndex");
+                    int why, a, b, c;
+                    index.GetCatalogStatus(out i.State, out why);
+                    index.NumberOfItems(out i.Items);
+                    index.NumberOfItemsToIndex(out a, out b, out c);
+                    i.ToDo = a + b + c;
+                    i.Ok = true;
+                }
+                catch (Exception e) { i.Error = e.Message; }
+                Interlocked.Exchange(ref now, i);
+                if (!i.Ok || i.Items < Large) return;
+                var more = new SearchIndexInfo { Ok = true, State = i.State, Items = i.Items, ToDo = i.ToDo };
+                try { CountFiles(more); } catch (Exception e) { more.Error = e.Message; }
+                Interlocked.Exchange(ref now, more);
+            });
+            asker.SetApartmentState(ApartmentState.STA);
+            asker.IsBackground = true;
+            asker.Start();
+            asker.Join(5000);
+            return Volatile.Read(ref now);
+        }
+
+        // The files in the index by folder. Through ADODB: the OLE DB reader of .NET stops at the second row of a grouped
+        // answer. The index calls folders what Explorer does, and in the language of the service, which isn't always the
+        // user's ("C:\Benutzer\..."). So it is asked for its name of the users' folder, and the folder that FolderOf found
+        // gets its real path from the address of one file in it.
+        static void CountFiles(SearchIndexInfo i)
+        {
+            Type t = Type.GetTypeFromProgID("ADODB.Connection");
+            if (t == null) { i.Error = "no ADODB"; return; }
+            object connection = Activator.CreateInstance(t);
+            try
+            {
+                t.InvokeMember("CommandTimeout", F.SetProperty, null, connection, new object[] { 10 });
+                t.InvokeMember("Open", F.InvokeMethod, null, connection, new object[] { "Provider=Search.CollatorDSO;Extended Properties=\"Application=Windows\"" });
+                object[,] rows = Ask(connection, "GROUP ON System.ItemFolderPathDisplay AGGREGATE COUNT() as 'n' OVER (SELECT System.ItemUrl FROM SystemIndex WHERE SCOPE='file:')", "SYSTEM.ITEMFOLDERPATHDISPLAY", "n");
+                int n = rows.GetLength(1), all = 0;
+                var folders = new string[n];
+                var files = new int[n];
+                for (int k = 0; k < n; k++)
+                {
+                    folders[k] = rows[0, k] as string ?? "";
+                    files[k] = Convert.ToInt32(rows[1, k]);
+                    all += files[k];
+                }
+                i.Files = all;
+
+                string users = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) ?? "", shown = "";
+                object[,] some = Ask(connection, "SELECT TOP 9 System.ItemFolderPathDisplay FROM SystemIndex WHERE SCOPE='file:" + users.Replace('\\', '/').Replace("'", "''") + "/'", "SYSTEM.ITEMFOLDERPATHDISPLAY");
+                for (int k = 0; k < some.GetLength(1) && shown.Length == 0; k++) shown = Start(some[0, k] as string, users.Split('\\').Length);
+
+                string found = FolderOf(folders, files, new[] { users, shown }, out i.InFolder);
+                if (found.Length == 0) return;
+                string real = "", one = Array.Find(folders, f => (f + "\\").StartsWith(found + "\\", StringComparison.OrdinalIgnoreCase));
+                some = Ask(connection, "SELECT TOP 1 System.ItemUrl FROM SystemIndex WHERE System.ItemFolderPathDisplay='" + one.Replace("'", "''") + "'", "SYSTEM.ITEMURL");
+                if (some.GetLength(1) > 0) real = Start(PathOf(some[0, 0] as string), found.Split('\\').Length);
+                i.Folder = WithoutUser(real.Length > 0 ? real : found, new[] { users, shown });
+            }
+            finally
+            {
+                try { t.InvokeMember("Close", F.InvokeMethod, null, connection, null); } catch (Exception) { }
+                Marshal.FinalReleaseComObject(connection);
+            }
+        }
+
+        // One question to Windows Search: [field, row]
+        static object[,] Ask(object connection, string question, params object[] fields)
+        {
+            object answer = connection.GetType().InvokeMember("Execute", F.InvokeMethod, null, connection, new object[] { question });
+            try
+            {
+                Type t = answer.GetType();
+                if ((bool)t.InvokeMember("EOF", F.GetProperty, null, answer, null)) return new object[fields.Length, 0];
+                return (object[,])t.InvokeMember("GetRows", F.InvokeMethod, null, answer, new object[] { -1, 0, fields });
+            }
+            finally { Marshal.FinalReleaseComObject(answer); }
+        }
+
+        // The first parts of a path, "" when it has fewer
+        static string Start(string path, int parts)
+        {
+            string[] p = (path ?? "").Split('\\');
+            return p.Length < parts || p[parts - 1].Length == 0 ? "" : string.Join("\\", p, 0, parts);
+        }
+
+        // "file:C:/Users/..." as a path
+        static string PathOf(string address)
+        {
+            return address != null && address.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ? address.Substring(5).Replace('/', '\\') : "";
+        }
+
+        // Of a folder inside a user's own one only the part after it ("Desktop\Scans"), which has no name of a person in it
+        public static string WithoutUser(string folder, string[] users)
+        {
+            foreach (string u in users)
+            {
+                if (u.Length == 0 || !folder.StartsWith(u + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                int cut = folder.IndexOf('\\', u.Length + 1);
+                return cut < 0 ? "" : folder.Substring(cut + 1);
+            }
+            return folder;
+        }
+
+        // A drive, a server, the folder of all users or one user's own folder: too much to take out of the index
+        static bool TooWide(string folder, string[] users)
+        {
+            int cut = folder.LastIndexOf('\\');
+            if (cut < 2) return true;
+            foreach (string u in users)
+                if (u.Length > 0 && (folder.Equals(u, StringComparison.OrdinalIgnoreCase) || folder.Substring(0, cut).Equals(u, StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
+        // The folder that fills an index, "" when there is none. It goes down from the drive with the most files, always to the
+        // folder with the most. The first one that isn't too wide counts when it has 10,000 files and a third of all; a folder
+        // inside it is the better answer as long as it has 4 of 5 of those. Files: in each folder itself, without the folders
+        // in it. Users: the folder with all users' folders, by every name it has.
+        public static string FolderOf(string[] folders, int[] files, string[] users, out int inFolder)
+        {
+            inFolder = 0;
+            int all = 0, first = 0;
+            var sums = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var inside = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            for (int k = 0; k < folders.Length; k++)
+            {
+                string at = folders[k].TrimEnd('\\');
+                if (at.Length == 0 || files[k] <= 0) continue;
+                all += files[k];
+                while (at.Length > 0)
+                {
+                    int sum, cut = at.LastIndexOf('\\');
+                    string up = cut < 2 ? "" : at.Substring(0, cut);
+                    if (!sums.TryGetValue(at, out sum))
+                    {
+                        List<string> there;
+                        if (!inside.TryGetValue(up, out there)) inside[up] = there = new List<string>();
+                        there.Add(at);
+                    }
+                    sums[at] = sum + files[k];
+                    at = up;
+                }
+            }
+            string here = "";
+            while (true)
+            {
+                string next = null;
+                int most = 0;
+                List<string> there;
+                if (inside.TryGetValue(here, out there))
+                    foreach (string f in there) if (sums[f] > most) { most = sums[f]; next = f; }
+                if (here.Length == 0 || TooWide(here, users))
+                {
+                    if (next == null || most < 10000 || most * 3L < all) return "";
+                }
+                else
+                {
+                    if (first == 0) first = sums[here];
+                    if (next == null || most * 5L < first * 4L) break;
+                }
+                here = next;
+            }
+            inFolder = sums[here];
+            return here;
         }
     }
 }
