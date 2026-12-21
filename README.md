@@ -6,7 +6,30 @@
 
 ![ZeroHook Main Interface](assets/preview.png)
 
-<sub>The pictures are from version 1.4.5. The list of games, the exclusions, the errors and the change history in them are samples. Live DLL Hooks and the FPS &amp; Latency Check are real, with Fatekeeper on my PC. The comparison of two checks comes from the Black Myth: Wukong Benchmark Tool.</sub>
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>FPS &amp; Latency Check — Share report</b><br>
+      <img src="assets/preview-check-share-card.png" alt="ZeroHook FPS &amp; Latency Check Share report">
+    </td>
+    <td width="50%" valign="top">
+      <b>Interrupt Affinity &amp; Live Device Map</b><br>
+      <img src="assets/preview5.png" alt="ZeroHook Interrupt Affinity">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Live DLL Hooks (watching a game)</b><br>
+      <img src="assets/preview3.png" alt="ZeroHook Live DLL Hooks watching a game">
+    </td>
+    <td width="50%" valign="top">
+      <b>Windows Errors &amp; Mod Crash Logs</b><br>
+      <img src="assets/preview11.png" alt="ZeroHook Windows Errors with ReLimiter, UE4SS and ReShade mod logs">
+    </td>
+  </tr>
+</table>
+
+<sub>The pictures are from version 1.4.5. The list of games, the exclusions, the errors and the change history in them are samples. Live DLL Hooks and the FPS &amp; Latency Check are real, with Fatekeeper on my PC. The comparison of two checks comes from the Black Myth: Wukong Benchmark Tool. Click any picture to view full size.</sub>
 
 <details>
 <summary><b>Bloat &amp; Overlay Blocker: every option and window</b> (click to show the screenshots)</summary>
