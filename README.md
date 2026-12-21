@@ -32,7 +32,9 @@
 <sub>The pictures are from version 1.4.5. The list of games, the exclusions, the errors and the change history in them are samples. Live DLL Hooks and the FPS &amp; Latency Check are real, with Fatekeeper on my PC. The comparison of two checks comes from the Black Myth: Wukong Benchmark Tool. Click any picture to view full size.</sub>
 
 <details>
-<summary><b>More screenshots — every tab and window</b> (click to expand)</summary>
+<summary><h3>More screenshots — all 7 tabs &amp; 25+ windows (click to expand)</h3></summary>
+
+<blockquote>
 
 <details>
 <summary><b>Bloat &amp; Overlay Blocker: every option and window</b> (click to show the screenshots)</summary>
@@ -178,6 +180,8 @@
 
 </details>
 
+</blockquote>
+
 </details>
 
 ---
@@ -230,8 +234,7 @@ To open it again later, tick **Start menu shortcut** at the bottom of the window
 $p = "$env:TEMP\ZeroHook.ps1"; curl.exe -fsSLo $p "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.ps1"; if ($LASTEXITCODE -eq 0) { if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { powershell -NoProfile -ExecutionPolicy Bypass -File $p } else { Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$p`"" } }
 ```
 
-> [!NOTE]
-> `ZeroHook.ps1` is noticeably slower to launch and open diagnostic tabs than `ZeroHook.exe` (especially with third-party real-time antivirus): there is no instant splash card, and its Win32 helpers compile on demand instead of being pre-compiled inside the exe.
+> **Note:** `ZeroHook.ps1` is noticeably slower to launch and open diagnostic tabs than `ZeroHook.exe` (especially with third-party real-time antivirus): there is no instant splash card, and its Win32 helpers compile on demand instead of being pre-compiled inside the exe.
 
 Running the script also gives ZeroHook its own taskbar button and icon, so you can pin it straight to the taskbar or tick **Start menu shortcut** — both keep working after the file in Temp is gone.
 
@@ -273,7 +276,7 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 | Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) |
 
 <details>
-<summary><b>Click to see my 7 benchmarks: screenshots and full tables</b></summary>
+<summary><h3>Click to see my 7 benchmarks: screenshots and full tables</h3></summary>
 
 Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
 
@@ -419,7 +422,7 @@ Task Manager's Memory page. Cached memory fills up the longer Windows runs, so i
 | Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
 
 <details>
-<summary><b>Click to see the 3 user benchmarks: screenshots and full tables</b></summary>
+<summary><h3>Click to see the 3 user benchmarks: screenshots and full tables</h3></summary>
 
 Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
 
