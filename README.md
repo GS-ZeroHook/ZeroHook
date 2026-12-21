@@ -6,7 +6,7 @@
 
 ![ZeroHook Main Interface](assets/preview.png)
 
-<sub>The pictures are from version 1.4.4. The list of games, the exclusions, the errors and the change history in them are samples. Live DLL Hooks and the FPS &amp; Latency Check are real, with Fatekeeper on my PC. The comparison of two checks comes from the Black Myth: Wukong Benchmark Tool.</sub>
+<sub>The pictures are from version 1.4.5. The list of games, the exclusions, the errors and the change history in them are samples. Live DLL Hooks and the FPS &amp; Latency Check are real, with Fatekeeper on my PC. The comparison of two checks comes from the Black Myth: Wukong Benchmark Tool.</sub>
 
 <details>
 <summary><b>Bloat &amp; Overlay Blocker: every option and window</b> (click to show the screenshots)</summary>
