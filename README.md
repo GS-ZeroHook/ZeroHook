@@ -93,6 +93,10 @@
 
 ![ZeroHook FPS &amp; Latency Check (Share, Past checks and hotkey)](assets/preview-check-share.png)
 
+**How it works (technical details)**
+
+![ZeroHook FPS &amp; Latency Check (How it works)](assets/preview-check-how-it-works.png)
+
 </details>
 
 <details>
