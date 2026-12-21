@@ -799,6 +799,41 @@ function Set-AutoRunOffByUser {
     }
 }
 
+# Remembers per Windows account whether Auto-Run was turned on, so launch can notice when its scheduled task or
+# ProgramData copy goes missing unexpectedly (for example if antivirus quarantined it) without self-excluding anything.
+function Get-AutoRunExpectedSettingName {
+    $sid = if ($Script:UserContext) { [string]$Script:UserContext.Sid } else { "" }
+    if ($sid -match '^S-1-(5-21|12-1)(-\d+)+$') { return "AutoRunExpected_$sid" }
+    return "AutoRunExpected"
+}
+
+function Get-AutoRunExpected {
+    $s = Read-ZeroHookSettings
+    if (-not $s) { return $false }
+    $own = $s.PSObject.Properties[(Get-AutoRunExpectedSettingName)]
+    if ($own) { return [bool]$own.Value }
+    return $false
+}
+
+function Set-AutoRunExpected {
+    param([bool]$Expected)
+    Save-ZeroHookSetting -Name (Get-AutoRunExpectedSettingName) -Value ([bool]$Expected)
+}
+
+function Clear-AllAutoRunExpected {
+    try {
+        $s = Read-ZeroHookSettings
+        if ($s) {
+            foreach ($prop in @($s.PSObject.Properties)) {
+                if ($prop.Name -match '^AutoRunExpected(_S-1-(5-21|12-1)(-\d+)+)?$' -and $prop.Value) {
+                    Save-ZeroHookSetting -Name $prop.Name -Value $false
+                }
+            }
+        }
+    } catch { }
+    Save-ZeroHookSetting -Name (Get-AutoRunExpectedSettingName) -Value $false
+}
+
 # --- AUTO-RUN SCOPE ---
 # What Auto-Run re-applies in the account ZeroHook works for:
 # - "Everything": every block under the user's ticked options except the Exclusions List (after Block Everything, or default).
@@ -3048,7 +3083,7 @@ $DpcHistoryDir          = Join-Path $UserConfigDir "DpcHistory"
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.4.4"
+$AppVersion             = "1.4.5"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -3078,6 +3113,33 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.4.5"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "FPS & Latency Check - non-store and custom games: frame times now also record for games outside the eight scanned stores. ZeroHook checks your store libraries first, then non-store games on Windows' Game Mode list (so Start check detects them too), and when you press the hotkey inside any standalone or custom game window it records that game automatically while skipping browsers, launchers, overlays, system utilities and crash reporters.",
+                "FPS & Latency Check - FPS breakdown chart: a new horizontal bar chart compares P95, Average, P1, 1% low, P0.1 and 0.1% low at a glance (plus Rendered FPS when Frame Generation is active), with an FPS or ms toggle right on the card and full support in Share pictures.",
+                "FPS & Latency Check - configurable hotkey start delay: the Hotkey window now lets you pick between Instant (default) and a 3-second start delay. With the delay on, pressing the hotkey plays a short confirm tick right away so you can return your hands to your mouse and keyboard, then plays the rising beep when recording starts.",
+                "FPS & Latency Check - How it works guide: a new How it works button next to Hotkey opens a plain-English and technical breakdown covering Present vs. Display timing, automatic Frame Generation detection, NVIDIA Hardware Flip Metering, zero sensor polling, percentile and stutter math, kernel tracing and statistical comparisons.",
+                "Interrupt Affinity - lost saved pin warnings: if a GPU or device driver update resets an Interrupt Affinity pin or MSI Mode setting that you clicked Keep on, both the Interrupt Affinity tab banner and the FPS & Latency Check report now warn you so you can reapply it or turn on automatic reapply after driver updates.",
+                "Auto-Run missing copy notice: if Windows Defender or another antivirus removes Auto-Run's scheduled task or ProgramData copy while Auto-Run was switched on, ZeroHook detects it at launch and shows a read-only notice with a direct Protection history button so you can review or restore it in Windows Security yourself."
+            )
+            "Improved" = @(
+                "Faster tabs, modals and item pickers across the whole app: cached boot-immutable probes, faster event log reading, lazy collapsed cards and shared UI handlers cut opening and switching times across Overview (up to 9x faster), RGB Protector and Patch notes (9-10x faster), Block Selected, Restore Selected and Exclusions List (6.5x faster list population and near-instant filter updates), MSI Mode (2.5x faster), Windows Errors and Interrupt Affinity.",
+                "Block Selected, Restore Selected and Exclusions List picker overhaul: all three picker windows now share a unified layout with inline search clear, match counts, category filter chips, live selection counts, select-all-visible and clear-selection toggles, and smarter quick-select buttons.",
+                "Modeless accordion Guide and whole-app UI polish: the Guide now stays open beside the main window while you follow steps, with collapsible cards, active-tab live search and keyboard shortcuts. The Overlay & app FPS cost window opens larger to reduce scrolling, Windows tweaks and Defender Exclusions add quick search clear and count polish, and Interrupt Affinity's Quick Start collapses automatically once backups exist.",
+                "FPS & Latency Check - clearer timer jitter severity: moderate wake-up jitter under 1 ms (and moderate in-game load jitter without driver stutters) now shows as amber Elevated jitter instead of red High spikes, and Memory integrity (HVCI) notes explain that it can add wake-up and ISR jitter.",
+                "FPS & Latency Check - clearer GPU driver tip and tiny-count baseline deltas: the NVIDIA driver tip now asks whether you use GPU monitoring tools such as MSI Afterburner instead of implying it is installed, and baseline comparisons omit percentage shifts when the baseline count is below 1.0 (avoiding misleading million-percent figures)."
+            )
+            "Fixed" = @(
+                "FPS & Latency Check - accurate ISR counts and averages when VBS is off: the kernel trace parser now ignores Windows ISR handoff events (ReturnValue 2), preventing unpinned drivers from having their ISR calls double-counted and their average ISR durations cut in half.",
+                "FPS & Latency Check - Share picture multi-run table alignment: wide Range values in The single runs table no longer merge adjacent columns or shift the Busiest CPU range into the Spike column (including when sharing already-saved 1.4.4 past checks), and in-game multi-run tables no longer label FPS columns as delays in us.",
+                "FPS & Latency Check - smooth in-game graphics bar color and older saved tips: on no-stutter in-game checks where dxgkrnl.sys or the GPU driver had an ISR-preempted DPC over 250 us (under 2 ms, with no stutter), its bar now stays blue in Overview and Share pictures instead of turning amber; and older saved reports with previous driver tip wording still split cleanly into header and tip lines.",
+                "Auto-Run launch repair banner and status sync: when ZeroHook recreates a missing Auto-Run copy at launch, the Task Status view now refreshes immediately to show Target found (instead of stale Target MISSING) and replaces any stacked missing-copy banner with a single updated notice."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.4.4"
         Date     = "December 2026"
@@ -9851,7 +9913,7 @@ function Update-AppFolders {
     if (-not $Force -and $Script:AppFoldersTime -and ([DateTime]::UtcNow - $Script:AppFoldersTime).TotalSeconds -lt $AppFolderCacheSeconds) { return }
 
     $found = [System.Collections.Generic.List[object]]::new()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $excluded = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $uninstall = @(Get-UninstallFolderEntries)
 
@@ -14238,7 +14300,14 @@ function Test-AfterburnerStartupEnabled {
         $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\MSIAfterburner")
         if ($k) {
             $k.Dispose()
-            $t = Get-ScheduledTask -TaskPath "\" -TaskName "MSIAfterburner" -ErrorAction SilentlyContinue
+            $t = $null
+            if ($Script:ScanData -and $Script:ScanData.AllTasks -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300) {
+                foreach ($ct in @($Script:ScanData.AllTasks)) {
+                    if ($ct -and "$($ct.TaskPath)" -eq "\" -and "$($ct.TaskName)" -ieq "MSIAfterburner") { $t = $ct; break }
+                }
+            } else {
+                $t = Get-ScheduledTask -TaskPath "\" -TaskName "MSIAfterburner" -ErrorAction SilentlyContinue
+            }
             if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
         }
     } catch { }
@@ -14473,10 +14542,18 @@ function Test-GpuTweakStartupEnabled {
     try {
         $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
         if ($tk) {
+            $useTaskCache = ($Script:ScanData -and $Script:ScanData.AllTasks -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300)
             try {
                 foreach ($tn in @($tk.GetSubKeyNames())) {
                     if ($tn -match '(?i)gpu ?tweak') {
-                        $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        $t = $null
+                        if ($useTaskCache) {
+                            foreach ($ct in @($Script:ScanData.AllTasks)) {
+                                if ($ct -and "$($ct.TaskPath)" -eq "\" -and "$($ct.TaskName)" -ieq $tn) { $t = $ct; break }
+                            }
+                        } else {
+                            $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        }
                         if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
                     }
                 }
@@ -14773,10 +14850,18 @@ function Test-PrecisionX1StartupEnabled {
     try {
         $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
         if ($tk) {
+            $useTaskCache = ($Script:ScanData -and $Script:ScanData.AllTasks -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300)
             try {
                 foreach ($tn in @($tk.GetSubKeyNames())) {
                     if ($tn -match '(?i)Precision ?X') {
-                        $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        $t = $null
+                        if ($useTaskCache) {
+                            foreach ($ct in @($Script:ScanData.AllTasks)) {
+                                if ($ct -and "$($ct.TaskPath)" -eq "\" -and "$($ct.TaskName)" -ieq $tn) { $t = $ct; break }
+                            }
+                        } else {
+                            $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        }
                         if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
                     }
                 }
@@ -15038,10 +15123,18 @@ function Test-NvUvPlayStartupEnabled {
     try {
         $tk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree")
         if ($tk) {
+            $useTaskCache = ($Script:ScanData -and $Script:ScanData.AllTasks -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300)
             try {
                 foreach ($tn in @($tk.GetSubKeyNames())) {
                     if ($tn -match '(?i)NVUVPlay|NV-UV-Play') {
-                        $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        $t = $null
+                        if ($useTaskCache) {
+                            foreach ($ct in @($Script:ScanData.AllTasks)) {
+                                if ($ct -and "$($ct.TaskPath)" -eq "\" -and "$($ct.TaskName)" -ieq $tn) { $t = $ct; break }
+                            }
+                        } else {
+                            $t = Get-ScheduledTask -TaskPath "\" -TaskName $tn -ErrorAction SilentlyContinue
+                        }
                         if ($t -and (Get-ScheduledTaskStateName $t.State) -ne "Disabled") { return $true }
                     }
                 }
@@ -16908,35 +17001,51 @@ function Test-IntelArcCard {
 # set its clocks by itself, "Windows" when it or its BIOS can't (event 55 of Windows' processor power log, written at
 # every start), "" when unknown. Arc: Test-IntelArcCard. ShortTasks: switched on for ZeroHook's plan. -Topology, -Kind and
 # -Cards: what the caller has read already (PC Health Check).
+$Script:PowerPlanPcStaticCache = $null
 function Get-PowerPlanPc {
     param($Topology = $null, [string]$Kind = "", $Cards = $null)
+    $useCache = (-not $PSBoundParameters.ContainsKey('Topology') -and -not $PSBoundParameters.ContainsKey('Kind') -and -not $PSBoundParameters.ContainsKey('Cards'))
     $pc = [PSCustomObject]@{ Kind = ""; Maker = ""; Cpu = ""; Chiplets = 1; Hybrid = $false; Threads = [int][Environment]::ProcessorCount; Clocks = ""; Policy = $false; HasBalanced = $false; Saver = $false; Arc = $false; ShortTasks = $false }
-    $cpuKey = "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0"
-    $family = 0
-    try {
-        $pc.Cpu = ("$(Get-RegistryValueFast -Path $cpuKey -Name 'ProcessorNameString')" -replace '\s+', ' ').Trim()
-        $id = "$(Get-RegistryValueFast -Path $cpuKey -Name 'VendorIdentifier')"
-        $pc.Maker = if ($id -match 'AMD') { "AMD" } elseif ($id -match 'Intel') { "Intel" } else { "" }
-        $family = Get-CpuFamily
-    } catch { }
-    try {
-        $topo = $Topology
-        if (-not $topo) { Ensure-DisplayRefreshNative; $topo = [ZeroHook.DisplayRefreshNative]::GetCpuTopology() }
-        if ($topo -and $topo.Ok) {
-            $pc.Hybrid = [bool]$topo.IsHybrid
-            if ($topo.LogicalCpuCount -gt 0) { $pc.Threads = [int]$topo.LogicalCpuCount }
-            if ($pc.Maker -eq "AMD") { $pc.Chiplets = Get-AmdChipletCount -Topology $topo -Family $family }
+    if ($useCache -and $null -ne $Script:PowerPlanPcStaticCache) {
+        $sc = $Script:PowerPlanPcStaticCache
+        $pc.Kind = $sc.Kind; $pc.Maker = $sc.Maker; $pc.Cpu = $sc.Cpu; $pc.Chiplets = $sc.Chiplets
+        $pc.Hybrid = $sc.Hybrid; $pc.Threads = $sc.Threads; $pc.Clocks = $sc.Clocks; $pc.Arc = $sc.Arc
+    } else {
+        $cpuKey = "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        $family = 0
+        try {
+            $pc.Cpu = ("$(Get-RegistryValueFast -Path $cpuKey -Name 'ProcessorNameString')" -replace '\s+', ' ').Trim()
+            $id = "$(Get-RegistryValueFast -Path $cpuKey -Name 'VendorIdentifier')"
+            $pc.Maker = if ($id -match 'AMD') { "AMD" } elseif ($id -match 'Intel') { "Intel" } else { "" }
+            $family = Get-CpuFamily
+        } catch { }
+        try {
+            $topo = $Topology
+            if (-not $topo -and $Script:MsiCpuTopology -and $Script:MsiCpuTopology.Ok) { $topo = $Script:MsiCpuTopology }
+            if (-not $topo) {
+                Ensure-DisplayRefreshNative
+                $topo = [ZeroHook.DisplayRefreshNative]::GetCpuTopology()
+                if ($topo -and $topo.Ok) { $Script:MsiCpuTopology = $topo }
+            }
+            if ($topo -and $topo.Ok) {
+                $pc.Hybrid = [bool]$topo.IsHybrid
+                if ($topo.LogicalCpuCount -gt 0) { $pc.Threads = [int]$topo.LogicalCpuCount }
+                if ($pc.Maker -eq "AMD") { $pc.Chiplets = Get-AmdChipletCount -Topology $topo -Family $family }
+            }
+        } catch { Write-DiagnosticSkip -Source "POWERPLAN" -Context "Read the CPU's layout" -Target "GetCpuTopology" -ErrorRecord $_ }
+        try {
+            if ($PSBoundParameters.ContainsKey('Kind')) { $pc.Kind = $Kind }
+            else {
+                $ch = Get-PcChassisInfo
+                $pc.Kind = if ($ch.Portable) { "Portable" } elseif ($ch.Desktop) { "Desktop" } else { "" }
+            }
+        } catch { Write-DiagnosticSkip -Source "POWERPLAN" -Context "Read whether this is a desktop PC" -Target "Win32_ComputerSystem" -ErrorRecord $_ }
+        try { $pc.Clocks = Get-CpuClockControl } catch { }
+        $pc.Arc = [bool](Test-IntelArcCard -Cards $Cards)
+        if ($useCache -and $pc.Cpu) {
+            $Script:PowerPlanPcStaticCache = [PSCustomObject]@{ Kind = $pc.Kind; Maker = $pc.Maker; Cpu = $pc.Cpu; Chiplets = $pc.Chiplets; Hybrid = $pc.Hybrid; Threads = $pc.Threads; Clocks = $pc.Clocks; Arc = $pc.Arc }
         }
-    } catch { Write-DiagnosticSkip -Source "POWERPLAN" -Context "Read the CPU's layout" -Target "GetCpuTopology" -ErrorRecord $_ }
-    try {
-        if ($PSBoundParameters.ContainsKey('Kind')) { $pc.Kind = $Kind }
-        else {
-            $ch = Get-PcChassisInfo
-            $pc.Kind = if ($ch.Portable) { "Portable" } elseif ($ch.Desktop) { "Desktop" } else { "" }
-        }
-    } catch { Write-DiagnosticSkip -Source "POWERPLAN" -Context "Read whether this is a desktop PC" -Target "Win32_ComputerSystem" -ErrorRecord $_ }
-    try { $pc.Clocks = Get-CpuClockControl } catch { }
-    $pc.Arc = [bool](Test-IntelArcCard -Cards $Cards)
+    }
     $pc.ShortTasks = [bool](Get-PowerPlanNotes).ShortTasks
     try {
         Ensure-PowerPlanNative
@@ -16952,19 +17061,25 @@ function Get-PowerPlanPc {
 # Who can set the CPU's clocks on this PC, from the event Windows writes for every CPU at each start
 # (PerformanceImplementation 3: ACPI CPPC, the CPU can; 1 and 2: only Windows can)
 function Get-CpuClockControl {
+    param([switch]$Force)
+    if (-not $Force -and $Script:CpuClockControlChecked) { return [string]$Script:CpuClockControlCache }
     $reader = $null
+    $val = ""
     try {
-        $query = New-Object System.Diagnostics.Eventing.Reader.EventLogQuery("System", [System.Diagnostics.Eventing.Reader.PathType]::LogName, "*[System[Provider[@Name='Microsoft-Windows-Kernel-Processor-Power'] and (EventID=55)]]")
+        $query = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new("System", [System.Diagnostics.Eventing.Reader.PathType]::LogName, "*[System[Provider[@Name='Microsoft-Windows-Kernel-Processor-Power'] and (EventID=55)]]")
         $query.ReverseDirection = $true
-        $reader = New-Object System.Diagnostics.Eventing.Reader.EventLogReader($query)
+        $reader = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
         $ev = $reader.ReadEvent([TimeSpan]::FromSeconds(3))
-        if (-not $ev) { return "" }
-        try { $xml = [string]$ev.ToXml() } finally { $ev.Dispose() }
-        if ($xml -match "Name='PerformanceImplementation'>(\d+)<") {
-            switch ([int]$Matches[1]) { 1 { return "Windows" } 2 { return "Windows" } 3 { return "CPU" } }
+        if ($ev) {
+            try { $xml = [string]$ev.ToXml() } finally { $ev.Dispose() }
+            if ($xml -match "Name='PerformanceImplementation'>(\d+)<") {
+                switch ([int]$Matches[1]) { 1 { $val = "Windows" } 2 { $val = "Windows" } 3 { $val = "CPU" } }
+            }
         }
-        return ""
-    } catch { return "" } finally { if ($reader) { $reader.Dispose() } }
+    } catch { $val = "" } finally { if ($reader) { $reader.Dispose() } }
+    $Script:CpuClockControlCache = $val
+    $Script:CpuClockControlChecked = $true
+    return $val
 }
 
 # Which of the two choices fits this PC, and why not (Pc: Get-PowerPlanPc; Notes: Get-PowerPlanNotes). Reads nothing.
@@ -20391,7 +20506,13 @@ function Get-HookDiskState {
     $isBonjour = ($CategoryId -eq "Bonjour") -and (Test-IsBonjourNspPath $Path)
     if (-not $isBonjour) {
         if ($OverlayHookCategories -notcontains $CategoryId) { return "" }
-        if (-not ($TargetDLLs | Where-Object { $_ -ieq $name }) -and -not ($CategoryId -eq "RTSS" -and (Test-IsRtssModulePath $Path))) { return "" }
+        if ($null -eq $Script:TargetDllNameSet -or $Script:TargetDllNameSetCount -ne @($TargetDLLs).Count) {
+            $tdSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($td in @($TargetDLLs)) { if ($td) { [void]$tdSet.Add([string]$td) } }
+            $Script:TargetDllNameSet = $tdSet
+            $Script:TargetDllNameSetCount = @($TargetDLLs).Count
+        }
+        if (-not $Script:TargetDllNameSet.Contains($name) -and -not ($CategoryId -eq "RTSS" -and (Test-IsRtssModulePath $Path))) { return "" }
     }
     $optOff = $false
     $optKey = ""
@@ -21110,19 +21231,38 @@ function Get-BlockTargets {
     $useScan = ($null -ne $FromScanData -and $FromScanData.Count -gt 0)
     $skipFossilize = (-not $IncludeOptional) -and -not (Get-BlockSteamFossilize)
     if ($Kinds -contains "DLL") {
-        $needOptDllCrawl = $IncludeOptional -and ($null -eq $PreScannedDlls) -and ((-not (Get-BlockAmdOverlay)) -or (-not (Get-BlockNvTelemetry)) -or (-not (Get-BlockDeepDvc)) -or (-not (Get-BlockBonjour)))
-        $dllSource = if ($null -ne $PreScannedDlls) { @($PreScannedDlls) } elseif ($useScan -and -not $needOptDllCrawl) { @($FromScanData.Dlls) } else { @(Get-OverlayDLLs -IncludeOptional:$IncludeOptional) }
+        $blkAmdOvlNow = [bool](Get-BlockAmdOverlay)
+        $blkNvTelNow  = [bool](Get-BlockNvTelemetry)
+        $blkDeepDvcNow = [bool](Get-BlockDeepDvc)
+        $blkBonjourNow = [bool](Get-BlockBonjour)
+        $needOptDllCrawl = $IncludeOptional -and ($null -eq $PreScannedDlls) -and ((-not $blkAmdOvlNow) -or (-not $blkNvTelNow) -or (-not $blkDeepDvcNow) -or (-not $blkBonjourNow))
+        if ($null -ne $PreScannedDlls) {
+            $dllSource = @($PreScannedDlls)
+        } elseif ($useScan -and -not $needOptDllCrawl) {
+            $dllSource = @($FromScanData.Dlls)
+        } elseif ($useScan -and $needOptDllCrawl) {
+            $optStamp = "$([int]$Script:ScanDataVersion)|$($FromScanData.Time.Ticks)"
+            if ($Script:OptionalOverlayDllsCache -and $Script:OptionalOverlayDllsCache.Stamp -ceq $optStamp) {
+                $dllSource = @($Script:OptionalOverlayDllsCache.Dlls)
+            } else {
+                $dllSource = @(Get-OverlayDLLs -IncludeOptional:$true)
+                $Script:OptionalOverlayDllsCache = [PSCustomObject]@{ Stamp = $optStamp; Dlls = $dllSource }
+            }
+        } else {
+            $dllSource = @(Get-OverlayDLLs -IncludeOptional:$IncludeOptional)
+        }
         foreach ($f in $dllSource) {
             if (-not $f) { continue }
             if ($skipFossilize -and (Test-IsSteamFossilizeItem $f.Name)) { continue }
-            if ((-not $IncludeOptional) -and (Test-IsAmdOverlayItem $f.Name) -and -not (Get-BlockAmdOverlay)) { continue }
-            if ((-not $IncludeOptional) -and (Test-IsNvTelemetryItem $f.Name) -and -not (Get-BlockNvTelemetry)) { continue }
-            if ((-not $IncludeOptional) -and (Test-IsDeepDvcItem $f.FullName) -and -not (Get-BlockDeepDvc)) { continue }
-            if ((-not $IncludeOptional) -and (Test-IsBonjourItem $f.Name) -and -not (Get-BlockBonjour)) { continue }
+            if ((-not $IncludeOptional) -and -not $blkAmdOvlNow -and (Test-IsAmdOverlayItem $f.Name)) { continue }
+            if ((-not $IncludeOptional) -and -not $blkNvTelNow -and (Test-IsNvTelemetryItem $f.Name)) { continue }
+            if ((-not $IncludeOptional) -and -not $blkDeepDvcNow -and (Test-IsDeepDvcItem $f.FullName)) { continue }
+            if ((-not $IncludeOptional) -and -not $blkBonjourNow -and (Test-IsBonjourItem $f.Name)) { continue }
             $dllApp = Get-AppGroupName "$($f.Name) $($f.FullName)"
             $dllKind = if (Test-IsBonjourItem $f.Name) { "Network DLL" } else { "Overlay DLL" }
+            $maskedFull = Hide-Username $f.FullName
             [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App $dllApp `
-                -DetailText "[$dllKind] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
+                -DetailText "[$dllKind] $($f.Name)  ($maskedFull)" -LogName $maskedFull `
                 -IsBlocked $f.IsBlocked -RawObject $f -ExcludedKeySet $exKeySet))
         }
     }
@@ -23218,40 +23358,74 @@ function Get-DefenderExclusionState {
             $statusColor  = "Yellow"
         }
     } elseif (-not $SkipComputerStatus) {
-        try {
-            $wd = Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue
-            $defService = if ($wd) { "$($wd.StartType)" } else { "missing" }
-            if ($wd) { try { $wd.Dispose() } catch { } }
-        } catch { }
-        try {
-            if (Get-Command -Name "Get-MpComputerStatus" -ErrorAction SilentlyContinue) {
-                $comp = Get-MpComputerStatus -ErrorAction Stop
-                if ($comp) {
-                    $rtp = [bool]$comp.RealTimeProtectionEnabled
-                    $am  = [bool]$comp.AntivirusEnabled
-                    $mode = if ($comp.PSObject.Properties['AMRunningMode']) { [string]$comp.AMRunningMode } else { "" }
-                    if ($mode) { $defMode = $mode }
-                    $defRealTime = if ($rtp) { "on" } else { "off" }
-                    if ($comp.PSObject.Properties['IsTamperProtected'] -and $null -ne $comp.IsTamperProtected) {
-                        $defTamper = if ([bool]$comp.IsTamperProtected) { "on" } else { "off" }
-                    }
-                    if ($mode -match 'Passive|Not running|EDR Block') {
-                        $statusLabel  = "ANOTHER ANTIVIRUS"
-                        $statusDetail = "Windows Defender isn't the active antivirus on this PC (mode: $mode), probably because another antivirus is. Exclusions can still be changed here, but they only apply to Windows Defender."
-                        $statusColor  = "Yellow"
-                    } elseif (-not $am -or -not $rtp) {
-                        $statusLabel  = "REAL-TIME OFF"
-                        $statusDetail = "Windows Defender's real-time protection is off. Exclusions are still saved and apply once it is back on."
-                        $statusColor  = "Yellow"
-                    } else {
-                        $statusLabel  = "ACTIVE"
-                        $statusDetail = "Real-time protection is on. Exclusions take effect right away."
-                        $statusColor  = "Green"
-                    }
+        $useDefCompCache = ($Script:DefenderComputerStatusCache -and ([DateTime]::UtcNow - $Script:DefenderComputerStatusCache.Time).TotalSeconds -lt 60)
+        if ($useDefCompCache) {
+            $cc = $Script:DefenderComputerStatusCache
+            $defService = [string]$cc.DefService
+            if ([bool]$cc.CompOk) {
+                $rtp = [bool]$cc.CompRtp
+                $am  = [bool]$cc.CompAm
+                $mode = [string]$cc.CompMode
+                if ($mode) { $defMode = $mode }
+                $defRealTime = if ($rtp) { "on" } else { "off" }
+                if ($cc.CompTamper) { $defTamper = [string]$cc.CompTamper }
+                if ($mode -match 'Passive|Not running|EDR Block') {
+                    $statusLabel  = "ANOTHER ANTIVIRUS"
+                    $statusDetail = "Windows Defender isn't the active antivirus on this PC (mode: $mode), probably because another antivirus is. Exclusions can still be changed here, but they only apply to Windows Defender."
+                    $statusColor  = "Yellow"
+                } elseif (-not $am -or -not $rtp) {
+                    $statusLabel  = "REAL-TIME OFF"
+                    $statusDetail = "Windows Defender's real-time protection is off. Exclusions are still saved and apply once it is back on."
+                    $statusColor  = "Yellow"
+                } else {
+                    $statusLabel  = "ACTIVE"
+                    $statusDetail = "Real-time protection is on. Exclusions take effect right away."
+                    $statusColor  = "Green"
                 }
             }
-        } catch {
-            Write-DiagnosticSkip -Source "DEFENDER" -Context "Read Defender status" -Target "Get-MpComputerStatus" -ErrorRecord $_
+        } else {
+            try {
+                $wd = Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue
+                $defService = if ($wd) { "$($wd.StartType)" } else { "missing" }
+                if ($wd) { try { $wd.Dispose() } catch { } }
+            } catch { }
+            $ccOk = $false; $ccRtp = $false; $ccAm = $false; $ccMode = ""; $ccTamper = ""
+            try {
+                if (Get-Command -Name "Get-MpComputerStatus" -ErrorAction SilentlyContinue) {
+                    $comp = Get-MpComputerStatus -ErrorAction Stop
+                    if ($comp) {
+                        $ccOk = $true
+                        $rtp = [bool]$comp.RealTimeProtectionEnabled; $ccRtp = $rtp
+                        $am  = [bool]$comp.AntivirusEnabled; $ccAm = $am
+                        $mode = if ($comp.PSObject.Properties['AMRunningMode']) { [string]$comp.AMRunningMode } else { "" }
+                        $ccMode = $mode
+                        if ($mode) { $defMode = $mode }
+                        $defRealTime = if ($rtp) { "on" } else { "off" }
+                        if ($comp.PSObject.Properties['IsTamperProtected'] -and $null -ne $comp.IsTamperProtected) {
+                            $defTamper = if ([bool]$comp.IsTamperProtected) { "on" } else { "off" }
+                            $ccTamper = $defTamper
+                        }
+                        if ($mode -match 'Passive|Not running|EDR Block') {
+                            $statusLabel  = "ANOTHER ANTIVIRUS"
+                            $statusDetail = "Windows Defender isn't the active antivirus on this PC (mode: $mode), probably because another antivirus is. Exclusions can still be changed here, but they only apply to Windows Defender."
+                            $statusColor  = "Yellow"
+                        } elseif (-not $am -or -not $rtp) {
+                            $statusLabel  = "REAL-TIME OFF"
+                            $statusDetail = "Windows Defender's real-time protection is off. Exclusions are still saved and apply once it is back on."
+                            $statusColor  = "Yellow"
+                        } else {
+                            $statusLabel  = "ACTIVE"
+                            $statusDetail = "Real-time protection is on. Exclusions take effect right away."
+                            $statusColor  = "Green"
+                        }
+                    }
+                }
+            } catch {
+                Write-DiagnosticSkip -Source "DEFENDER" -Context "Read Defender status" -Target "Get-MpComputerStatus" -ErrorRecord $_
+            }
+            $Script:DefenderComputerStatusCache = [PSCustomObject]@{
+                DefService = $defService; CompOk = $ccOk; CompRtp = $ccRtp; CompAm = $ccAm; CompMode = $ccMode; CompTamper = $ccTamper; Time = [DateTime]::UtcNow
+            }
         }
         # Its service set to Disabled and Defender not running (or its status unknown): Defender is off, not replaced by
         # another antivirus (seen on a PC where nothing else was running either). Disabled while Defender still runs only
@@ -27930,7 +28104,7 @@ function Read-InterruptBackupManifest {
     $fiKey = ""
     if (-not $ThrowOnCorrupt) {
         try {
-            $fi = New-Object System.IO.FileInfo($mfPath)
+            $fi = [System.IO.FileInfo]::new($mfPath)
             $fiKey = "$($fi.FullName.ToLowerInvariant())|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
             $c = $Script:InterruptBackupManifestCache
             if ($c -and $c.Key -eq $fiKey -and $null -ne $c.Entries) {
@@ -27992,10 +28166,19 @@ function Read-InterruptStateFile {
     if (-not [System.IO.File]::Exists($stPath)) { return $null }
     if (Test-PathHasReparsePoint -Path $BackupDir) { return $null }
     if (Test-IsReparsePoint -Path $stPath) { return $null }
+    $fiKey = ""
+    try {
+        $fi = [System.IO.FileInfo]::new($stPath)
+        $fiKey = "$($fi.FullName.ToLowerInvariant())|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+        $c = $Script:InterruptStateFileCache
+        if ($c -and $c.Key -eq $fiKey) { return $c.Obj }
+    } catch { }
     try {
         $raw = [System.IO.File]::ReadAllText($stPath, [System.Text.Encoding]::UTF8)
         if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
-        return ($raw | ConvertFrom-Json -ErrorAction Stop)
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($fiKey -and $null -ne $obj) { $Script:InterruptStateFileCache = [PSCustomObject]@{ Key = $fiKey; Obj = $obj } }
+        return $obj
     } catch { return $null }
 }
 
@@ -28057,6 +28240,7 @@ function Write-InterruptFileAtomic {
 
 function Save-InterruptStateFile {
     param($StateObj, [string]$BackupDir = "")
+    $Script:InterruptStateFileCache = $null
     if (-not $BackupDir) { $BackupDir = Get-InterruptBackupDir }
     if (Test-PathHasReparsePoint -Path $BackupDir) { throw "Interrupt backup directory contains a reparse point." }
     $stPath = Join-Path $BackupDir "interrupt-state.json"
@@ -28078,6 +28262,8 @@ function Save-InterruptStateFile {
 
 function Remove-InterruptStateFile {
     param([string]$BackupDir = "", [switch]$KeepGameTest)
+    $Script:InterruptStateFileCache = $null
+    if (-not $KeepGameTest) { $Script:InterruptGameTestCache = $null }
     if (-not $BackupDir) { $BackupDir = Get-InterruptBackupDir }
     # The layout's test in a game goes with it (Read-InterruptGameTest), unless the layout was never applied (KeepGameTest)
     foreach ($stName in @("interrupt-state.json", $(if (-not $KeepGameTest) { "interrupt-game-test.json" }))) {
@@ -28443,11 +28629,26 @@ function Test-InterruptDeviceMatchesSaved {
 # The saved layout's devices whose live values aren't those of the layout right now (a driver update or another program
 # changed them), as "[Category] Name"; empty when every device with a pin or an MSI Mode change has its settings
 function Get-InterruptLayoutDevicesNotInPlace {
-    param($StateObj, [string]$RegHive = "HKLM", [string]$RegBasePath = "SYSTEM\CurrentControlSet\Enum")
+    param($StateObj, [string]$RegHive = "HKLM", [string]$RegBasePath = "SYSTEM\CurrentControlSet\Enum", [switch]$PresentOnly, [string[]]$PresentPnpIds = $null)
     $off = New-Object 'System.Collections.Generic.List[string]'
     if (-not $StateObj -or -not $StateObj.PSObject.Properties['Devices']) { return $off.ToArray() }
     $root = Open-InterruptRegHiveRoot -RegHive $RegHive
+    $presentSet = $null
+    if ($PresentOnly -and $null -ne $PresentPnpIds -and $PresentPnpIds.Count -gt 0) {
+        $presentSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($pid0 in $PresentPnpIds) { if ($pid0) { [void]$presentSet.Add([string]$pid0) } }
+    }
     foreach ($d in @($StateObj.Devices | Where-Object { $_ -and $_.PnpId -and (([bool]$_.ChangeAffinity -and [string]$_.AffinityMode -eq "Specified" -and @($_.CpuIds).Count -gt 0) -or [bool]$_.ChangeMsi) })) {
+        if ($PresentOnly) {
+            if ($null -ne $presentSet) {
+                if (-not $presentSet.Contains([string]$d.PnpId)) { continue }
+            } else {
+                $dk = $null
+                try { $dk = $root.OpenSubKey("$RegBasePath\$([string]$d.PnpId)", $false) } catch { $dk = $null }
+                if (-not $dk) { continue }
+                $dk.Dispose()
+            }
+        }
         if (-not (Test-InterruptDeviceMatchesSaved -Root $root -RegBasePath $RegBasePath -Device $d)) {
             $offName = if ([string]$d.Name) { "[$([string]$d.Category)] $([string]$d.Name)" } else { [string]$d.PnpId }
             [void]$off.Add(($offName -replace '[\x00-\x1F\x7F]+', ' '))
@@ -32664,7 +32865,7 @@ $ThemeResources = @'
             <Setter Property="FontFamily" Value="Segoe UI"/>
             <Setter Property="FontWeight" Value="Normal"/>
             <Setter Property="FontStyle" Value="Normal"/>
-            <Setter Property="MaxWidth" Value="360"/>
+            <Setter Property="MaxWidth" Value="420"/>
             <Setter Property="Placement" Value="Bottom"/>
             <Setter Property="VerticalOffset" Value="4"/>
             <Setter Property="Template">
@@ -32680,7 +32881,7 @@ $ThemeResources = @'
                                         <Setter Property="TextWrapping" Value="Wrap"/>
                                         <Setter Property="Foreground" Value="#E4E4E7"/>
                                         <Setter Property="FontSize" Value="12"/>
-                                        <Setter Property="LineHeight" Value="17.5"/>
+                                        <Setter Property="LineHeight" Value="18"/>
                                     </Style>
                                 </ContentPresenter.Resources>
                             </ContentPresenter>
@@ -33554,45 +33755,45 @@ $ThemeResources
                                     <TextBlock DockPanel.Dock="Left" Text="Block:" Width="42" VerticalAlignment="Top" Margin="0,1,4,0" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
                                     <WrapPanel Orientation="Horizontal">
                                 <CheckBox x:Name="ChkBlockSteamOverlay" Content="Steam overlay" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block the Steam overlay: blocks Steam's in-game overlay (Shift+Tab, screenshots, chat, its FPS counter) in the games Steam starts. Untick to switch it back on at once (its files go on your Exclusions List), tick to block it again at once; restart Steam and the game afterwards. Untick it if you play Steam games with a PlayStation, Switch or other non-Xbox controller: Steam Input needs the overlay in games that only support Xbox controllers. Achievements still unlock in most games with it blocked (games report them through steamclient64.dll, which ZeroHook never blocks); the overlay only shows the popup. If a game doesn't unlock one, untick this while you play it. A dash: part of it is on (Controllers can keep Steam Input's 2 DLLs alone)."/>
+                                          ToolTip="Blocks Steam's in-game overlay (Shift+Tab, screenshots, FPS counter) and Vulkan layers. Untick to switch it back on at once, tick to block it again at once; restart Steam and the game afterwards. Untick if you use a non-Xbox controller with Steam Input. Achievements still unlock in most games (via steamclient64.dll, which ZeroHook never blocks). A dash: part of it is on (e.g. Steam Input DLLs kept in Controllers)."/>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,2">
                                     <CheckBox x:Name="ChkBlockFossilize" Content="Steam Fossilize" VerticalAlignment="Center" Margin="0,0,0,0"
-                                              ToolTip="Block Steam Fossilize: blocks Steam's shader-recording add-on in Vulkan games. In some launches Steam makes it run thousands of times every frame, which hurts 1% lows. Recommended. Click ? to learn more."/>
+                                              ToolTip="Blocks Steam's shader-recording Vulkan layer, which can run thousands of times per frame and hurt 1% lows. Recommended. Click ? for details."/>
                                     <Button x:Name="BtnFossilizeInfo" Content="?" Style="{StaticResource InfoBadgeButton}" Margin="4,0,0,0"
                                             ToolTip="What is Steam Fossilize?"/>
                                 </StackPanel>
                                 <CheckBox x:Name="ChkBlockSteamWebHelper" Content="Steam web helper" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Steam web helper: turns off GPU accelerated rendering, hardware video decoding and smooth scrolling in Steam's Chromium web views (HKCU\Software\Valve\Steam). Stops steamwebhelper.exe from doing background GPU work during games (about 0.24 ms per game frame in a test). Steam's Store and Library may scroll slightly less smoothly on software rendering. Takes effect after restarting Steam. Shown only on PCs with Steam. On by default."/>
+                                          ToolTip="Turns off GPU accelerated rendering, hardware video decoding and smooth scrolling in Steam's web views (steamwebhelper.exe) to stop background GPU work during games. Restart Steam afterwards. On by default."/>
                                 <CheckBox x:Name="ChkBlockAiServices" Content="AI services" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) and Windows' own AI service (Windows AI Components Host, for Recall and Click to Do) to Manual, stops the Claude, ChatGPT (Codex), Gemini and Microsoft Copilot apps starting with Windows, turns off Office Actions Server, and sets Windows 11's documented AI policies to turn off Recall, Click To Do, the Settings AI agent, Paint AI, Notepad AI and Windows Copilot (23H2 policy), and keeps the Copilot app from running in the background (Windows 11; 'Hey Copilot' then only listens while the app is open). Chat and Office keep working; the Claude and ChatGPT apps' local agent workspace or sandbox may stop working until you untick this. On by default."/>
+                                          ToolTip="Sets Claude, ChatGPT and Windows AI Components Host services to Manual, turns off AI startup entries and Windows 11 AI policies (Recall, Click To Do, Paint/Notepad AI, Copilot), and keeps the Copilot app from running in the background (Windows 11; 'Hey Copilot' then only listens while the app is open). On by default; see Guide > Options for the full list."/>
                                 <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office, Visual Studio CEIP/surveys and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, Intel Telemetry and Computing Improvement Program (SUR, Collector Service and Telemetry Agent), AppsFlyer tracking IDs, and Windows' own CEIP, Feedback, FeatureConfig usage telemetry (UsageDataReporting, BootstrapUsageDataReporting, GovernedFeatureUsageProcessing, UsageDataFlushing, UsageDataReceiver), SustainabilityTelemetry, MRT, PerfTrack, Application Impact Telemetry and compatibility inventory collectors plus tips and promotions. For your account it also turns off suggested apps, Start/Settings/lock-screen suggestions, Windows 'Suggested' promotional toast notifications, Start and Settings account/OneDrive nags, File Explorer OneDrive/M365 banners, suggested apps in Windows Share, and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
+                                          ToolTip="Turns off Windows and vendor usage telemetry tasks (CEIP, Feedback, NVIDIA/AMD/Intel/Firefox/Chrome/Office collectors) plus Start, Settings, lock-screen, Explorer and Share suggestions/nags. Nothing else changes. On by default; see Guide > Options for the full list."/>
                                 <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack), its DiagTrack ETW boot loggers, and the compatibility, startup-scan, unexpected-codepath and disk data tasks, sets Downloaded Maps Manager and Windows Phone IP over USB Transport (IpOverUsbSvc) to Manual, turns off Phone Link and Cross-Device Resume in the background (plus their Store startup tasks), stops Power Automate starting with Windows, and turns off Bing web results, cloud search and search highlights in Windows Search. Phone Link and search changes take effect after you sign out, the ETW boot loggers after a restart. Widgets, Teams and Windows Search's WebView2 processes are under WebView2 apps. On by default; updating from an earlier version keeps your setting."/>
+                                          ToolTip="Turns off DiagTrack + its ETW boot loggers, compatibility/disk data tasks, Phone Link and Cross-Device Resume in the background, Power Automate startup, and Bing web results/highlights in Windows Search. Widgets, Teams and Windows Search's WebView2 processes are under WebView2 apps. On by default."/>
                                 <CheckBox x:Name="ChkBlockWebView2" Content="WebView2 apps" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block WebView2 apps: Microsoft Edge WebView2 (msedgewebview2.exe in Task Manager) is the Edge browser that Windows and apps use to show web pages inside their own windows. Every app starts its own set of browser processes, one of them for the graphics card. This stops the ones that run without you opening anything: the Widgets board, lock-screen widgets and news feed (with local Group Policy fallback on newer Windows 11 Pro/Enterprise builds), Windows Search's WebView2 processes (Windows 11), and Microsoft Teams (unified and personal), Microsoft 365 Copilot (Office Hub), Microsoft 365 Companions and the Microsoft Start feed app starting with Windows, and Microsoft 365 Copilot running in the background (Windows 11). WebView2 itself stays installed: apps you open, Teams included, work as before, and searching from Start does too. Widgets changes take effect after you sign out, Windows Search's after a restart. The Copilot app is under AI services, the Xbox app under Game launchers. On by default. It was part of Windows extras before: if you had unticked that, this starts unticked too."/>
+                                          ToolTip="Stops hidden Microsoft Edge WebView2 (msedgewebview2.exe in Task Manager) background apps: Widgets board, Windows Search WebView2 (Win11), Microsoft Teams and M365 startup, and Microsoft 365 Copilot running in the background (Windows 11). WebView2 itself stays installed. The Copilot app is under AI services. It was part of Windows extras before. On by default."/>
                                 <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java, HidHide, FxSound, Gyazo and Corel updaters, Intel Driver &amp; Support Assistant, GIGABYTE's OnFly X3D installer, Alienware Command Center's weekly update, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's, Cloudflare WARP's and Dell Update's services and Autodesk Access. Also turns off Windows Update Delivery Optimization peer-to-peer sharing (updates still download directly from Microsoft), stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), stops Windows installing companion apps by itself when you plug in a device (drivers still install), and stops Windows downloading newer speech models every day (voice typing and speech voices you already have keep working; untick this before you add a speech language). Off by default."/>
+                                          ToolTip="Turns off scheduled browser and app background updaters (Edge, Chrome, Firefox, NVIDIA App, AMD, Intel, Office, Ubisoft, Dell, etc.), Windows Update P2P sharing, BIOS WPBT app installs, automatic companion app installs, and stops Windows downloading newer speech models every day (untick this before you add a speech language). Off by default; see Guide > Options."/>
                                 <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block browser AI model downloads: stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it) and Microsoft Edge its own, removes a model already downloaded, and turns off both browsers' built-in on-device AI web APIs (BuiltInAIAPIsEnabled = 0). Chrome's writing help and on-device scam detection stop working, and Chrome and Edge show they are managed by your organization while this is on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). Off by default."/>
+                                          ToolTip="Stops Chrome and Edge downloading multi-GB on-device AI models (Gemini Nano) and turns off built-in on-device AI web APIs (removes already downloaded models). Off by default; see Guide > Options."/>
                                 <CheckBox x:Name="ChkBlockPrivacy" Content="Privacy" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Privacy: turns off data Windows and Microsoft Edge send about you: optional diagnostic data (only the required data is sent), inking/typing linguistic telemetry, diagnostic log and crash dump collection sent to Microsoft, the advertising ID, tailored experiences, feedback requests, activity history, Start app-launch tracking, cross-device cloud clipboard sync (keeps local Win+V history), websites accessing your Windows language list, Windows Settings online tips/help cards, and Edge's optional diagnostic data, ad personalization, third-party search telemetry, Spotlight/feature recommendations, Shopping assistant, failed-URL web suggestions and its prompts to become your default browser. Unticking gives back your own choices. It doesn't make games faster. Windows Settings and Edge show the policy items as managed by your organization, and Windows Insiders should leave this off. Off by default."/>
+                                          ToolTip="Turns off Windows and Edge optional diagnostic data, advertising ID, activity history, cloud clipboard sync, language-list access, online Settings tips, Edge Shopping/recommendations and its prompts to become your default browser. Privacy only (not FPS); Windows Insiders should leave off. Off by default."/>
                                 <CheckBox x:Name="ChkBlockGameBarBg" Content="Game Bar background" VerticalAlignment="Center" Margin="0,0,12,2"
-                                          ToolTip="Block Game Bar in the background: keeps Xbox Game Bar (and Windows 11's Edge Game Assist in-game widget) from running in the background when you're not using it, so it doesn't start on its own and stay in memory. Win+G still opens it; pinned widgets, party chat and Xbox notifications stop while it's closed. Takes effect after you sign out or restart. Game Bar's recording and the controller's Xbox button are already off with Block Everything, so this saves memory, not frames. Off by default."/>
+                                          ToolTip="Keeps Xbox Game Bar and Edge Game Assist from staying resident in memory when unused (Win+G still opens it; takes effect after sign-out/restart). Saves RAM, not frames. Off by default."/>
                                 <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Close running games afterwards. The NVIDIA app and GeForce Experience need the library and won't open while it's blocked. Untick it to use them again: ZeroHook restarts NVIDIA's background service, so they open right away."/>
+                                          ToolTip="Blocks NVIDIA's telemetry DLLs (NvTelemetryAPI64/Bridge) in games and launchers while keeping DLSS working. The NVIDIA app won't open while ticked; untick to use it again right away."/>
                                 <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. If a game shows an error or won't start, untick it."/>
+                                          ToolTip="Blocks NVIDIA's DeepDVC AI colour filter plugin (sl.deepdvc.dll), which loads with DLSS even when off and can crash games after broken updates. DLSS/FG/Reflex keep working; restart games afterwards."/>
                                 <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
+                                          ToolTip="Blocks AMD's overlay hook (amdihk64/32.dll) from loading into games while keeping AMD Software and tuning running. Restart Windows afterwards. See Guide > Options."/>
                                 <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Also stops AMD Noise Suppression (microphone filter) starting with Windows and the CPU metrics task. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
+                                          ToolTip="Stops AMD Software (Adrenalin) and Noise Suppression starting with Windows so background helpers don't load overlay hooks. Leave unticked if you rely on AMD Software startup OC/UV profiles. Restart afterwards."/>
                                 <CheckBox x:Name="ChkBlockAmdEvents" Content="AMD External Events" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block AMD External Events Utility: sets this service of AMD's display driver to Manual and stops it, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. Never on laptops, handhelds or all-in-ones. Restart Windows afterwards. On by default where it's shown."/>
+                                          ToolTip="Sets unused desktop iGPU AMD External Events Utility to Manual (stops atieclxx.exe mouse polling) while no monitor is plugged into AMD iGPU; auto-restores if a screen is plugged in. Restart afterwards."/>
                                 <CheckBox x:Name="ChkBlockBonjour" Content="Bonjour" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block Bonjour: blocks Bonjour's network name lookup add-on (mdnsNSP.dll). Apple's Bonjour has Windows load it into every program that looks up a network name, your games included. It only answers names that end in .local, so it costs games nothing; tick this if you want it out of them anyway. iTunes, iCloud and Bonjour printing keep working, because they talk to the Bonjour service directly, and other programs look up .local names with Windows' own resolver. Restart your games afterwards. Shown only on PCs with Bonjour."/>
+                                          ToolTip="Blocks Apple Bonjour's mdnsNSP.dll from loading into games (.local lookup falls back to Windows' resolver; iTunes/iCloud keep working). Restart games afterwards."/>
                                 <CheckBox x:Name="ChkBlockOfficePush" Content="Office push" VerticalAlignment="Center" Margin="0,0,12,2" Visibility="Collapsed"
-                                          ToolTip="Block Office background push: turns off Microsoft Office's Office Background Push Maintenance scheduled task (opushutil.exe), which runs at sign-in and daily to keep Office's push notification channel active. Word, Excel and PowerPoint keep working; Office and Outlook desktop push notifications (such as live document comments or alerts) may stop until you untick this. Shown only on PCs with Microsoft Office. Off by default."/>
+                                          ToolTip="Turns off Microsoft Office's daily Office Background Push Maintenance task (opushutil.exe). Word/Excel/PowerPoint keep working; desktop push alerts may stop. Off by default."/>
                                     </WrapPanel>
                                 </DockPanel>
                                 <Border Height="1" Background="#23232E" Margin="0,3,0,4"/>
@@ -33601,21 +33802,21 @@ $ThemeResources
                                     <TextBlock DockPanel.Dock="Left" Text="More:" Width="42" VerticalAlignment="Top" Margin="0,4,4,0" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
                                     <WrapPanel Orientation="Horizontal">
                                         <Button x:Name="BtnRgbProtector" Content="RGB protector: Off" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Keeps your RGB lighting while your RGB apps stay blocked: about a minute after you sign in, Auto-Run starts your RGB apps (MSI Mystic Light, SignalRGB, ASUS Armoury Crate / Aura, OpenRGB, Gigabyte RGB Fusion / Control Center), lets them set your lighting, then closes them again. Click to turn it on, choose apps and test it."/>
+                                                ToolTip="Keeps your RGB lighting while RGB apps stay blocked: Auto-Run starts chosen RGB apps after sign-in, lets them apply lighting, then closes them again."/>
                                         <Button x:Name="BtnWindowsTweaks" Content="Windows tweaks: Off" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Optional, reversible Windows tweaks (all off by default): Fault Tolerant Heap (FTH) off, Sleep Study diagnostics off, MMCSS CPU reserve (20% -> 10%), Windows Dynamic Lighting off, network adapter (NIC) power-saving off, USB Selective Suspend &amp; USB 3 LPM off (AC), PCIe ASPM off (AC), Storage power-saving off: NVMe &amp; SATA/HDD (AC), Windows Fast Startup off, File Explorer preloading off (Win11), Win32 Long Paths enabled, Taskbar 'End task' button (Win11 23H2+), Startup app delay off (SSDs), Communications audio ducking off, Keep Windows from emptying the DirectX Shader Cache, Mouse acceleration off, Windows Search indexes less (Win11 24H2+), boot-time kernel logger off (only where it is switched on), and SysMain off (SSDs only, mostly 8-16 GB RAM). Click to view explanations and choose any you want."/>
+                                                ToolTip="Optional, reversible Windows tweaks (all off by default): latency &amp; power tweaks (FTH, MMCSS, NIC/USB/PCIe/Storage power-saving, Sleep Study, GlobalLogger) plus Windows &amp; QoL tweaks (Fast Startup, Shader Cache, Mouse accel, Search index, SysMain and more). Click to search, inspect and choose."/>
                                         <Button x:Name="BtnSecurityFeatures" Content="CFG &amp; Core isolation" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Opt-in, off by default: turn off Control Flow Guard (CFG) for the whole system and/or Core isolation (Memory integrity, and VBS where its own switch turned it on). Memory integrity off can add about 2-5% FPS in CPU-bound games on recent CPUs; CFG makes about 0% difference to average FPS. Both make Windows less protected: Riot Vanguard won't start with CFG off, and FACEIT or Riot Vanguard can ask for Memory integrity. Block Everything and Auto-Run never change them; untick in the window, or use Restore Everything, to put them back. Each change takes effect after a restart."/>
+                                                ToolTip="Opt-in, off by default: toggle system-wide Control Flow Guard (CFG) and Core isolation (Memory integrity / VBS). Block Everything and Auto-Run never touch them; anti-cheat &amp; security trade-offs shown inside."/>
                                         <Button x:Name="BtnPowerPlan" Content="Power plan" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Shows in plain words what your Windows power plan does for games, and two other choices where they fit your PC: the ZeroHook plan (Windows' Balanced with your CPU maker's own speed numbers, and no power saving for USB, PCIe and disks) and Windows' Balanced with its power mode 'Best performance'. 'Compare in my game' then measures whether one of them is really faster in your game. Block Everything and Auto-Run never change your power plan, and one click or Restore Everything brings yours back."/>
+                                                ToolTip="Inspect your Windows power plan in plain words, choose the ZeroHook plan or Balanced + Best performance where supported, or benchmark plans live inside your game with PresentMon."/>
                                         <Button x:Name="BtnGameMode" Content="Game Mode list" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
+                                                ToolTip="View and manage which games are on Windows' Game Mode list (most useful on dual-CCD Ryzen 9 X3D CPUs). Game Mode's own Windows switch is never touched."/>
                                         <Button x:Name="BtnGameLaunchers" Content="Game launchers: Off" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                                                ToolTip="Choose which game launchers (Steam, Epic, EA, GOG, Ubisoft, Riot, Battle.net, Rockstar, Xbox, Playnite, Discord) should not start with Windows."/>
                                         <Button x:Name="BtnControllers" Content="Controllers" Height="24" Padding="9,0" Margin="0,0,4,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Check connected game controllers, verify Windows controller services (XboxGipSvc and GameInput, which ZeroHook never touches), toggle Steam overlay / Steam Input support or DualSense software with one click, and troubleshoot USB dock or 2.4 GHz dongle disconnects."/>
+                                                ToolTip="Check connected controllers and Windows controller services, keep Steam Input DLLs or Xbox button shortcut in 1 click, and check USB power saving."/>
                                         <Button x:Name="BtnOcGpuTools" Content="OC / UV &amp; GPU tools" Height="24" Padding="9,0" Margin="0,0,0,4" FontSize="11.5" FontWeight="SemiBold" Foreground="#D4D4D8"
-                                                ToolTip="Manage GPU/CPU overclocking, undervolting and monitoring tools: MSI Afterburner Power percent fix and opt-in sign-in auto-close, ASUS GPU Tweak III, EVGA Precision X1 and NV-UV Play opt-in sign-in auto-close, mVolt+, Silicon Tuner, Ryzen Master, HYDRA, Intel XTU, FanControl, ThrottleStop and HWiNFO."/>
+                                                ToolTip="Manage GPU/CPU OC, undervolt and monitoring tools: Afterburner Power percent fix, opt-in sign-in auto-close, and live status/tips for tuning and monitoring apps."/>
                                     </WrapPanel>
                                 </DockPanel>
                             </StackPanel>
@@ -33921,7 +34122,7 @@ $ThemeResources
                                                 ToolTip="Raw plain-text report (same text copied by 'Copy report' and saved by 'Save report (.txt)')"/>
                                     </StackPanel>
                                 </Border>
-                                <Button x:Name="BtnDpcLiveInterrupts" DockPanel.Dock="Left" Height="30" Padding="14,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                <Button x:Name="BtnDpcLiveInterrupts" DockPanel.Dock="Left" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center"
                                         Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD" FontSize="12" FontWeight="SemiBold"
                                         ToolTip="Read-only live monitor: watch per-CPU interrupts/s and DPCs/s update once a second while you move your mouse or test a game (same window as Interrupt Affinity).">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -33929,9 +34130,11 @@ $ThemeResources
                                         <TextBlock Text="Live Interrupts &amp; DPCs" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="BtnDpcHistory" DockPanel.Dock="Left" Content="Past checks" Height="30" Padding="14,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
+                                <Button x:Name="BtnDpcHistory" DockPanel.Dock="Left" Content="Past checks" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
                                         ToolTip="The checks you ran before: open one to see its whole report again, or export its frame times for CapFrameX"/>
-                                <Button x:Name="BtnDpcHotkey" DockPanel.Dock="Left" Content="Hotkey" Height="30" Padding="14,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"/>
+                                <Button x:Name="BtnDpcHotkey" DockPanel.Dock="Left" Content="Hotkey" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"/>
+                                <Button x:Name="BtnDpcHowItWorks" DockPanel.Dock="Left" Content="How it works" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
+                                        ToolTip="Plain-English and technical guide: how ZeroHook measures frame times (Present vs. Display, Frame Gen, Flip Metering), DPC/ISR traces, stutter causes, and comparisons."/>
                                 <TextBlock x:Name="TxtDpcMetaLine" Text="Microsoft guidelines: DPC &lt; 100 us  |  ISR &lt; 25 us"
                                            FontSize="11" Foreground="#B4B4C2" HorizontalAlignment="Right" VerticalAlignment="Center"
                                            Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
@@ -34023,17 +34226,27 @@ $ThemeResources
                         <Button x:Name="BtnDefRemoveSelected" DockPanel.Dock="Right" Content="Remove Selected" Height="30" Padding="8,4" Margin="0,0,8,0"
                                 ToolTip="Choose which Windows Defender exclusions to remove"/>
                     </DockPanel>
-                    <DockPanel LastChildFill="False" Margin="0,8,0,0">
-                        <CheckBox x:Name="ChkDefAlsoExcludeFile" Content="Also exclude the .exe file itself" IsChecked="True" VerticalAlignment="Center" Margin="2,0,0,0"
-                                  ToolTip="Excluding a game executable makes Defender skip the files the game opens while it runs, but not the .exe file itself. With this ticked, the .exe file is excluded too, unless its folder already is."/>
-                        <CheckBox x:Name="ChkDefRemoveOnRestore" DockPanel.Dock="Right" Content="Restore Everything also removes the exclusions ZeroHook added" VerticalAlignment="Center"
-                                  ToolTip="When ticked, Restore Everything on the first tab also removes the Windows Defender exclusions that were added through ZeroHook. Exclusions you added yourself are never removed."/>
-                    </DockPanel>
-                    <!-- On rows of their own: more tick boxes side by side don't fit the window at its smallest width -->
-                    <CheckBox x:Name="ChkDefFolderAlsoExes" Content="Excluding a folder also excludes its game executables" HorizontalAlignment="Left" Margin="2,2,0,0"
-                              ToolTip="On by default. While ticked, + Exclude Folder on a library, Exclude All Libraries and + Folder on a game also exclude every .exe of each detected game in that folder, the files the game's Executables window lists, so separate DirectX 11, DirectX 12 or Vulkan versions and launchers are covered too. Defender then also doesn't scan what those games open while they run. Removing such a folder's exclusion also removes the .exe exclusions ZeroHook added for the games in it. + Add Folder still adds only the folder."/>
-                    <CheckBox x:Name="ChkDefExesAlsoCfg" Content="Excluding a game executable also turns Control Flow Guard (CFG) off for it" HorizontalAlignment="Left" Margin="2,2,0,0"
-                              ToolTip="Off by default. While ticked, excluding a detected game's .exe on this tab (+ Add Executable, + Pick Running Game, Exclude Game Executables, a game's Executables window, and the game executables a folder takes along) also turns Control Flow Guard off for that .exe only, from the game's next start, as Windows Security's Exploit protection does for one program. Riot Vanguard games, launchers and anti-cheat programs keep it on. Removing that exclusion turns CFG back on. Exclusions made before stay as they are: CFG off per game changes those."/>
+                    <Border Background="#0B0B0F" BorderBrush="#23232E" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,8,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <CheckBox x:Name="ChkDefAlsoExcludeFile" Grid.Row="0" Grid.Column="0" Content="Also exclude the .exe file itself" IsChecked="True" VerticalAlignment="Center" Margin="0,2,0,2"
+                                      ToolTip="Excluding a game executable makes Defender skip the files the game opens while it runs, but not the .exe file itself. With this ticked, the .exe file is excluded too, unless its folder already is."/>
+                            <CheckBox x:Name="ChkDefRemoveOnRestore" Grid.Row="0" Grid.Column="2" Content="Restore Everything also removes the exclusions ZeroHook added" VerticalAlignment="Center" Margin="0,2,0,2"
+                                      ToolTip="When ticked, Restore Everything on the first tab also removes the Windows Defender exclusions that were added through ZeroHook. Exclusions you added yourself are never removed."/>
+                            <CheckBox x:Name="ChkDefFolderAlsoExes" Grid.Row="1" Grid.Column="0" Content="Excluding a folder also excludes its game executables" VerticalAlignment="Center" Margin="0,2,0,2"
+                                      ToolTip="On by default. While ticked, + Exclude Folder on a library, Exclude All Libraries and + Folder on a game also exclude every .exe of each detected game in that folder, and removing such a folder's exclusion also removes those .exe exclusions. + Add Folder still adds only the folder."/>
+                            <CheckBox x:Name="ChkDefExesAlsoCfg" Content="Excluding a game executable also turns Control Flow Guard (CFG) off for it" Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" Margin="0,2,0,2"
+                                      ToolTip="Off by default. While ticked, excluding a detected game's .exe on this tab also turns Control Flow Guard off for that .exe only (from its next start). Riot Vanguard games, launchers and anti-cheat programs keep CFG on. Removing that exclusion turns CFG back on."/>
+                        </Grid>
+                    </Border>
                     </StackPanel>
 
                     <!-- Inline feedback banner -->
@@ -34065,7 +34278,7 @@ $ThemeResources
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <DockPanel Grid.Row="0" MinHeight="26" Margin="0,0,0,8">
                                     <Button x:Name="BtnDefRescanGames" DockPanel.Dock="Right" Content="Rescan Games" Height="26" FontSize="11.5" Padding="10,0"
                                             ToolTip="Look for installed Steam, Epic, GOG, EA, Ubisoft, Battle.net, Rockstar and Xbox games again"/>
                                     <TextBlock x:Name="TxtDefGamesHeader" Text="DETECTED GAMES &amp; LIBRARIES" FontSize="11.5" FontWeight="Bold"
@@ -34080,7 +34293,7 @@ $ThemeResources
                                     <Grid Grid.Column="0">
                                         <TextBox x:Name="TxtDefGameSearch" Height="30" FontSize="12.5" VerticalContentAlignment="Center" Padding="6,0,24,0"/>
                                         <TextBlock x:Name="TxtDefGameSearchHint" Text="Search detected games or libraries..." Foreground="#9CA3AF" FontSize="12"
-                                                   VerticalAlignment="Center" Margin="10,0,24,0" IsHitTestVisible="False"/>
+                                                   VerticalAlignment="Center" Margin="15,0,24,0" IsHitTestVisible="False"/>
                                         <Button x:Name="BtnDefGameSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
                                     </Grid>
                                     <ComboBox x:Name="CmbDefStoreFilter" Grid.Column="2" Height="30"/>
@@ -34092,14 +34305,14 @@ $ThemeResources
                         </Border>
 
                         <!-- Right pane: Active Windows Defender exclusions -->
-                        <Border Grid.Column="2" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="12">
+                        <Border x:Name="DefActivePane" Grid.Column="2" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="12">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <DockPanel Grid.Row="0" MinHeight="26" Margin="0,0,0,8">
                                     <TextBlock x:Name="TxtDefActiveHeader" Text="ACTIVE WINDOWS DEFENDER EXCLUSIONS" FontSize="11.5" FontWeight="Bold"
                                                Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </DockPanel>
@@ -34112,7 +34325,7 @@ $ThemeResources
                                     <Grid Grid.Column="0">
                                         <TextBox x:Name="TxtDefActiveSearch" Height="30" FontSize="12.5" VerticalContentAlignment="Center" Padding="6,0,24,0"/>
                                         <TextBlock x:Name="TxtDefActiveSearchHint" Text="Filter active exclusions..." Foreground="#9CA3AF" FontSize="12"
-                                                   VerticalAlignment="Center" Margin="10,0,24,0" IsHitTestVisible="False"/>
+                                                   VerticalAlignment="Center" Margin="15,0,24,0" IsHitTestVisible="False"/>
                                         <Button x:Name="BtnDefActiveSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear filter"/>
                                     </Grid>
                                     <ComboBox x:Name="CmbDefActiveFilter" Grid.Column="2" Height="30"/>
@@ -34215,9 +34428,9 @@ $ThemeResources
                     </Border>
                     <Grid Grid.Row="3">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="57*"/>
+                            <ColumnDefinition Width="52*"/>
                             <ColumnDefinition x:Name="ColIntChartGap" Width="10"/>
-                            <ColumnDefinition x:Name="ColIntChart" Width="43*"/>
+                            <ColumnDefinition x:Name="ColIntChart" Width="48*"/>
                         </Grid.ColumnDefinitions>
                         <Border Grid.Column="0" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="10">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -34273,6 +34486,7 @@ $ThemeResources
                                                 <TextBlock Text="3. Return here and test again -> Keep or 1-click Revert" FontSize="10.5" Foreground="#D4D4D8" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                             </StackPanel>
                                         </Border>
+                                        <StackPanel x:Name="IntRightPanel"/>
                                     </StackPanel>
                                 </ScrollViewer>
                             </Grid>
@@ -34318,8 +34532,10 @@ $ThemeResources
                                 <Button x:Name="BtnDiagTabMsi" Content="MSI Mode &amp; Interrupts" Height="26" Padding="13,0"/>
                             </StackPanel>
                         </Border>
+                        <Border DockPanel.Dock="Left" Width="1" Height="18" Background="#2D2D3A" Margin="12,0,2,0" VerticalAlignment="Center"/>
                         <Button x:Name="BtnDiagDiskWrites" DockPanel.Dock="Left" Content="Disk Writes" Height="30" Padding="13,0" Margin="10,0,0,0" VerticalAlignment="Center"
-                                ToolTip="Which programs write the most to your drives, since they started and right now, and how worn your SSDs are. Read-only."/>
+                                Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD" FontWeight="SemiBold"
+                                ToolTip="Opens the Disk Writes monitor window: which programs write the most to your drives and how worn your SSDs are. Read-only."/>
                         <TextBlock x:Name="TxtDiagModeNote" DockPanel.Dock="Right" Text="Read-only hardware &amp; OS checks - ZeroHook changes nothing here"
                                    FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
                     </DockPanel>
@@ -34339,9 +34555,13 @@ $ThemeResources
                                         <Button x:Name="BtnHcCopy" Content="Copy summary" Height="30" Padding="12,3" Margin="8,0,0,0"/>
                                     </StackPanel>
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                        <TextBlock x:Name="TxtHcSummary" Text="Open PC Diagnostics to run check..." FontSize="13" FontWeight="SemiBold" Foreground="#E4E4E7"/>
-                                        <TextBlock Text="Checks RAM speed (XMP/EXPO), monitor Hz, ReBAR, HAGS, GPU &amp; NVMe PCIe links, Windowed/VRR, Game Mode, Power Plan, mouse &amp; controller USB, audio output, Core isolation, CFG, FTH, WerSvc, Page file, Drive health and device drivers."
-                                                   FontSize="11.5" Foreground="{StaticResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        <DockPanel LastChildFill="True">
+                                            <WrapPanel x:Name="PnlHcFilterChips" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="TxtHcSummary" Text="Open PC Diagnostics to run check..." FontSize="13" FontWeight="SemiBold" Foreground="#E4E4E7" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock Text="Checks 20+ gaming PC settings: RAM, monitor Hz, PCIe, ReBAR, HAGS, VRR, Power Plan, USB, audio, security, storage &amp; drivers."
+                                                   FontSize="11.5" Foreground="{StaticResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="Checks RAM speed (XMP/EXPO), monitor Hz, ReBAR, HAGS, GPU &amp; NVMe PCIe links, Windowed/VRR, Game Mode, Power Plan, mouse &amp; controller USB, audio output, Core isolation, CFG, FTH, WerSvc, Page file, Drive health, Shader cache, Windows Search and device drivers."/>
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
@@ -34605,6 +34825,7 @@ $TxtDefActiveSearchHint= $Window.FindName("TxtDefActiveSearchHint")
 $BtnDefActiveSearchClear = $Window.FindName("BtnDefActiveSearchClear")
 $CmbDefActiveFilter    = $Window.FindName("CmbDefActiveFilter")
 $DefActivePanel        = $Window.FindName("DefActivePanel")
+$DefActivePane         = $Window.FindName("DefActivePane")
 $TabDefender           = $Window.FindName("TabDefender")
 $TabInterruptAffinity  = $Window.FindName("TabInterruptAffinity")
 $TabPcDiagnostics      = $Window.FindName("TabPcDiagnostics")
@@ -34613,7 +34834,9 @@ $BtnDiagTabHealth      = $Window.FindName("BtnDiagTabHealth")
 $BtnDiagTabMsi         = $Window.FindName("BtnDiagTabMsi")
 $BtnDiagDiskWrites     = $Window.FindName("BtnDiagDiskWrites")
 $PnlDiagHealth         = $Window.FindName("PnlDiagHealth")
+$PnlHcFilterChips      = $Window.FindName("PnlHcFilterChips")
 $PnlDiagMsi            = $Window.FindName("PnlDiagMsi")
+$IntRightPanel         = $Window.FindName("IntRightPanel")
 $TxtIntTopo            = $Window.FindName("TxtIntTopo")
 $TxtIntPlainIntro      = $Window.FindName("TxtIntPlainIntro")
 $TxtIntMeasureTip      = $Window.FindName("TxtIntMeasureTip")
@@ -34687,6 +34910,7 @@ $BtnDpcEndVersus       = $Window.FindName("BtnDpcEndVersus")
 $BtnDpcLiveInterrupts  = $Window.FindName("BtnDpcLiveInterrupts")
 $BtnDpcHistory         = $Window.FindName("BtnDpcHistory")
 $BtnDpcHotkey          = $Window.FindName("BtnDpcHotkey")
+$BtnDpcHowItWorks      = $Window.FindName("BtnDpcHowItWorks")
 $TxtDpcBaselineInfo    = $Window.FindName("TxtDpcBaselineInfo")
 $TxtMsiSummary         = $Window.FindName("TxtMsiSummary")
 $MsiPanel              = $Window.FindName("MsiPanel")
@@ -34865,9 +35089,13 @@ $BrushCyan   = Get-CachedBrush "#38BDF8"
 $BrushPurple = Get-CachedBrush "#C084FC"
 $BrushGray   = Get-CachedBrush "#D4D4D8"
 $BrushMuted  = Get-CachedBrush "#A1A1B0"
-$Script:ThicknessConverter = New-Object System.Windows.ThicknessConverter
+$Script:ThicknessConverter = [System.Windows.ThicknessConverter]::new()
+$Script:ThicknessCache     = @{}
 $Script:ZeroThickness      = [System.Windows.Thickness]::new(0)
-$Script:ConsolasFontFamily = New-Object System.Windows.Media.FontFamily("Consolas")
+$Script:Th1                = [System.Windows.Thickness]::new(1)
+$Script:Cr4                = [System.Windows.CornerRadius]::new(4)
+$Script:Cr8                = [System.Windows.CornerRadius]::new(8)
+$Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas")
 
 $Script:CurrentCategoryFilter = "ALL"
 $Script:SuppressFilterEvent = $false
@@ -36219,45 +36447,123 @@ function Add-SteamClientTipToLog {
 }
 
 function Refresh-HookProcessList {
-    $Script:HookListLoaded = $true
+    param([switch]$Async, [object[]]$PreloadedProcs = $null)
+    if ($Async -and $null -eq $PreloadedProcs) {
+        if ($Script:HookListLoading) { return }
+        $Script:HookListLoading = $true
+        $Script:SuppressHookProcessSelection = $true
+        try {
+            if ($CmbHookProcess.Items.Count -eq 0) {
+                $ph = [System.Windows.Controls.ComboBoxItem]::new()
+                $ph.Content = "Loading running windows..."
+                $ph.IsEnabled = $false
+                $ph.Tag = $null
+                [void]$CmbHookProcess.Items.Add($ph)
+                $CmbHookProcess.SelectedItem = $ph
+            }
+        } finally { $Script:SuppressHookProcessSelection = $false }
+        $ignList = @($IgnoredForegroundProcesses)
+        $selfPid = $PID
+        Start-UiAsyncJob -Slot "HookProcs" -TimeoutMs 15000 -ArgumentList @($ignList, $selfPid) -Work {
+            param($ignored, $myPid)
+            $ignSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($ig in @($ignored)) { if ($ig) { [void]$ignSet.Add([string]$ig) } }
+            $out = [System.Collections.Generic.List[object]]::new()
+            $all = @()
+            try { $all = @([System.Diagnostics.Process]::GetProcesses()) } catch { $all = @() }
+            try {
+                foreach ($p in $all) {
+                    if (-not $p -or $p.Id -eq $myPid) { continue }
+                    $mwh = [IntPtr]::Zero
+                    try { $mwh = $p.MainWindowHandle } catch { continue }
+                    if ($mwh -eq [IntPtr]::Zero) { continue }
+                    $pn = ""
+                    try { $pn = [string]$p.ProcessName } catch { continue }
+                    if ($ignSet.Contains($pn)) { continue }
+                    $pPath = ""
+                    try { $pPath = [string]$p.MainModule.FileName } catch { }
+                    $title = ""
+                    try { $title = [string]$p.MainWindowTitle } catch { }
+                    $stUtc = $null
+                    try { $stUtc = $p.StartTime.ToUniversalTime() } catch { }
+                    [void]$out.Add([PSCustomObject]@{ Id = [int]$p.Id; Name = $pn; Path = $pPath; Title = $title; StartedUtc = $stUtc })
+                }
+            } finally {
+                foreach ($ap in $all) { try { $ap.Dispose() } catch { } }
+            }
+            return ,@($out | Sort-Object Name, Id)
+        } -OnComplete {
+            param($res, $st)
+            $Script:HookListLoading = $false
+            if ($Script:WindowClosed) { return }
+            $arr = if ($res -is [array] -and $res.Count -eq 1 -and $res[0] -is [array]) { $res[0] } else { @($res) }
+            Refresh-HookProcessList -PreloadedProcs $arr
+        } -OnError {
+            param($err, $st)
+            $Script:HookListLoading = $false
+            if ($Script:WindowClosed) { return }
+            Refresh-HookProcessList
+        }
+        return
+    }
 
+    $Script:HookListLoaded = $true
     $Script:SuppressHookProcessSelection = $true
     try {
         $previousId = if ($CmbHookProcess.SelectedItem -and $CmbHookProcess.SelectedItem.Tag) { $CmbHookProcess.SelectedItem.Tag.Id } else { $null }
         $CmbHookProcess.Items.Clear()
-        $allProcs = @(Get-Process -ErrorAction SilentlyContinue)
-        try {
-            $procs = @($allProcs |
-                Where-Object {
-                    $_.Id -ne $PID -and
-                    $_.MainWindowHandle -ne 0 -and
-                    ($_.ProcessName -notin $IgnoredForegroundProcesses)
-                } |
-                Sort-Object ProcessName, Id)
-
-            foreach ($p in $procs) {
-                $pPath = $(try { [string]$p.Path } catch { "" })
-                # A detected game goes by its name in the game library, as on the Defender Exclusions tab and in the Game Mode
-                # list: games name their window in the language they run in. Other programs keep their window's title.
-                $label = [string]$p.MainWindowTitle
-                $game = if ($pPath) { Get-DetectedGameForPath -FilePath $pPath } else { $null }
-                if ($game -and $game.Name) { $label = [string]$game.Name }
-                $title = if ($label) { " - $label" } else { "" }
-                $item = New-Object System.Windows.Controls.ComboBoxItem
-                $item.Content = "$($p.ProcessName) (PID $($p.Id))$title"
-                # StartedUtc: Get-SelectedHookTarget compares it, so a row is never taken for another process that
-                # got the same process id after the listed one closed
-                $item.Tag = [PSCustomObject]@{
-                    Id         = [int]$p.Id
-                    Name       = [string]$p.ProcessName
-                    Path       = $pPath
-                    StartedUtc = $(try { $p.StartTime.ToUniversalTime() } catch { $null })
+        $rows = $null
+        if ($null -ne $PreloadedProcs) {
+            $rows = @($PreloadedProcs)
+        } else {
+            $ignSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($ig in @($IgnoredForegroundProcesses)) { if ($ig) { [void]$ignSet.Add([string]$ig) } }
+            $rowList = [System.Collections.Generic.List[object]]::new()
+            $allProcs = @()
+            try { $allProcs = @([System.Diagnostics.Process]::GetProcesses()) } catch { $allProcs = @() }
+            try {
+                foreach ($p in $allProcs) {
+                    if (-not $p -or $p.Id -eq $PID) { continue }
+                    $mwh = [IntPtr]::Zero
+                    try { $mwh = $p.MainWindowHandle } catch { continue }
+                    if ($mwh -eq [IntPtr]::Zero) { continue }
+                    $pn = ""
+                    try { $pn = [string]$p.ProcessName } catch { continue }
+                    if ($ignSet.Contains($pn)) { continue }
+                    $pPath = ""
+                    try { $pPath = [string]$p.MainModule.FileName } catch { }
+                    $mTitle = ""
+                    try { $mTitle = [string]$p.MainWindowTitle } catch { }
+                    $stUtc = $null
+                    try { $stUtc = $p.StartTime.ToUniversalTime() } catch { }
+                    [void]$rowList.Add([PSCustomObject]@{ Id = [int]$p.Id; Name = $pn; Path = $pPath; Title = $mTitle; StartedUtc = $stUtc })
                 }
-                [void]$CmbHookProcess.Items.Add($item)
-                if ($p.Id -eq $previousId) { $CmbHookProcess.SelectedItem = $item }
+            } finally {
+                foreach ($ap in $allProcs) { try { $ap.Dispose() } catch { } }
             }
-        } finally {
-            foreach ($ap in $allProcs) { try { $ap.Dispose() } catch { } }
+            $rows = @($rowList | Sort-Object Name, Id)
+        }
+
+        foreach ($r in $rows) {
+            $pPath = [string]$r.Path
+            # A detected game goes by its name in the game library, as on the Defender Exclusions tab and in the Game Mode
+            # list: games name their window in the language they run in. Other programs keep their window's title.
+            $label = [string]$r.Title
+            $game = if ($pPath) { Get-DetectedGameForPath -FilePath $pPath } else { $null }
+            if ($game -and $game.Name) { $label = [string]$game.Name }
+            $title = if ($label) { " - $label" } else { "" }
+            $item = [System.Windows.Controls.ComboBoxItem]::new()
+            $item.Content = "$($r.Name) (PID $($r.Id))$title"
+            # StartedUtc: Get-SelectedHookTarget compares it, so a row is never taken for another process that
+            # got the same process id after the listed one closed
+            $item.Tag = [PSCustomObject]@{
+                Id         = [int]$r.Id
+                Name       = [string]$r.Name
+                Path       = $pPath
+                StartedUtc = $r.StartedUtc
+            }
+            [void]$CmbHookProcess.Items.Add($item)
+            if ($r.Id -eq $previousId) { $CmbHookProcess.SelectedItem = $item }
         }
 
         # Nothing chosen yet: preselect a running game from a detected store folder, never just the first process
@@ -36276,14 +36582,16 @@ function Refresh-HookProcessList {
             }
         }
         if ($null -eq $CmbHookProcess.SelectedItem) {
-            $hint = New-Object System.Windows.Controls.ComboBoxItem
+            $hint = [System.Windows.Controls.ComboBoxItem]::new()
             $hint.Content = "Choose a game or program..."
             $hint.IsEnabled = $false
             $hint.Tag = $null
             [void]$CmbHookProcess.Items.Insert(0, $hint)
             $CmbHookProcess.SelectedItem = $hint
         }
-        Write-DiagnosticLog -Level "DEBUG" -Source "LIVEHOOK" -Message "Refreshed target process list -> $(@($CmbHookProcess.Items | Where-Object { $_.Tag }).Count) candidate window process(es)."
+        $candCnt = 0
+        foreach ($ci in $CmbHookProcess.Items) { if ($ci.Tag) { $candCnt++ } }
+        Write-DiagnosticLog -Level "DEBUG" -Source "LIVEHOOK" -Message "Refreshed target process list -> $candCnt candidate window process(es)."
     } finally {
         $Script:SuppressHookProcessSelection = $false
     }
@@ -37023,52 +37331,79 @@ function Render-HookOverviewPanel {
     $Panel.Children.Clear()
     $Script:HookOverviewGameModeUi = $null
 
+    $hasOptHookFn   = ($null -ne (Get-Command -Name 'Get-OptionalHookOptionName' -ErrorAction SilentlyContinue))
+    $hasFmtAcFn     = ($null -ne (Get-Command -Name 'Format-AntiCheatText' -ErrorAction SilentlyContinue))
+    $hasFmtSinceFn  = ($null -ne (Get-Command -Name 'Format-SinceStart' -ErrorAction SilentlyContinue))
+    $hasDispUserFn  = ($null -ne (Get-Command -Name 'Get-UserNameDisplayText' -ErrorAction SilentlyContinue))
+    $hasHideUserFn  = ($null -ne (Get-Command -Name 'Hide-Username' -ErrorAction SilentlyContinue))
+    $hasNounFn      = ($null -ne (Get-Command -Name 'Get-HookTargetNoun' -ErrorAction SilentlyContinue))
+    $hasGameRootFn  = ($null -ne (Get-Command -Name 'Get-GameRootForPath' -ErrorAction SilentlyContinue))
+    $hasLateBaseFn  = ($null -ne (Get-Command -Name 'Test-LoadedAfterBaseline' -ErrorAction SilentlyContinue))
+    $hasFmtFolderFn = ($null -ne (Get-Command -Name 'Format-HookModuleFolder' -ErrorAction SilentlyContinue))
+    $hasAmdOvlFn    = ($null -ne (Get-Command -Name 'Test-IsAmdOverlayItem' -ErrorAction SilentlyContinue))
+    $hasBonjourFn   = ($null -ne (Get-Command -Name 'Test-IsBonjourItem' -ErrorAction SilentlyContinue))
+    if ($null -eq $Script:ConsolasFontFamily) { $Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas") }
+    $th1Local = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $cr8Local = if ($null -ne $Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+    $cr5Local = [System.Windows.CornerRadius]::new(5)
+    $thZeroLocal = if ($null -ne $Script:ZeroThickness) { $Script:ZeroThickness } else { [System.Windows.Thickness]::new(0) }
+    $thPillPad = [System.Windows.Thickness]::new(8, 2, 8, 2)
+    $thBtnPad = [System.Windows.Thickness]::new(10, 1, 10, 1)
+
     $mkCard = {
         param([string]$Bg = "#08080C", [string]$Border = "#2D2D3A", [string]$Pad = "14,10", [string]$Margin = "0,0,0,10")
-        $b = New-Object System.Windows.Controls.Border
+        $b = [System.Windows.Controls.Border]::new()
         $b.Background = Get-CachedBrush $Bg
         $b.BorderBrush = Get-CachedBrush $Border
-        $b.BorderThickness = [System.Windows.Thickness]::new(1)
-        $b.CornerRadius = [System.Windows.CornerRadius]::new(8)
-        $p = $Pad -split ','
-        $b.Padding = if ($p.Count -eq 2) { [System.Windows.Thickness]::new([double]$p[0], [double]$p[1], [double]$p[0], [double]$p[1]) } else { [System.Windows.Thickness]::new([double]$p[0], [double]$p[1], [double]$p[2], [double]$p[3]) }
-        $m = $Margin -split ','
+        $b.BorderThickness = $th1Local
+        $b.CornerRadius = $cr8Local
+        $p = $Pad.Split(',')
+        $b.Padding = if ($p.Length -eq 2) { [System.Windows.Thickness]::new([double]$p[0], [double]$p[1], [double]$p[0], [double]$p[1]) } else { [System.Windows.Thickness]::new([double]$p[0], [double]$p[1], [double]$p[2], [double]$p[3]) }
+        $m = $Margin.Split(',')
         $b.Margin = [System.Windows.Thickness]::new([double]$m[0], [double]$m[1], [double]$m[2], [double]$m[3])
         return $b
     }
     $mkTxt = {
         param([string]$Text, [string]$Color = "#E4E4E7", [double]$Size = 12, [bool]$Bold = $false, [bool]$Wrap = $true, [string]$Margin = "0,0,0,0", [string]$Font = "")
-        $t = New-Object System.Windows.Controls.TextBlock
+        $t = [System.Windows.Controls.TextBlock]::new()
         $t.Text = $Text
         $t.Foreground = Get-CachedBrush $Color
         $t.FontSize = $Size
         if ($Bold) { $t.FontWeight = [System.Windows.FontWeights]::SemiBold }
         if ($Wrap) { $t.TextWrapping = [System.Windows.TextWrapping]::Wrap }
-        if ($Font) { $t.FontFamily = New-Object System.Windows.Media.FontFamily($Font) }
-        $m = $Margin -split ','
-        $t.Margin = [System.Windows.Thickness]::new([double]$m[0], [double]$m[1], [double]$m[2], [double]$m[3])
+        if ($Font) { $t.FontFamily = if ($Font -eq "Consolas") { $Script:ConsolasFontFamily } else { [System.Windows.Media.FontFamily]::new($Font) } }
+        if ($Margin -eq "0,0,0,0") {
+            $t.Margin = $thZeroLocal
+        } else {
+            $m = $Margin.Split(',')
+            $t.Margin = [System.Windows.Thickness]::new([double]$m[0], [double]$m[1], [double]$m[2], [double]$m[3])
+        }
         return $t
     }
     $mkPill = {
         param([string]$Text, [string]$Bg, [string]$Border, [string]$Fg, [string]$Margin = "0,0,0,0")
-        $pb = New-Object System.Windows.Controls.Border
+        $pb = [System.Windows.Controls.Border]::new()
         $pb.Background = Get-CachedBrush $Bg
         $pb.BorderBrush = Get-CachedBrush $Border
-        $pb.BorderThickness = [System.Windows.Thickness]::new(1)
-        $pb.CornerRadius = [System.Windows.CornerRadius]::new(5)
-        $pb.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
+        $pb.BorderThickness = $th1Local
+        $pb.CornerRadius = $cr5Local
+        $pb.Padding = $thPillPad
         $pb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $m = $Margin -split ','
-        $pb.Margin = [System.Windows.Thickness]::new([double]$m[0], [double]$m[1], [double]$m[2], [double]$m[3])
+        if ($Margin -eq "0,0,0,0") {
+            $pb.Margin = $thZeroLocal
+        } else {
+            $m = $Margin.Split(',')
+            $pb.Margin = [System.Windows.Thickness]::new([double]$m[0], [double]$m[1], [double]$m[2], [double]$m[3])
+        }
         $pb.Child = (& $mkTxt $Text $Fg 10.8 $true $false "0,0,0,0")
         return $pb
     }
     $mkBtn = {
         param([string]$Text, [string]$Bg = "#17171F", [string]$Border = "#3D3D4C", [string]$Fg = "#E4E4E7", [string]$Margin = "6,0,0,0", [string]$Tip = "")
-        $btn = New-Object System.Windows.Controls.Button
+        $btn = [System.Windows.Controls.Button]::new()
         $btn.Content = $Text
         $btn.Height = 24
-        $btn.Padding = [System.Windows.Thickness]::new(10, 1, 10, 1)
+        $btn.Padding = $thBtnPad
         $btn.FontSize = 11
         $btn.FontWeight = [System.Windows.FontWeights]::SemiBold
         $btn.Background = Get-CachedBrush $Bg
@@ -37076,7 +37411,7 @@ function Render-HookOverviewPanel {
         $btn.Foreground = Get-CachedBrush $Fg
         $btn.Cursor = [System.Windows.Input.Cursors]::Hand
         $btn.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $m = $Margin -split ','
+        $m = $Margin.Split(',')
         $btn.Margin = [System.Windows.Thickness]::new([double]$m[0], [double]$m[1], [double]$m[2], [double]$m[3])
         if ($Tip) { $btn.ToolTip = $Tip }
         return $btn
@@ -37099,7 +37434,7 @@ function Render-HookOverviewPanel {
             "BLOCKED"  { [PSCustomObject]@{ Text = "BLOCKED (restart game)"; Bg = "#2A2410"; Bd = "#854D0E"; Fg = "#FBBF24" } }
             "EXCLUDED" { [PSCustomObject]@{ Text = "EXCLUDED (kept)"; Bg = "#16161E"; Bd = "#3D3D4C"; Fg = "#A1A1AA" } }
             "OPTIONAL" {
-                $optName = if (Get-Command -Name 'Get-OptionalHookOptionName' -ErrorAction SilentlyContinue) { Get-OptionalHookOptionName $Path } else { "optional" }
+                $optName = if ($hasOptHookFn) { Get-OptionalHookOptionName $Path } else { "optional" }
                 [PSCustomObject]@{ Text = "KEPT ($optName off)"; Bg = "#16161E"; Bd = "#3D3D4C"; Fg = "#A1A1AA" }
             }
             default { $null }
@@ -37413,8 +37748,8 @@ function Render-HookOverviewPanel {
         return
     }
 
-    $acText = if (Get-Command -Name 'Format-AntiCheatText' -ErrorAction SilentlyContinue) { Format-AntiCheatText $Snapshot.AntiCheat } else { "" }
-    $sinceTxt = if ($Target.StartedUtc -and (Get-Command -Name 'Format-SinceStart' -ErrorAction SilentlyContinue)) { Format-SinceStart -StartedUtc $Target.StartedUtc } else { "" }
+    $acText = if ($hasFmtAcFn) { Format-AntiCheatText $Snapshot.AntiCheat } else { "" }
+    $sinceTxt = if ($Target.StartedUtc -and $hasFmtSinceFn) { Format-SinceStart -StartedUtc $Target.StartedUtc } else { "" }
     if ($MetaTextBlock) {
         $mp = @()
         if ($Snapshot.Bitness) { $mp += $Snapshot.Bitness }
@@ -37486,7 +37821,7 @@ function Render-HookOverviewPanel {
         }
         [void]$vSp.Children.Add((& $mkTxt $bodyTxt "#D4D4D8" 11.5 $false $true "0,4,0,0"))
         if ($Target.Path) {
-            $safePath = if (Get-Command -Name 'Get-UserNameDisplayText' -ErrorAction SilentlyContinue) { Get-UserNameDisplayText $Target.Path } elseif (Get-Command -Name 'Hide-Username' -ErrorAction SilentlyContinue) { Hide-Username $Target.Path } else { $Target.Path }
+            $safePath = if ($hasDispUserFn) { Get-UserNameDisplayText $Target.Path } elseif ($hasHideUserFn) { Hide-Username $Target.Path } else { $Target.Path }
             [void]$vSp.Children.Add((& $mkTxt $safePath "#B4B4C2" 10.5 $false $true "0,3,0,0"))
         }
         [void]$vGrid.Children.Add($vSp)
@@ -37498,8 +37833,8 @@ function Render-HookOverviewPanel {
     }
 
     # --- MODE 3: COMPACT 2-COLUMN SCANNED / WATCHING VIEW ---
-    $noun = if (Get-Command -Name 'Get-HookTargetNoun' -ErrorAction SilentlyContinue) { Get-HookTargetNoun -Path $Target.Path } else { "game" }
-    $gameRoot = if ($Snapshot.PSObject.Properties['GameRoot']) { $Snapshot.GameRoot } elseif (Get-Command -Name 'Get-GameRootForPath' -ErrorAction SilentlyContinue) { Get-GameRootForPath -GamePath $Target.Path } else { "" }
+    $noun = if ($hasNounFn) { Get-HookTargetNoun -Path $Target.Path } else { "game" }
+    $gameRoot = if ($Snapshot.PSObject.Properties['GameRoot']) { $Snapshot.GameRoot } elseif ($hasGameRootFn) { Get-GameRootForPath -GamePath $Target.Path } else { "" }
 
     $activePaths = [System.Collections.Generic.List[string]]::new()
     $activeLabels = [System.Collections.Generic.List[string]]::new()
@@ -37592,7 +37927,7 @@ function Render-HookOverviewPanel {
         [void]$vSp.Children.Add((& $mkTxt "Windows background recording is also on." "#FBBF24" 10.8 $false $true "0,2,0,0"))
     }
     if ($Target.Path) {
-        $safePath = if (Get-Command -Name 'Get-UserNameDisplayText' -ErrorAction SilentlyContinue) { Get-UserNameDisplayText $Target.Path } elseif (Get-Command -Name 'Hide-Username' -ErrorAction SilentlyContinue) { Hide-Username $Target.Path } else { $Target.Path }
+        $safePath = if ($hasDispUserFn) { Get-UserNameDisplayText $Target.Path } elseif ($hasHideUserFn) { Hide-Username $Target.Path } else { $Target.Path }
         [void]$vSp.Children.Add((& $mkTxt $safePath "#B4B4C2" 10.4 $false $true "0,3,0,0"))
     }
     [void]$vGrid.Children.Add($vSp)
@@ -37663,14 +37998,14 @@ function Render-HookOverviewPanel {
             if (-not ($isCollapsible -and $isMin) -and @($f.Modules).Count -gt 0) {
                 foreach ($m in $f.Modules) {
                     $short = if ($m.PSObject.Properties['ShortDescription']) { $m.ShortDescription } else { $m.Description }
-                    $lateSuffix = if (Get-Command -Name 'Test-LoadedAfterBaseline' -ErrorAction SilentlyContinue) { if (Test-LoadedAfterBaseline -Key $m.Key) { " (late load)" } else { "" } } else { "" }
-                    $folder = if (Get-Command -Name 'Format-HookModuleFolder' -ErrorAction SilentlyContinue) { Format-HookModuleFolder -Path $m.Path -GameRoot $gameRoot } else { [string]$m.Path }
+                    $lateSuffix = if ($hasLateBaseFn) { if (Test-LoadedAfterBaseline -Key $m.Key) { " (late load)" } else { "" } } else { "" }
+                    $folder = if ($hasFmtFolderFn) { Format-HookModuleFolder -Path $m.Path -GameRoot $gameRoot } else { [string]$m.Path }
                     $diskState = Get-HookDiskState -Path $m.Path -CategoryId $f.Id
                     $dPill = & $diskPillInfo $diskState $m.Path
 
-                    $mDp = New-Object System.Windows.Controls.DockPanel
+                    $mDp = [System.Windows.Controls.DockPanel]::new()
                     $mDp.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
-                    $actSp = New-Object System.Windows.Controls.StackPanel
+                    $actSp = [System.Windows.Controls.StackPanel]::new()
                     $actSp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
                     $actSp.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
                     [System.Windows.Controls.DockPanel]::SetDock($actSp, [System.Windows.Controls.Dock]::Right)
@@ -37687,12 +38022,12 @@ function Render-HookOverviewPanel {
                         [void]$actSp.Children.Add($bBlk)
                         [void]$actSp.Children.Add($bExc)
                     } elseif ($diskState -eq "OPTIONAL") {
-                        if ((Get-Command -Name 'Test-IsAmdOverlayItem' -ErrorAction SilentlyContinue) -and (Test-IsAmdOverlayItem $m.Path)) {
+                        if ($hasAmdOvlFn -and (Test-IsAmdOverlayItem $m.Path)) {
                             $bOn = & $mkBtn "Turn on" "#0D1722" "#1E4361" "#BAE6FD" "5,0,0,0" "Turn on AMD overlay blocking in ZeroHook (asks first)"
                             $bOn.Height = 22; $bOn.Tag = [string]$m.Path
                             $bOn.Add_Click({ param($s) $p = [string]$s.Tag; if ($p) { Invoke-UiAction "Turn on AMD overlay blocking from Live DLL Hooks" { Invoke-AmdOverlayOnFromLive -Path $p } } })
                             [void]$actSp.Children.Add($bOn)
-                        } elseif ((Get-Command -Name 'Test-IsBonjourItem' -ErrorAction SilentlyContinue) -and (Test-IsBonjourItem $m.Path)) {
+                        } elseif ($hasBonjourFn -and (Test-IsBonjourItem $m.Path)) {
                             $bOn = & $mkBtn "Turn on" "#0D1722" "#1E4361" "#BAE6FD" "5,0,0,0" "Turn on Bonjour blocking in ZeroHook (asks first)"
                             $bOn.Height = 22; $bOn.Tag = [string]$m.Path
                             $bOn.Add_Click({ param($s) $p = [string]$s.Tag; if ($p) { Invoke-UiAction "Turn on Bonjour blocking from Live DLL Hooks" { Invoke-BonjourOnFromLive -Path $p } } })
@@ -37701,7 +38036,7 @@ function Render-HookOverviewPanel {
                     }
                     if ($actSp.Children.Count -gt 0) { [void]$mDp.Children.Add($actSp) }
 
-                    $mInfo = New-Object System.Windows.Controls.StackPanel
+                    $mInfo = [System.Windows.Controls.StackPanel]::new()
                     $line1 = "$($m.Name)"
                     if (-not [string]::IsNullOrWhiteSpace($short)) { $line1 += "  -  $short" }
                     [void]$mInfo.Children.Add((& $mkTxt $line1 "#F4F4F5" 11 $true $true "0,0,0,0" "Consolas"))
@@ -37754,32 +38089,56 @@ function Render-HookOverviewPanel {
         $gcSumTb.Visibility = if ($gcExp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
         [void]$gcSp.Children.Add($gcSumTb)
 
-        $gcListPanel = New-Object System.Windows.Controls.StackPanel
+        $gcListPanel = [System.Windows.Controls.StackPanel]::new()
         $gcListPanel.Visibility = if ($gcExp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $gcListPanel.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
-        $gi2 = 0
-        foreach ($gf in $gameFindings) {
-            $gw = New-Object System.Windows.Controls.Border
-            if ($gi2 -gt 0) {
-                $gw.BorderBrush = Get-CachedBrush "#23232E"; $gw.BorderThickness = [System.Windows.Thickness]::new(0, 1, 0, 0)
-                $gw.Padding = [System.Windows.Thickness]::new(0, 4, 0, 0); $gw.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+        $populateGcList = {
+            param($TargetPanel, $FindingsList)
+            if ($null -eq $Script:ConsolasFontFamily) { $Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas") }
+            $divBrush = Get-CachedBrush "#23232E"
+            $hdrBrush = Get-CachedBrush "#D4D4D8"
+            $itmBrush = Get-CachedBrush "#B4B4C2"
+            $thDiv    = [System.Windows.Thickness]::new(0, 1, 0, 0)
+            $thPadM   = [System.Windows.Thickness]::new(0, 4, 0, 0)
+            $thHdrM   = [System.Windows.Thickness]::new(0, 0, 0, 2)
+            $thItmM   = [System.Windows.Thickness]::new(8, 1, 0, 0)
+            $gi2 = 0
+            foreach ($gf in @($FindingsList)) {
+                $gw = [System.Windows.Controls.Border]::new()
+                if ($gi2 -gt 0) {
+                    $gw.BorderBrush = $divBrush; $gw.BorderThickness = $thDiv
+                    $gw.Padding = $thPadM; $gw.Margin = $thPadM
+                }
+                $gi2++
+                $gInner = [System.Windows.Controls.StackPanel]::new()
+                $mc2 = @($gf.Modules).Count
+                $gt = [System.Windows.Controls.TextBlock]::new()
+                $gt.Text = "$($gf.Label) ($mc2 file$(if ($mc2 -ne 1) { 's' }))"
+                $gt.Foreground = $hdrBrush; $gt.FontSize = 11.2; $gt.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $gt.TextWrapping = [System.Windows.TextWrapping]::Wrap; $gt.Margin = $thHdrM
+                [void]$gInner.Children.Add($gt)
+                foreach ($gm2 in @($gf.Modules)) {
+                    $gs = if ($gm2.PSObject.Properties['ShortDescription']) { $gm2.ShortDescription } else { $gm2.Description }
+                    $mt = [System.Windows.Controls.TextBlock]::new()
+                    $mt.Text = "$($gm2.Name)$(if (-not [string]::IsNullOrWhiteSpace($gs)) { " - $gs" })"
+                    $mt.Foreground = $itmBrush; $mt.FontSize = 10.5; $mt.FontFamily = $Script:ConsolasFontFamily
+                    $mt.TextWrapping = [System.Windows.TextWrapping]::Wrap; $mt.Margin = $thItmM
+                    [void]$gInner.Children.Add($mt)
+                }
+                $gw.Child = $gInner
+                [void]$TargetPanel.Children.Add($gw)
             }
-            $gi2++
-            $gInner = New-Object System.Windows.Controls.StackPanel
-            [void]$gInner.Children.Add((& $mkTxt "$($gf.Label) ($(@($gf.Modules).Count) file$(if (@($gf.Modules).Count -ne 1) { 's' }))" "#D4D4D8" 11.2 $true $true "0,0,0,2"))
-            foreach ($gm2 in @($gf.Modules)) {
-                $gs = if ($gm2.PSObject.Properties['ShortDescription']) { $gm2.ShortDescription } else { $gm2.Description }
-                $gLine = "$($gm2.Name)$(if (-not [string]::IsNullOrWhiteSpace($gs)) { " - $gs" })"
-                [void]$gInner.Children.Add((& $mkTxt $gLine "#B4B4C2" 10.5 $false $true "8,1,0,0" "Consolas"))
-            }
-            $gw.Child = $gInner
-            [void]$gcListPanel.Children.Add($gw)
         }
-        $gcBtn.Tag = [PSCustomObject]@{ Panel = $gcListPanel; Summary = $gcSumTb }
+        if ($gcExp) { & $populateGcList $gcListPanel $gameFindings }
+        $gcBtn.Tag = [PSCustomObject]@{ Panel = $gcListPanel; Summary = $gcSumTb; Findings = $gameFindings; Built = [bool]$gcExp; PopulateCb = $populateGcList }
         $gcBtn.Add_Click({
             param($s)
             $tg = $s.Tag; if (-not $tg) { return }
             $openNow = ($tg.Panel.Visibility -eq [System.Windows.Visibility]::Visible)
+            if (-not $openNow -and -not $tg.Built) {
+                & $tg.PopulateCb $tg.Panel $tg.Findings
+                $tg.Built = $true
+            }
             $Script:HookOverviewGameComponentsExpanded = (-not $openNow)
             $tg.Panel.Visibility = if ($openNow) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
             $tg.Summary.Visibility = if ($openNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -38791,8 +39150,18 @@ function Invoke-AutoAttachStep {
             if (-not $Script:AutoAttachKnownPids.Contains($p.Id)) {
                 [void]$Script:AutoAttachKnownPids.Add($p.Id)
                 if ($p.ProcessName -in $IgnoredForegroundProcesses -or $p.ProcessName -in $LauncherProcesses -or $p.ProcessName -match $AutoAttachSkipPattern) { continue }
-                $path = try { [string]$p.Path } catch { "" }
+                $path = ""
+                $accessDenied = $false
+                try {
+                    $path = [string]$p.Path
+                } catch [System.ComponentModel.Win32Exception] {
+                    if ($_.Exception.NativeErrorCode -eq 5) { $accessDenied = $true }
+                } catch { }
                 if (-not $path) {
+                    if ($accessDenied) {
+                        if ($Script:AutoAttachPathTries.Count -gt 0) { $Script:AutoAttachPathTries.Remove($p.Id) }
+                        continue
+                    }
                     # Not readable (yet): not marked as looked at until the limit is reached, so a game caught in its
                     # first moment is found at one of the next checks. System processes never get a path and stop
                     # being asked after the limit.
@@ -38997,7 +39366,7 @@ $OverlayApps = @(
 
 function New-UiText {
     param([string]$Text, [object]$Color = "#D4D4D8", [double]$Size = 12.5, [switch]$Bold, [switch]$Mono, [string]$Margin = "0")
-    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb = [System.Windows.Controls.TextBlock]::new()
     $tb.Text = $Text
     $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
     $tb.FontSize = $Size
@@ -39006,25 +39375,36 @@ function New-UiText {
     # Invariant: ConvertFromString follows the PC's regional format, and where the decimal separator is a comma
     # (de-DE, fr-FR, pl-PL...) WPF expects ';' between the numbers, so "6,10,6,6" threw a FormatException
     if ($Margin -eq "0") {
-        $tb.Margin = $Script:ZeroThickness
+        $tb.Margin = if ($null -ne $Script:ZeroThickness) { $Script:ZeroThickness } else { [System.Windows.Thickness]::new(0) }
     } else {
-        $tb.Margin = $Script:ThicknessConverter.ConvertFromInvariantString($Margin)
+        if ($null -eq $Script:ThicknessCache) { $Script:ThicknessCache = @{} }
+        if ($Script:ThicknessCache.ContainsKey($Margin)) {
+            $tb.Margin = $Script:ThicknessCache[$Margin]
+        } else {
+            if ($null -eq $Script:ThicknessConverter) { $Script:ThicknessConverter = [System.Windows.ThicknessConverter]::new() }
+            $thVal = $Script:ThicknessConverter.ConvertFromInvariantString($Margin)
+            $Script:ThicknessCache[$Margin] = $thVal
+            $tb.Margin = $thVal
+        }
     }
     $tb.Foreground = if ($Color -is [string]) { Get-CachedBrush $Color } else { $Color }
     if ($Bold) { $tb.FontWeight = [System.Windows.FontWeights]::Bold }
-    if ($Mono) { $tb.FontFamily = $Script:ConsolasFontFamily }
+    if ($Mono) {
+        if ($null -eq $Script:ConsolasFontFamily) { $Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas") }
+        $tb.FontFamily = $Script:ConsolasFontFamily
+    }
     return $tb
 }
 
 function New-UiPill {
     param([string]$Text, [string]$Background, [object]$Foreground, [double]$Width = 120, [double]$MinWidth = 0)
-    $pill = New-Object System.Windows.Controls.Border
-    $pill.CornerRadius = New-Object System.Windows.CornerRadius(4)
+    $pill = [System.Windows.Controls.Border]::new()
+    $pill.CornerRadius = if ($null -ne $Script:Cr4) { $Script:Cr4 } else { [System.Windows.CornerRadius]::new(4) }
     if ($Width -gt 0) {
-        $pill.Padding = New-Object System.Windows.Thickness(0, 2, 0, 2)
+        $pill.Padding = [System.Windows.Thickness]::new(0, 2, 0, 2)
         $pill.Width = $Width
     } else {
-        $pill.Padding = New-Object System.Windows.Thickness(9, 2, 9, 2)
+        $pill.Padding = [System.Windows.Thickness]::new(9, 2, 9, 2)
         if ($MinWidth -gt 0) { $pill.MinWidth = $MinWidth }
     }
     $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -39045,7 +39425,7 @@ function New-UiPill {
         default   { "#3D3D4C" }
     }
     $pill.BorderBrush = Get-CachedBrush $borderHex
-    $pill.BorderThickness = New-Object System.Windows.Thickness(1)
+    $pill.BorderThickness = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
     # Not "$text": variable names ignore case, so it would be the [string]$Text parameter
     $label = New-UiText -Text $Text -Color $Foreground -Size 10 -Bold
     $label.TextAlignment = [System.Windows.TextAlignment]::Center
@@ -39056,17 +39436,17 @@ function New-UiPill {
 # Adds a titled card to a panel and returns the card's content panel
 function Add-UiCard {
     param($Panel, [string]$Title, [object]$Pill = $null)
-    $card = New-Object System.Windows.Controls.Border
+    $card = [System.Windows.Controls.Border]::new()
     $card.Background = Get-CachedBrush "#0F0F14"
     $card.BorderBrush = Get-CachedBrush "#2D2D3A"
-    $card.BorderThickness = New-Object System.Windows.Thickness(1)
-    $card.CornerRadius = New-Object System.Windows.CornerRadius(8)
-    $card.Padding = New-Object System.Windows.Thickness(12, 12, 12, 12)
-    $card.Margin = New-Object System.Windows.Thickness(0, 0, 8, 8)
-    $body = New-Object System.Windows.Controls.StackPanel
-    $head = New-Object System.Windows.Controls.DockPanel
+    $card.BorderThickness = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $card.CornerRadius = if ($null -ne $Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+    $card.Padding = [System.Windows.Thickness]::new(12, 12, 12, 12)
+    $card.Margin = [System.Windows.Thickness]::new(0, 0, 8, 8)
+    $body = [System.Windows.Controls.StackPanel]::new()
+    $head = [System.Windows.Controls.DockPanel]::new()
     $head.LastChildFill = $true
-    $head.Margin = New-Object System.Windows.Thickness(0, 0, 0, 4)
+    $head.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
     if ($Pill) {
         [System.Windows.Controls.DockPanel]::SetDock($Pill, [System.Windows.Controls.Dock]::Right)
         [void]$head.Children.Add($Pill)
@@ -39091,34 +39471,88 @@ function New-GuideStatePill {
 # wrapped line stays lined up under its text. With -Term the line starts with that term in bold.
 function New-GuideLine {
     param([string]$Text, [string]$Term = "")
-    $grid = New-Object System.Windows.Controls.Grid
-    $grid.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
-    $markCol = New-Object System.Windows.Controls.ColumnDefinition
+    $grid = [System.Windows.Controls.Grid]::new()
+    $grid.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    $markCol = [System.Windows.Controls.ColumnDefinition]::new()
     $markCol.Width = [System.Windows.GridLength]::new(18)
-    $textCol = New-Object System.Windows.Controls.ColumnDefinition
+    $textCol = [System.Windows.Controls.ColumnDefinition]::new()
     $textCol.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
     [void]$grid.ColumnDefinitions.Add($markCol)
     [void]$grid.ColumnDefinitions.Add($textCol)
     $mark = [string][char]0x2022
     if (-not $Term -and $Text -match '^(\d+)\.\s+(.+)$') { $mark = "$($Matches[1])."; $Text = $Matches[2] }
     $markTb = New-UiText -Text $mark -Color "#A1A1B0"
+    $markTb.LineHeight = 18
+    $markTb.LineStackingStrategy = [System.Windows.LineStackingStrategy]::BlockLineHeight
     $lineTb = New-UiText -Text ""
+    $lineTb.LineHeight = 18
+    $lineTb.LineStackingStrategy = [System.Windows.LineStackingStrategy]::BlockLineHeight
     $lineTb.Inlines.Clear()
     if ($Term) {
-        $termRun = New-Object System.Windows.Documents.Run("$Term ")
+        $termRun = [System.Windows.Documents.Run]::new("$Term ")
         $termRun.FontWeight = [System.Windows.FontWeights]::SemiBold
         $termRun.Foreground = Get-CachedBrush "#FFFFFF"
         [void]$lineTb.Inlines.Add($termRun)
     }
-    [void]$lineTb.Inlines.Add((New-Object System.Windows.Documents.Run($Text)))
+    [void]$lineTb.Inlines.Add([System.Windows.Documents.Run]::new($Text))
     [System.Windows.Controls.Grid]::SetColumn($markTb, 0)
     [System.Windows.Controls.Grid]::SetColumn($lineTb, 1)
     [void]$grid.Children.Add($markTb)
     [void]$grid.Children.Add($lineTb)
+    $grid.Tag = [PSCustomObject]@{ Kind = "GuideLine"; Term = $Term; Text = $Text; TextBlock = $lineTb; SearchText = "$Term $Text"; LastHighlightQuery = "" }
     return $grid
 }
 
-# Recessed code well for monospace file, folder and DLL lists inside Guide cards
+# Re-renders a GuideLine's TextBlock runs, optionally highlighting case-insensitive matches of $Query in sky blue.
+function Set-GuideLineHighlight {
+    param($LineMeta, [string]$Query = "")
+    if (-not $LineMeta -or -not $LineMeta.TextBlock) { return }
+    if ($LineMeta.PSObject.Properties['LastHighlightQuery'] -and [string]$LineMeta.LastHighlightQuery -ceq $Query) { return }
+    if ($LineMeta.PSObject.Properties['LastHighlightQuery']) { $LineMeta.LastHighlightQuery = $Query }
+    $tb = $LineMeta.TextBlock
+    $tb.Inlines.Clear()
+    $hiBrush = Get-CachedBrush "#38BDF8"
+    $whiteBrush = Get-CachedBrush "#FFFFFF"
+    $addWithHighlight = {
+        param([string]$Str, [bool]$IsBold, $BaseBrush)
+        if (-not $Str) { return }
+        if (-not $Query) {
+            $r = [System.Windows.Documents.Run]::new($Str)
+            if ($IsBold) { $r.FontWeight = [System.Windows.FontWeights]::SemiBold }
+            if ($BaseBrush) { $r.Foreground = $BaseBrush }
+            [void]$tb.Inlines.Add($r)
+            return
+        }
+        $pos = 0
+        $qLen = $Query.Length
+        while ($pos -lt $Str.Length) {
+            $idx = $Str.IndexOf($Query, $pos, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($idx -lt 0) {
+                $r = [System.Windows.Documents.Run]::new($Str.Substring($pos))
+                if ($IsBold) { $r.FontWeight = [System.Windows.FontWeights]::SemiBold }
+                if ($BaseBrush) { $r.Foreground = $BaseBrush }
+                [void]$tb.Inlines.Add($r)
+                break
+            }
+            if ($idx -gt $pos) {
+                $r = [System.Windows.Documents.Run]::new($Str.Substring($pos, $idx - $pos))
+                if ($IsBold) { $r.FontWeight = [System.Windows.FontWeights]::SemiBold }
+                if ($BaseBrush) { $r.Foreground = $BaseBrush }
+                [void]$tb.Inlines.Add($r)
+            }
+            $rh = [System.Windows.Documents.Run]::new($Str.Substring($idx, $qLen))
+            $rh.FontWeight = [System.Windows.FontWeights]::Bold
+            $rh.Foreground = $hiBrush
+            [void]$tb.Inlines.Add($rh)
+            $pos = $idx + $qLen
+        }
+    }
+    if ($LineMeta.Term) { & $addWithHighlight "$($LineMeta.Term) " $true $whiteBrush }
+    & $addWithHighlight $LineMeta.Text $false $null
+}
+
+# Recessed code well for monospace file, folder and DLL lists inside Guide cards.
+# Long lists (> 220 chars or >= 4 lines) collapse behind a Show list toggle so dense reference tabs stay clean.
 function New-GuideDetailWell {
     param([string]$Detail)
     $well = New-Object System.Windows.Controls.Border
@@ -39127,24 +39561,217 @@ function New-GuideDetailWell {
     $well.BorderThickness = New-Object System.Windows.Thickness(1)
     $well.CornerRadius = New-Object System.Windows.CornerRadius(5)
     $well.Padding = New-Object System.Windows.Thickness(12, 8, 12, 8)
-    $well.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
-    $well.Child = New-UiText -Text $Detail -Color "#B4B4C2" -Size 11.5 -Mono
-    return $well
+    $well.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
+    $tb = New-UiText -Text $Detail -Color "#B4B4C2" -Size 11.5 -Mono
+    $tb.LineHeight = 18
+    $well.Child = $tb
+    $lineArr = @($Detail -split "\r?\n" | Where-Object { $_.Trim().Length -gt 0 })
+    if ($Detail.Length -le 220 -and $lineArr.Count -lt 4) {
+        $well.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+        $well.Tag = [PSCustomObject]@{ Kind = "GuideWellPlain"; SearchText = $Detail }
+        return $well
+    }
+    $wrap = New-Object System.Windows.Controls.StackPanel
+    $wrap.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+    $chevDown = [string][char]0x25BE
+    $chevUp   = [string][char]0x25B4
+    $countNote = if ($lineArr.Count -ge 4) { "$($lineArr.Count) lines" } else { "$($Detail.Length) chars" }
+    $showLabel = "Show list ($countNote) $chevDown"
+    $hideLabel = "Hide list $chevUp"
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Content = $showLabel
+    $btn.Height = 24
+    $btn.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+    $btn.FontSize = 11.5
+    $btn.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+    $btn.Background = Get-CachedBrush "#0D1722"
+    $btn.BorderBrush = Get-CachedBrush "#1E4361"
+    $btn.Foreground = Get-CachedBrush "#BAE6FD"
+    $btn.Cursor = [System.Windows.Input.Cursors]::Hand
+    $well.Visibility = [System.Windows.Visibility]::Collapsed
+    $meta = [PSCustomObject]@{
+        Kind       = "GuideWell"
+        Well       = $well
+        Button     = $btn
+        ShowLabel  = $showLabel
+        HideLabel  = $hideLabel
+        Expanded   = $false
+        SearchText = $Detail
+    }
+    $btn.Tag = $meta
+    $btn.Add_Click({
+        param($s)
+        $m = $s.Tag
+        $m.Expanded = (-not $m.Expanded)
+        $m.Well.Visibility = if ($m.Expanded) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $m.Button.Content = if ($m.Expanded) { $m.HideLabel } else { $m.ShowLabel }
+    })
+    $wrap.Tag = $meta
+    [void]$wrap.Children.Add($btn)
+    [void]$wrap.Children.Add($well)
+    return $wrap
+}
+
+function Set-GuideCardExpanded {
+    param($CardMeta, [bool]$Expanded, [switch]$Quiet)
+    if (-not $CardMeta) { return }
+    $CardMeta.Collapsed = (-not $Expanded)
+    $chevDown  = [string][char]0x25BE
+    $chevRight = [string][char]0x25B8
+    if ($CardMeta.Chevron) { $CardMeta.Chevron.Text = if ($Expanded) { $chevDown } else { $chevRight } }
+    if ($CardMeta.BodyHost) { $CardMeta.BodyHost.Visibility = if ($Expanded) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+    if ($CardMeta.SummaryBlock) {
+        $showSum = (-not $Expanded) -and (-not [string]::IsNullOrWhiteSpace($CardMeta.Summary))
+        $CardMeta.SummaryBlock.Visibility = if ($showSum) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+    if (-not $Quiet -and $CardMeta.OnToggle) { & $CardMeta.OnToggle }
+}
+
+function Add-GuideSectionHeading {
+    param($Panel, [string]$Text, [string]$Margin = "2,10,6,6")
+    $tb = New-UiText -Text $Text.ToUpperInvariant() -Color "#8A8A9A" -Size 10.5 -Bold -Margin $Margin
+    $tb.Tag = "__GUIDE_SECTION__"
+    [void]$Panel.Children.Add($tb)
+    return $tb
+}
+
+# Builds a collapsible accordion Guide card (when $Script:GuideAccordionActive is $true) or plain card otherwise.
+function New-GuideAccordionCard {
+    param($Panel, [string]$Title, [string]$Summary = "", [object]$Pill = $null, [bool]$StartExpanded = $false)
+    if (-not $Script:GuideAccordionActive) {
+        return (Add-UiCard -Panel $Panel -Title $Title -Pill $Pill)
+    }
+    $card = New-Object System.Windows.Controls.Border
+    $card.Background = Get-CachedBrush "#0F0F14"
+    $card.BorderBrush = Get-CachedBrush "#2D2D3A"
+    $card.BorderThickness = New-Object System.Windows.Thickness(1)
+    $card.CornerRadius = New-Object System.Windows.CornerRadius(8)
+    $card.Padding = New-Object System.Windows.Thickness(12, 10, 12, 10)
+    $card.Margin = New-Object System.Windows.Thickness(0, 0, 8, 8)
+
+    $outer = New-Object System.Windows.Controls.StackPanel
+    $hdrWrap = New-Object System.Windows.Controls.Border
+    $hdrWrap.Background = [System.Windows.Media.Brushes]::Transparent
+    $hdrWrap.Cursor = [System.Windows.Input.Cursors]::Hand
+    $hdrStack = New-Object System.Windows.Controls.StackPanel
+
+    $head = New-Object System.Windows.Controls.DockPanel
+    $head.LastChildFill = $true
+    if ($Pill) {
+        [System.Windows.Controls.DockPanel]::SetDock($Pill, [System.Windows.Controls.Dock]::Right)
+        [void]$head.Children.Add($Pill)
+    }
+    $chev = New-Object System.Windows.Controls.TextBlock
+    $chev.Text = if ($StartExpanded) { [string][char]0x25BE } else { [string][char]0x25B8 }
+    $chev.Width = 18
+    $chev.FontSize = 12
+    $chev.Foreground = Get-CachedBrush "#9CA3AF"
+    $chev.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [System.Windows.Controls.DockPanel]::SetDock($chev, [System.Windows.Controls.Dock]::Left)
+    [void]$head.Children.Add($chev)
+
+    $headTitle = New-UiText -Text $Title -Color "#FFFFFF" -Size 13.5 -Bold
+    $headTitle.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [void]$head.Children.Add($headTitle)
+    [void]$hdrStack.Children.Add($head)
+
+    $cleanSum = if ($Summary) { ($Summary -replace '\s+', ' ').Trim() } else { "" }
+    $sumTb = New-Object System.Windows.Controls.TextBlock
+    $sumTb.Text = $cleanSum
+    $sumTb.Foreground = Get-CachedBrush "#9A9AA8"
+    $sumTb.FontSize = 11.5
+    $sumTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+    $sumTb.Margin = New-Object System.Windows.Thickness(18, 4, 4, 0)
+    $sumTb.Visibility = if ((-not $StartExpanded) -and $cleanSum) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    [void]$hdrStack.Children.Add($sumTb)
+
+    $hdrWrap.Child = $hdrStack
+    [void]$outer.Children.Add($hdrWrap)
+
+    $bodyHost = New-Object System.Windows.Controls.StackPanel
+    $bodyHost.Margin = New-Object System.Windows.Thickness(18, 4, 0, 2)
+    $bodyHost.Visibility = if ($StartExpanded) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    [void]$outer.Children.Add($bodyHost)
+
+    $showAllBtn = New-Object System.Windows.Controls.Button
+    $showAllBtn.Content = "Show all items"
+    $showAllBtn.Height = 24
+    $showAllBtn.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
+    $showAllBtn.Margin = New-Object System.Windows.Thickness(18, 6, 0, 0)
+    $showAllBtn.FontSize = 11
+    $showAllBtn.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+    $showAllBtn.Background = Get-CachedBrush "#14141C"
+    $showAllBtn.BorderBrush = Get-CachedBrush "#2D2D3A"
+    $showAllBtn.Foreground = Get-CachedBrush "#BAE6FD"
+    $showAllBtn.Visibility = [System.Windows.Visibility]::Collapsed
+    [void]$outer.Children.Add($showAllBtn)
+
+    $card.Child = $outer
+
+    $pillOn = $null
+    if ($Pill -and $Pill.Child -and $Pill.Child.Text) {
+        if ($Pill.Child.Text -eq "ON") { $pillOn = $true }
+        elseif ($Pill.Child.Text -eq "OFF") { $pillOn = $false }
+    }
+    $meta = [PSCustomObject]@{
+        Kind             = "GuideCard"
+        Card             = $card
+        Title            = $Title
+        Summary          = $cleanSum
+        Chevron          = $chev
+        SummaryBlock     = $sumTb
+        BodyHost         = $bodyHost
+        ShowAllBtn       = $showAllBtn
+        Collapsed        = (-not $StartExpanded)
+        DefaultCollapsed = (-not $StartExpanded)
+        PillOn           = $pillOn
+        OnThisPc         = if ($null -ne $Script:GuideCardOnThisPc) { [bool]$Script:GuideCardOnThisPc } else { $true }
+        OnToggle         = $Script:GuideCardToggleCb
+        SearchText       = ""
+    }
+    $card.Tag = $meta
+    $hdrWrap.Tag = $meta
+    $showAllBtn.Tag = $meta
+    $hdrWrap.Add_MouseLeftButtonUp({
+        param($s, $e)
+        $m = $s.Tag
+        Set-GuideCardExpanded -CardMeta $m -Expanded ([bool]$m.Collapsed)
+        $e.Handled = $true
+    })
+    $showAllBtn.Add_Click({
+        param($s)
+        $m = $s.Tag
+        foreach ($kid in $m.BodyHost.Children) { $kid.Visibility = [System.Windows.Visibility]::Visible }
+        $s.Visibility = [System.Windows.Visibility]::Collapsed
+    })
+    [void]$Panel.Children.Add($card)
+    return $bodyHost
 }
 
 # A card in the Guide. One line is shown as a paragraph, more lines as a bulleted (or numbered) list.
 function Add-GuideCard {
     param($Panel, [string]$Title, [string[]]$Lines, [string]$Detail = "", [object]$Pill = $null)
-    $body = Add-UiCard -Panel $Panel -Title $Title -Pill $Pill
-    if (@($Lines).Count -eq 1) { [void]$body.Children.Add((New-UiText -Text $Lines[0] -Margin "0,4,0,0")) }
-    else { foreach ($line in $Lines) { [void]$body.Children.Add((New-GuideLine -Text $line)) } }
+    $startOpen = [bool]$Script:GuideDefaultExpanded
+    $sum = if (@($Lines).Count -gt 0) { [string]$Lines[0] } elseif ($Detail) { [string]$Detail } else { "" }
+    $body = New-GuideAccordionCard -Panel $Panel -Title $Title -Summary $sum -Pill $Pill -StartExpanded $startOpen
+    if (@($Lines).Count -eq 1) {
+        $p = New-UiText -Text $Lines[0] -Margin "0,4,0,0"
+        $p.LineHeight = 18
+        $p.LineStackingStrategy = [System.Windows.LineStackingStrategy]::BlockLineHeight
+        $p.Tag = [PSCustomObject]@{ Kind = "GuideLine"; Term = ""; Text = [string]$Lines[0]; TextBlock = $p; SearchText = [string]$Lines[0] }
+        [void]$body.Children.Add($p)
+    } else {
+        foreach ($line in $Lines) { [void]$body.Children.Add((New-GuideLine -Text $line)) }
+    }
     if ($Detail) { [void]$body.Children.Add((New-GuideDetailWell -Detail $Detail)) }
 }
 
 # A card whose lines each start with a term in bold. $Pairs holds each term followed by its text.
 function Add-GuideTerms {
     param($Panel, [string]$Title, [string[]]$Pairs, [string]$Detail = "", [object]$Pill = $null)
-    $body = Add-UiCard -Panel $Panel -Title $Title -Pill $Pill
+    $startOpen = [bool]$Script:GuideDefaultExpanded
+    $sum = if (@($Pairs).Count -ge 2) { "$($Pairs[0]) $($Pairs[1])" } elseif ($Detail) { [string]$Detail } else { "" }
+    $body = New-GuideAccordionCard -Panel $Panel -Title $Title -Summary $sum -Pill $Pill -StartExpanded $startOpen
     for ($i = 0; $i + 1 -lt $Pairs.Count; $i += 2) { [void]$body.Children.Add((New-GuideLine -Term $Pairs[$i] -Text $Pairs[$i + 1])) }
     if ($Detail) { [void]$body.Children.Add((New-GuideDetailWell -Detail $Detail)) }
 }
@@ -39200,11 +39827,21 @@ function Update-GuideFlowChart {
 }
 
 function Show-AboutInfoWindow {
+    param([switch]$Modeless)
+    if ($Modeless -and $Script:GuideWindow -and $Script:GuideWindow.IsLoaded) {
+        try {
+            if ($Script:GuideWindow.WindowState -eq [System.Windows.WindowState]::Minimized) {
+                $Script:GuideWindow.WindowState = [System.Windows.WindowState]::Normal
+            }
+            [void]$Script:GuideWindow.Activate()
+            return
+        } catch { $Script:GuideWindow = $null }
+    }
     [xml]$InfoXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Guide - ZeroHook"
-        Height="720" Width="940" MinHeight="480" MinWidth="700"
+        Height="720" Width="960" MinHeight="480" MinWidth="720"
         WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -39218,52 +39855,54 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="True">
+            <Button x:Name="BtnGuideExpandAll" DockPanel.Dock="Right" Content="Expand all" Height="30" Padding="10,0" FontSize="11.5" Margin="8,0,0,0" VerticalAlignment="Center"
+                    ToolTip="Expand or collapse all cards on the current Guide tab"/>
             <Grid DockPanel.Dock="Right" Width="225" VerticalAlignment="Center" Margin="14,0,0,0">
                 <TextBox x:Name="TxtGuideSearch" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
-                         ToolTip="Filter Guide cards by keyword (Ctrl+F)"/>
+                         ToolTip="Filter Guide cards and highlight matches across all tabs (Ctrl+F)"/>
                 <TextBlock x:Name="TxtGuideSearchHint" Text="Search guide..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
                 <Button x:Name="BtnGuideSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
             </Grid>
             <StackPanel>
                 <TextBlock Text="ZeroHook Guide" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
-                <TextBlock Text="How ZeroHook works, what each option and tab does, and how to undo anything" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+                <TextBlock Text="Click any card to expand it. Use Ctrl+F to search and jump straight to matches across all tabs." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
             </StackPanel>
         </DockPanel>
         <TabControl x:Name="GuideTabs" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0">
-            <TabItem Header="Start here">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+            <TabItem x:Name="GuideTab0" Header="Start here">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
                     <StackPanel x:Name="HowPanel"/>
                 </ScrollViewer>
             </TabItem>
-            <TabItem Header="Options">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+            <TabItem x:Name="GuideTab1" Header="Options">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
                     <StackPanel x:Name="OptionsPanel"/>
                 </ScrollViewer>
             </TabItem>
-            <TabItem Header="Tabs &amp; tools">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+            <TabItem x:Name="GuideTab2" Header="Tabs &amp; tools">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
                     <StackPanel x:Name="ToolsPanel"/>
                 </ScrollViewer>
             </TabItem>
-            <TabItem Header="What gets blocked">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+            <TabItem x:Name="GuideTab3" Header="What gets blocked">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
                     <StackPanel x:Name="BlockPanel"/>
                 </ScrollViewer>
             </TabItem>
-            <TabItem Header="Questions">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+            <TabItem x:Name="GuideTab4" Header="Questions">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
                     <StackPanel x:Name="QuestionsPanel"/>
                 </ScrollViewer>
             </TabItem>
-            <TabItem Header="Tips &amp; files">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+            <TabItem x:Name="GuideTab5" Header="Tips &amp; files">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
                     <StackPanel x:Name="TipsPanel"/>
                 </ScrollViewer>
             </TabItem>
         </TabControl>
         <DockPanel Grid.Row="2" Margin="0,12,0,0">
             <Button x:Name="BtnCloseInfo" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" IsCancel="True"/>
-            <TextBlock Text="Tip: press Ctrl+F to search this Guide, Esc to close any popup, or hover any button or option in ZeroHook to see what it does." FontSize="11.5"
+            <TextBlock Text="Tip: press Ctrl+F to search this Guide, Esc to clear search or close, or keep Guide open beside the main window while adjusting options." FontSize="11.5"
                        Foreground="{StaticResource Muted}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,14,0"/>
         </DockPanel>
     </Grid>
@@ -39275,16 +39914,57 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     try {
         $wa = [System.Windows.SystemParameters]::WorkArea
         if ($wa.Width -gt 0 -and $wa.Height -gt 0) {
-            $InfoWin.Width = [Math]::Min(940, [Math]::Max($InfoWin.MinWidth, $wa.Width - 40))
+            $InfoWin.Width = [Math]::Min(960, [Math]::Max($InfoWin.MinWidth, $wa.Width - 40))
             $InfoWin.Height = [Math]::Min(720, [Math]::Max($InfoWin.MinHeight, $wa.Height - 40))
         }
     } catch { }
     Enable-DarkTitleBar $InfoWin
     if ($ZeroHookLogo) { $InfoWin.Icon = $ZeroHookLogo }
 
+    $Script:GuideCtx = @{
+        Win          = $InfoWin
+        BtnExpandAll = $InfoWin.FindName("BtnGuideExpandAll")
+        Tabs         = $InfoWin.FindName("GuideTabs")
+        TxtSearch    = $InfoWin.FindName("TxtGuideSearch")
+        TxtHint      = $InfoWin.FindName("TxtGuideSearchHint")
+        BtnClear     = $InfoWin.FindName("BtnGuideSearchClear")
+        HowPanel     = $InfoWin.FindName("HowPanel")
+        OptPanel     = $InfoWin.FindName("OptionsPanel")
+        ToolsPanel   = $InfoWin.FindName("ToolsPanel")
+        BlockPanel   = $InfoWin.FindName("BlockPanel")
+        FaqPanel     = $InfoWin.FindName("QuestionsPanel")
+        TipsPanel    = $InfoWin.FindName("TipsPanel")
+        OptFilter    = @{ Mode = "All"; Buttons = [System.Collections.Generic.List[object]]::new() }
+        TabSpecs     = @()
+        EmptyMap     = @{}
+        PreState     = @{ NextIdx = 1; Closed = $false }
+        PreTimer     = $null
+        SearchTimer  = $null
+    }
+    $Script:GuideCtx.UpdateExpandBtn = {
+        $g = $Script:GuideCtx
+        if (-not $g -or -not $g.BtnExpandAll -or -not $g.Tabs) { return }
+        $idx = [int]$g.Tabs.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge $g.TabSpecs.Count -or -not $g.TabSpecs[$idx].Built) {
+            $g.BtnExpandAll.Content = "Expand all"
+            return
+        }
+        $anyCollapsed = $false
+        foreach ($ch in $g.TabSpecs[$idx].Panel.Children) {
+            if ($ch -is [System.Windows.Controls.Border] -and $ch.Visibility -eq [System.Windows.Visibility]::Visible -and $ch.Tag -and $ch.Tag.PSObject.Properties['Kind'] -and $ch.Tag.Kind -eq "GuideCard") {
+                if ($ch.Tag.Collapsed) { $anyCollapsed = $true; break }
+            }
+        }
+        $g.BtnExpandAll.Content = if ($anyCollapsed) { "Expand all" } else { "Collapse all" }
+    }
+    $Script:GuideAccordionActive = $true
+    $Script:GuideCardToggleCb = $Script:GuideCtx.UpdateExpandBtn
+    $Script:GuideCardOnThisPc = $true
+    $Script:GuideDefaultExpanded = $true
+
     # --- Start here ---
-    $how = $InfoWin.FindName("HowPanel")
-    Add-GuideIntro $how "New to ZeroHook? The first two cards are all you need. The other tabs explain every option and tool."
+    $how = $Script:GuideCtx.HowPanel
+    Add-GuideIntro $how "New to ZeroHook? The first two cards are all you need. Click any collapsed card below or on the other tabs to read more."
     Add-GuideCard $how "What ZeroHook does" @(
         "Blocks the overlay and capture DLLs that Steam, Discord, NVIDIA, AMD and other apps load into your games, also when their overlay is switched off, together with their Vulkan layers and Windows' background game recording.",
         "Stops vendor software from running in the background: RGB and motherboard suites, telemetry, updaters and AI helpers no longer start with Windows.",
@@ -39300,9 +39980,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Once it's set up, you can close ZeroHook: it doesn't need to run in the background. Auto-Run does its work at sign-in, and with Install updates automatically ticked it also updates ZeroHook and applies new blocks.",
         "Prefer a lighter touch? Block Overlay Hooks Only blocks just overlays, Vulkan layers and Game Bar recording, and leaves services, startup apps and tasks alone, and so does the Auto-Run it turns on. Or use Block Selected to pick individual items yourself - turning Auto-Run on afterwards lets you choose 'Keep only my N blocked items' so unselected items stay untouched."
     )
-    $flow = Add-UiCard -Panel $how -Title "What ZeroHook does on its own"
+    $flow = New-GuideAccordionCard -Panel $how -Title "What ZeroHook does on its own" -Summary "With Auto-Run on. ZeroHook's window doesn't have to be open for any of it." -StartExpanded $true
     [void]$flow.Children.Add((New-UiText -Text "With Auto-Run on. ZeroHook's window doesn't have to be open for any of it." -Margin "0,0,0,10"))
     [void]$flow.Children.Add((New-ChartCanvas -Height 240.0 -Data $true -Draw "Update-GuideFlowChart"))
+    $Script:GuideDefaultExpanded = $false
     Add-GuideTerms $how "The main window" @(
         "Status strip:", "a unified top card combining the TOTAL counter with a proportional progress bar underneath (green when all blocked, amber when partial, red at 0%), kept-exclusions count and Reapply Vulkan button, over one row of 6 clickable category tiles (Auto-Run, Overlay Hooks, Vulkan Layers, Services, Startup, Settings). Click any tile to filter to its items (the active tile lifts with a 2 px sky-blue bottom accent bar; click again to clear, or click Auto-Run for scheduled task details); hover any tile for its full description. Kept items and unticked options aren't counted in the total.",
         "Block Everything:", "blocks every listed item that isn't on your Exclusions List, plus what the ticked options cover.",
@@ -39314,7 +39995,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Overview & Activity log:", "what ZeroHook found and its state, grouped by app. Opens in a calm 2-column visual Overview with hairline-divided app rows (apps with active unblocked items auto-expand at the top; flat A-Z rows show calm green text for clean blocked apps and warm-amber text for kept/autostart items while other exceptions stand out as pills; click any app row to expand its items and inline tip buttons; clicking Auto-Run shows mirror-symmetric Sign-In Auto-Run and Launcher Relaunch cards with a collapsed Show technical details expander), with a 1-click Activity log toggle for the classic monospace log (Block/Restore runs stay on Overview and show a completion banner with a 1-click View log button, while still recording every line in Activity log). Use Search items... (Ctrl+F, with an inline x clear button) to filter by keyword across all items, App filter to show one app, Reset View to clear search and filters, and Full Rescan (F5) to scan everything, your games included.",
         "Running apps:", "next to Overlay status above Overview / Activity log. Lists watched apps that are open right now as full-width cards (warnings sorted first: launchers, overlays, RGB, GPU tuning tools, hardware monitors) with tips and inline toggles such as [Disable Power percent], [Auto-close at sign-in] and [Set Clips Off in Discord]; ZeroHook never closes open apps here on its own. Turns amber only when an active warning needs attention (such as Afterburner GPU Power percent polling, two hardware monitors running together, or RTSS running while its hooks are blocked).",
         "Overlay status:", "per app, which overlay DLLs were found and whether each is blocked, excluded or optional (AMD's overlay hook and Steam's Fossilize layers are left alone, and counted apart, until you tick their option), and Xbox Game Bar: its recording, whether it may run in the background, and whether it runs now.",
-        "Auto-Run:", "turns the sign-in task (ZeroHook_AutoBlock) on or off. It runs once, about a minute after you sign in, and then exits. It follows your chosen scope: everything under your ticked options after Block Everything, only the overlay hooks after Block Overlay Hooks Only, or selected items only if you turned Auto-Run on after Block Selected and chose to keep only your blocked items. When Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect or Discord (including Discord Phoenix) is installed, it also registers a lightweight companion task (ZeroHook_LauncherReapply) that re-applies their overlay and Vulkan layer blocks 20 seconds after they start or self-update (respecting your Exclusions List and selected-items scope). Clicking Auto-Run: ON asks to confirm first and lists what stops (launcher relaunch task, RGB protector, OC / UV auto-close, or sign-in updates if enabled) while keeping your current blocks and any selected-items list saved. Each Windows account that uses ZeroHook has its own."
+        "Auto-Run:", "turns the sign-in task (ZeroHook_AutoBlock) on or off. It runs once, about a minute after you sign in, and then exits. It follows your chosen scope: everything under your ticked options after Block Everything, only the overlay hooks after Block Overlay Hooks Only, or selected items only if you turned Auto-Run on after Block Selected and chose to keep only your blocked items. When Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect or Discord (including Discord Phoenix) is installed, it also registers a lightweight companion task (ZeroHook_LauncherReapply) that re-applies their overlay and Vulkan layer blocks 20 seconds after they start or self-update (respecting your Exclusions List and selected-items scope). Clicking Auto-Run: ON asks to confirm first and lists what stops (launcher relaunch task, RGB protector, OC / UV auto-close, or sign-in updates if enabled) while keeping your current blocks and any selected-items list saved. If Auto-Run was on and its scheduled task or ProgramData copy later disappears unexpectedly (for example if antivirus quarantined it), ZeroHook alerts you at launch with a read-only Protection history link to Windows Security so you can review or restore it yourself. Each Windows account that uses ZeroHook has its own."
     )
     Add-GuideTerms $how "What blocking changes" @(
         "Overlay DLLs:", "a Deny (Read and Execute) permission for Everyone, so no program can load the file. The file itself isn't changed. The copies of NVIDIA's capture DLL that the NVIDIA App keeps in its update folder are left alone, and ZeroHook puts back any that an earlier version blocked: games never load them, and blocking them can make NVIDIA App updates fail.",
@@ -39332,28 +40013,112 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "What was already off before ZeroHook is left alone, because ZeroHook never changed it. Restore Everything has a tick box to switch those items on as well, and Restore Selected lists them as 'Was off' for you to tick.",
         "Items that a version before $UndoRecordSince blocked were never noted. They are switched on, as before: services go back to Automatic start, and startup entries and tasks are enabled. Restore Everything says how many there are.",
         "Unticking an option puts back what that option changed. When an item can't be put back, a red [NOT RESTORED] line says how many and how to try again.",
-        "Separate tools (kept independent from Restore Everything, each with its own 1-click undo): Interrupt Affinity (Interrupt Affinity tab -> Restore All Defaults or per-device Reset; also writes Restore-Interrupt-Defaults.reg + HOW-TO-RESTORE-IN-SAFE-MODE.txt in %LOCALAPPDATA%\ZeroHook\InterruptBackup\ - to recover in Windows Safe Mode, hold Shift and click Start -> Power -> Restart -> Troubleshoot -> Advanced options -> Startup Settings -> Restart -> press 4, then double-click Restore-Interrupt-Defaults.reg and restart; Auto-Run skips Safe Mode automatically. If Windows won't start, Windows Recovery opens by itself after 2-3 failed starts (or turn the PC off with the power button at the Windows logo, 2-3 times): pick Startup Settings -> 4 for Safe Mode, or System Restore and ZeroHook's restore point, but never import the .reg from Windows Recovery itself. A dead keyboard or mouse? Try other USB ports first, ideally on another USB controller), NVIDIA App DLSS (top-right button -> Unlock for driver update / Restore defaults from NvAppBackup\), Defender Exclusions (Defender Exclusions tab -> Remove ZeroHook Exclusions, or tick the box to include them in Restore Everything), and Shader Cache (deletes only disposable caches rebuilt automatically; never touches saves or configs)."
+        "Interrupt Affinity undo (kept independent from Restore Everything): Interrupt Affinity tab -> Restore All Defaults or per-device Reset; also writes Restore-Interrupt-Defaults.reg + HOW-TO-RESTORE-IN-SAFE-MODE.txt in %LOCALAPPDATA%\ZeroHook\InterruptBackup\. To recover in Windows Safe Mode, hold Shift and click Start -> Power -> Restart -> Troubleshoot -> Advanced options -> Startup Settings -> Restart -> press 4, then double-click Restore-Interrupt-Defaults.reg and restart (Auto-Run skips Safe Mode automatically).",
+        "If Windows won't start after an interrupt change: Windows Recovery opens by itself after 2-3 failed starts (or turn the PC off with the power button at the Windows logo, 2-3 times): pick Startup Settings -> 4 for Safe Mode, or System Restore and ZeroHook's restore point, but never import the .reg from Windows Recovery itself. A dead keyboard or mouse? Try other USB ports first, ideally on another USB controller.",
+        "Other independent tools (each with its own 1-click undo): NVIDIA App DLSS (top-right button -> Unlock for driver update / Restore defaults from NvAppBackup\), Defender Exclusions (Defender Exclusions tab -> Remove ZeroHook Exclusions, or tick the box to include them in Restore Everything), and Shader Cache (deletes only disposable caches rebuilt automatically; never touches saves or configs)."
     )
 
     # --- Options (lazy-built on first tab click or search) ---
-    $opt = $InfoWin.FindName("OptionsPanel")
+    $Script:GuideAccordionActive = $false
+    $Script:GuideCtx.ApplyOptFilter = {
+        $g = $Script:GuideCtx
+        if (-not $g) { return }
+        $mode = [string]$g.OptFilter.Mode
+        foreach ($ob in $g.OptFilter.Buttons) {
+            $onNow = ([string]$ob.Tag.Mode -eq $mode)
+            $ob.Background  = Get-CachedBrush $(if ($onNow) { "#0D1722" } else { "#14141C" })
+            $ob.BorderBrush = Get-CachedBrush $(if ($onNow) { "#255A80" } else { "#2D2D3A" })
+            $ob.Foreground  = Get-CachedBrush $(if ($onNow) { "#BAE6FD" } else { "#B4B4C2" })
+            $ob.FontWeight  = if ($onNow) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+        }
+        $qNow = if ($g.TxtSearch) { $g.TxtSearch.Text.Trim() } else { "" }
+        if ($qNow) { return }
+        $visCards = 0
+        $lastSec = $null
+        $secHasVis = $false
+        foreach ($ch in $g.OptPanel.Children) {
+            if ($ch -is [System.Windows.Controls.TextBlock] -and $ch.Tag -eq "__GUIDE_SECTION__") {
+                if ($lastSec) { $lastSec.Visibility = if ($secHasVis) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+                $lastSec = $ch
+                $secHasVis = $false
+                continue
+            }
+            if ($ch -is [System.Windows.Controls.Border] -and $ch.Tag -and $ch.Tag.PSObject.Properties['Kind'] -and $ch.Tag.Kind -eq "GuideCard") {
+                $m = $ch.Tag
+                $show = switch ($mode) {
+                    "PC"  { [bool]$m.OnThisPc }
+                    "ON"  { $m.PillOn -eq $true }
+                    "OFF" { $m.PillOn -eq $false }
+                    default { $true }
+                }
+                $ch.Visibility = if ($show) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+                if ($show) { $visCards++; $secHasVis = $true }
+            }
+        }
+        if ($lastSec) { $lastSec.Visibility = if ($secHasVis) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($g.EmptyMap.ContainsKey("Options")) {
+            $emOpt = $g.EmptyMap["Options"]
+            if ($visCards -eq 0) {
+                $emOpt.Text.Text = "No options match the '$mode' filter right now."
+                if ($emOpt.Pills) { $emOpt.Pills.Children.Clear(); $emOpt.Pills.Visibility = [System.Windows.Visibility]::Collapsed }
+                $emOpt.Card.Visibility = [System.Windows.Visibility]::Visible
+            } else {
+                $emOpt.Card.Visibility = [System.Windows.Visibility]::Collapsed
+            }
+        }
+        & $g.UpdateExpandBtn
+    }
     $buildGuideOpt = {
-    Add-GuideIntro $opt "Each option applies as soon as you tick or untick it, and Block Everything and Auto-Run follow your choices. Unticking puts back only what that option changed. The badge shows whether an option is on now."
+    $g = $Script:GuideCtx; if (-not $g) { return }
+    $opt = $g.OptPanel
+    $Script:GuideDefaultExpanded = $false
+    $Script:GuideCardOnThisPc = $true
+    Add-GuideIntro $opt "Each option applies as soon as you tick or untick it, and Block Everything and Auto-Run follow your choices. Unticking puts back only what that option changed. Click any row to expand it."
+    $optBar = New-Object System.Windows.Controls.WrapPanel
+    $optBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 8)
+    $optBar.Tag = "__GUIDE_TOOLBAR__"
+    foreach ($fs in @(
+        @{ Mode = "All"; Label = "All options" },
+        @{ Mode = "PC";  Label = "On this PC" },
+        @{ Mode = "ON";  Label = "ON" },
+        @{ Mode = "OFF"; Label = "OFF" }
+    )) {
+        $fb = New-Object System.Windows.Controls.Button
+        $fb.Content = $fs.Label
+        $fb.Height = 26
+        $fb.FontSize = 11.5
+        $fb.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+        $fb.Margin = New-Object System.Windows.Thickness(0, 0, 5, 4)
+        $fb.Tag = [PSCustomObject]@{ Mode = $fs.Mode; FilterState = $g.OptFilter; ApplyCb = $g.ApplyOptFilter }
+        $fb.Add_Click({
+            param($s)
+            $s.Tag.FilterState.Mode = [string]$s.Tag.Mode
+            & $s.Tag.ApplyCb
+        })
+        [void]$optBar.Children.Add($fb)
+        [void]$g.OptFilter.Buttons.Add($fb)
+    }
+    [void]$opt.Children.Add($optBar)
+    [void](Add-GuideSectionHeading $opt "Block row options" "2,2,6,6")
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockSteamOverlay -or $ChkBlockSteamOverlay.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "Steam overlay (on by default, Steam only)" @(
         "Turns off:", "Steam's in-game overlay (Shift+Tab, screenshots, chat and its FPS counter) in the games Steam starts: its overlay DLLs and Vulkan layers, the same items as the Exclusions List's Steam overlay quick select and the first Block Everything's Steam overlay choice.",
         "Switch it:", "untick it to switch the overlay back on at once (its files go on your Exclusions List, so Block Everything and Auto-Run leave them alone), and tick it to block it again at once. Restart Steam and the game afterwards. A dash means part of it is on, such as Steam Input's 2 DLLs kept from the Controllers window.",
         "Keep in mind:", "untick it if you play Steam games with a PlayStation, Switch or other non-Xbox controller: Steam Input needs the overlay in games that only support Xbox controllers. Achievements still unlock in most games with it blocked; only the popup is missing."
     ) -Pill (New-GuideStatePill ((Get-SteamOverlayBlockState) -in @("Blocked", "")))
+    $Script:GuideCardOnThisPc = $true
     Add-GuideTerms $opt "Steam Fossilize (on by default)" @(
         "Turns off:", "Steam's shader-recording Vulkan layer, in games that use Vulkan (DirectX games that run through DXVK or VKD3D included).",
         "Why:", "in some launches Steam makes it run thousands of times every frame, which hurts 1% lows.",
         "You keep:", "Steam's shader pre-caches, which Steam still downloads. Click ? next to the option for the full explanation."
     ) -Pill (New-GuideStatePill (Get-BlockSteamFossilize))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockSteamWebHelper -or $ChkBlockSteamWebHelper.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "Steam web helper (on by default, Steam only)" @(
         "Turns off:", "GPU accelerated rendering (GPUAccelWebViewsV3), hardware video decoding (H264HWAccel) and smooth scrolling (SmoothScrollWebViews) in Steam's Chromium web views (HKCU\Software\Valve\Steam).",
         "Why:", "in a test, GPU accelerated rendering made steamwebhelper.exe do GPU work on every game frame (about 0.24 ms each, 2.55% of GPU time at 104 FPS).",
         "Keep in mind:", "takes effect after restarting Steam. Steam's Store and Library may scroll slightly less smoothly on software rendering; untick this if you prefer GPU-accelerated Steam menus."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "STEAMWEBHELPER"))
+    $Script:GuideCardOnThisPc = $true
     Add-GuideTerms $opt "AI services (on by default)" @(
         "Turns off:", "the background services of the Claude and ChatGPT desktop apps and Windows AI Components Host (set to Manual), the Claude, ChatGPT (Codex), Gemini and Microsoft Copilot apps starting with Windows, Office Actions Server and Office Startup Maintenance, and Windows 11's documented policies for Recall, Click To Do, the Settings AI agent (Copilot+ PCs), Paint AI (Cocreator, Image Creator, Generative Fill), Notepad AI and Windows Copilot (23H2 policy). On Windows 11 it also keeps the Copilot app from running in the background ('Hey Copilot' then only listens while the app is open).",
         "Why:", "since Windows 11 25H2, Windows AI Components Host starts with Windows and can keep gigabytes of AI models in memory for Recall, Click to Do and AI search in Settings. Windows still starts it when a feature needs it.",
@@ -39395,17 +40160,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "You keep:", "Game Bar itself: Win+G still opens it. Its recording and the controller's Xbox button are already off with Block Everything.",
         "Keep in mind:", "this saves memory, not frames. Pinned widgets, party chat and Xbox notifications stop while Game Bar is closed. It takes effect after you sign out or restart, and Windows Settings shows Game Bar's background setting as managed by your organization. Overlay status, and the log when you click the overlay hooks card, show whether it's blocked."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "GAMEBARBG"))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockNvTelemetry -or $ChkBlockNvTelemetry.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "NVIDIA telemetry (off by default, shown on PCs with NVIDIA's telemetry)" @(
         "Turns off:", "NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games.",
         "You keep:", "DLSS, Frame Generation and Reflex. Only programs you start, such as games and launchers, are blocked: NVIDIA's own services can still load it, because its LocalSystem Container service crashes without it.",
         "Keep in mind:", "close running games afterwards. The NVIDIA app and GeForce Experience need the library and won't open while it's blocked, so ZeroHook asks first when one is installed. To use them again, untick it: ZeroHook restarts NVIDIA's background service, so they open right away."
     ) -Pill (New-GuideStatePill (Get-BlockNvTelemetry))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockDeepDvc -or $ChkBlockDeepDvc.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "RTX Dynamic Vibrance (off by default, shown on PCs with NVIDIA's DLSS updates)" @(
         "Turns off:", "NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship.",
         "You keep:", "DLSS, Frame Generation and Reflex. RTX Dynamic Vibrance itself stops working in games.",
         "Also helps:", "when Windows Errors shows games crashing in the plugin. A broken NVIDIA update of it can crash games that never use the effect.",
         "Keep in mind:", "restart the game afterwards. Steam's file verification may download a blocked copy in a game folder again; Block Everything and Auto-Run block it again."
     ) -Pill (New-GuideStatePill (Get-BlockDeepDvc))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockAmdOverlay -or $ChkBlockAmdOverlay.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "AMD overlay (off by default on most PCs, AMD graphics, not tested yet)" @(
         "Turns off:", "AMD's overlay hook (amdihk64.dll / amdihk32.dll), so it can't load into your games, the same way NVIDIA's capture DLL is blocked.",
         "You keep:", "AMD Software with its tuning and per-game settings. Its in-game overlay, metrics overlay and recording stop working.",
@@ -39413,12 +40181,14 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Keep in mind:", "restart Windows afterwards.",
         "On by default:", "on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, also after an update and also without AMD Software, unless you ticked or unticked it yourself or unticked AMD Software. Your games run on that card, so the hook would only get into them. The activity log says so when ZeroHook ticks it."
     ) -Pill (New-GuideStatePill (Get-BlockAmdOverlay))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockAmdSoftware -or $ChkBlockAmdSoftware.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "AMD Software at startup (off by default on most PCs, PCs with AMD Software, not tested yet)" @(
         "Turns off:", "AMD Software (Adrenalin) starting with Windows, so its background programs don't load AMD's overlay hook into your games; AMD's In-Game Overlay switch only hides the overlay. Also AMD Noise Suppression and AMD's CPU metrics task.",
         "You keep:", "your graphics driver. Metrics, recording, Instant Replay and per-game controls work again once you open AMD Software yourself.",
         "Keep in mind:", "leave this off if you undervolt or overclock your graphics card in AMD Software, because your tuning may not be applied at sign-in. Takes effect after a restart.",
         "On by default:", "on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, also after an update, unless you ticked or unticked it yourself. Your games run on that card, so AMD Software would only put its overlay hook into them. AMD overlay is ticked with it. The activity log says so when ZeroHook ticks it."
     ) -Pill (New-GuideStatePill (Get-BlockAmdSoftware))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockAmdEvents -or $ChkBlockAmdEvents.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "AMD External Events (off by default on most PCs, desktops with built-in AMD graphics)" @(
         "Turns off:", "AMD External Events Utility, a service of AMD's display driver: set to Manual and stopped, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background.",
         "You keep:", "FreeSync and G-SYNC on your screens: they're connected to the other card, which runs variable refresh on them itself. AMD's service only matters for a screen connected to the AMD graphics, where FreeSync in borderless windowed games needs it (fullscreen works without it).",
@@ -39427,16 +40197,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Keep in mind:", "restart Windows afterwards.",
         "On by default:", "where it's shown, also after an update, unless you ticked or unticked it yourself. The activity log says so when ZeroHook ticks it."
     ) -Pill (New-GuideStatePill (Get-BlockAmdEvents))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockBonjour -or $ChkBlockBonjour.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "Bonjour (off by default, shown on PCs with Bonjour)" @(
         "Turns off:", "Bonjour's network name lookup add-on (mdnsNSP.dll). Apple's Bonjour, which iTunes, iCloud, some Adobe apps and printer software install, has Windows load it into every program that looks up a network name, your games included.",
         "You keep:", "iTunes, iCloud and Bonjour printing: they talk to the Bonjour service directly. Other programs look up .local names, such as a NAS or a printer on your network, with Windows' own resolver.",
         "Keep in mind:", "it only answers names that end in .local, so it costs games nothing: tick this if you just want it out of them. Restart your games afterwards. An iTunes, iCloud or Bonjour update can put the file back; Block Everything and Auto-Run block it again. While this is off, Live DLL Hooks shows it as KEPT, with [Turn on]."
     ) -Pill (New-GuideStatePill (Get-BlockBonjour))
+    $Script:GuideCardOnThisPc = [bool](-not $ChkBlockOfficePush -or $ChkBlockOfficePush.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "Office push (off by default, shown on PCs with Microsoft Office)" @(
         "Turns off:", "Microsoft Office's Office Background Push Maintenance scheduled task (opushutil.exe), which runs at sign-in and daily to maintain Office's push notification channel.",
         "You keep:", "Word, Excel, PowerPoint and the rest of Office.",
         "Keep in mind:", "Office and Outlook desktop push notifications (such as live shared-document comments or alerts) may stop until you untick this."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "OFFICEPUSH"))
+    $Script:GuideCardOnThisPc = $true
+    [void](Add-GuideSectionHeading $opt "More row windows")
     Add-GuideTerms $opt "Game launchers (none by default)" @(
         "Turns off:", "the launchers you tick starting with Windows: $(@($GameLauncherProfiles.Values | ForEach-Object { $_.Name }) -join ', '). Click Game launchers in the More row below the options.",
         "In the window:", "each launcher shows whether it starts with Windows now, and if it doesn't, why: it has no startup entry, its entry is empty, or its entry is switched off. Save also switches off a ticked launcher that started with Windows again, and so do Block Everything and Auto-Run.",
@@ -39449,7 +40223,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "USB docks & 2.4 GHz dongles:", "if a wireless or docked controller drops out, reconnecting the dock/dongle or enabling USB power-saving off in More -> Windows tweaks (AC power) often fixes it."
     )
     Add-GuideTerms $opt "Windows tweaks (none by default)" @(
-        "What it holds:", "nineteen optional, 100% reversible Windows tweaks in the Windows tweaks button below the Block row: Fault Tolerant Heap (FTH) off (x64), Sleep Study and Power Efficiency Diagnostics off, MMCSS background CPU reserve (20% -> 10%), Windows 11 Dynamic Lighting off, PCI network adapter (NIC) power-saving off, USB power-saving off (Selective Suspend & USB 3 LPM, AC power only), PCIe Link State Power Management (ASPM) off (AC power only; not with an Intel Arc card, which needs it to save power at idle), Storage power-saving off (NVMe latency tolerance 0 ms, SATA AHCI LPM Active and HDD turn-off Never, AC power only), Windows Fast Startup off (keeps Hibernate), File Explorer background preloading off (Windows 11), Win32 Long Paths enabled (remove 260-character limit), Taskbar 'End task' button (Windows 11 23H2+), Startup app delay off (Explorer Serialize, best on SSDs), Communications audio ducking off (stop Windows lowering game volume by 80% on voice chat), Keep Windows from emptying the DirectX Shader Cache (its automatic clean-up then leaves it alone; also a tick box in the Shader Cache window), Mouse acceleration off (Enhance pointer precision; most newer first-person games ignore it, many strategy, MOBA and older games don't), Windows Search indexes less (Windows 11 24H2+ then stops adding the folders you use most to its search index by itself; it also takes back a policy that has Windows index at full speed while you play), boot-time kernel logger off (GlobalLogger; only on PCs where other software switched it on, needs restart), and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
+        "Overview:", "nineteen optional, 100% reversible Windows tweaks in the Windows tweaks button below the Block row: grouped below into latency & power and Windows & QoL tweaks.",
+        "Latency & power:", "Fault Tolerant Heap (FTH) off (x64), Sleep Study and Power Efficiency Diagnostics off, MMCSS background CPU reserve (20% -> 10%), PCI network adapter (NIC) power-saving off, USB power-saving off (Selective Suspend & USB 3 LPM, AC power only), PCIe Link State Power Management (ASPM) off (AC power only; not with an Intel Arc card, which needs it to save power at idle), Storage power-saving off (NVMe latency tolerance 0 ms, SATA AHCI LPM Active and HDD turn-off Never, AC power only), and boot-time kernel logger off (GlobalLogger; only on PCs where other software switched it on, needs restart).",
+        "Windows & QoL:", "Windows 11 Dynamic Lighting off, Windows Fast Startup off (keeps Hibernate), File Explorer background preloading off (Windows 11), Win32 Long Paths enabled (remove 260-character limit), Taskbar 'End task' button (Windows 11 23H2+), Startup app delay off (Explorer Serialize, best on SSDs), Communications audio ducking off (stop Windows lowering game volume by 80% on voice chat), Keep Windows from emptying the DirectX Shader Cache (its automatic clean-up then leaves it alone; also a tick box in the Shader Cache window), Mouse acceleration off (Enhance pointer precision; most newer first-person games ignore it, many strategy, MOBA and older games don't), Windows Search indexes less (Windows 11 24H2+ then stops adding the folders you use most to its search index by itself; it also takes back a policy that has Windows index at full speed while you play), and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
         "How Restore works:", "every item's original value (including each PCI network adapter's individual power-saving properties and the AC indexes of every power plan a tweak was applied on) is recorded before changing, so unticking or Restore Everything puts everything back cleanly without resetting Windows networking or power plans.",
         "Restart or sign-out:", "after Save, ZeroHook asks you to restart Windows only when a tweak that needs a restart (FTH, MMCSS, NIC power-saving, Win32 Long Paths, Windows Search, boot-time kernel logger) really changed something. File Explorer background preloading, the taskbar 'End task' button and Startup app delay take effect after you sign out instead, and the Activity Log says so."
     ) -Pill (New-GuideStatePill (@(Get-EnabledWindowsTweaks).Count -gt 0))
@@ -39487,6 +40263,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "MSI Afterburner:", "shows live GPU Power percent polling status and a 1-click Disable / Restore GPU Power percent polling button (reduces microstutter from 10+ ms GPU driver stalls), plus warns if a software fan curve (SwAutoFanControl=1) is enabled.",
         "Safety & other tools:", "never modifies startup entries and never closes manual launches or during Block Everything. Warns about ASUS GPU Tweak III Power Detector+ per-pin alerts / custom fan curves (and turning OSD off if kept open) and NV-UV Play UV Pilot / DCC / Stabilizer features. Also shows live status and tips for mVolt+, Silicon Tuner, AMD Ryzen Master, HYDRA, Intel XTU, FanControl, Argus Monitor, ThrottleStop and HWiNFO / HWMonitor / GPU-Z / AIDA64, and warns when 2+ hardware monitors run together."
     ) -Pill (New-GuideStatePill $anyOcGuideOn)
+    [void](Add-GuideSectionHeading $opt "Updates & shortcuts")
     Add-GuideTerms $opt "Updates (bottom of the window)" @(
         "Check for updates on start (on by default):", "asks GitHub whether a newer ZeroHook exists. Nothing about you or your PC is sent.",
         "Install updates automatically (off by default):", "installs a newer version and restarts ZeroHook without asking. Auto-Run then also keeps its own copy up to date at sign-in, checked at most every $AutoRunUpdateHours hours (and not again for $AutoRunUpdateRetryHours hours after a check that couldn't reach GitHub).",
@@ -39499,12 +40276,54 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Administrator rights:", "ZeroHook.exe and the script's pinned button / Start menu shortcut ask for them straight away, with one UAC prompt and no second PowerShell window.",
         "Which copy starts:", "both start ZeroHook's own protected copy in C:\ProgramData\ZeroHook, the one Auto-Run uses. Only administrators can change it, and ZeroHook brings it up to date whenever you run a newer version (an older version never replaces a newer copy; ZeroHook.exe also refreshes an older script copy there automatically), so the shortcut keeps working after a Quick Start file in Temp is gone."
     )
+    & $g.ApplyOptFilter
     }
 
     # --- Tabs & tools (lazy-built on first tab click or search) ---
-    $tools = $InfoWin.FindName("ToolsPanel")
     $buildGuideTools = {
-    Add-GuideIntro $tools "The other five tabs of the main window, and the tools at the top of it."
+    $g = $Script:GuideCtx; if (-not $g) { return }
+    $tools = $g.ToolsPanel
+    $Script:GuideDefaultExpanded = $false
+    $Script:GuideCardOnThisPc = $true
+    Add-GuideIntro $tools "The other five tabs of the main window, and the tools at the top of it. Jump straight to a section or click any card to expand it."
+    $toolsJumpBar = New-Object System.Windows.Controls.WrapPanel
+    $toolsJumpBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 8)
+    $toolsJumpBar.Tag = "__GUIDE_TOOLBAR__"
+    foreach ($jp in @(
+        @{ Label = "Live DLL Hooks";       Match = "Live DLL Hooks: see what is loaded" },
+        @{ Label = "FPS & Latency Check";  Match = "FPS & Latency Check" },
+        @{ Label = "Defender Exclusions";  Match = "Defender Exclusions" },
+        @{ Label = "Interrupt Affinity";   Match = "Interrupt Affinity" },
+        @{ Label = "PC Diagnostics";       Match = "PC Diagnostics" },
+        @{ Label = "Windows Errors";       Match = "Windows Errors" },
+        @{ Label = "Share System Scan";    Match = "Share System Scan" },
+        @{ Label = "Header & Diagnostics"; Match = "Top-right tools" }
+    )) {
+        $jb = New-Object System.Windows.Controls.Button
+        $jb.Content = $jp.Label
+        $jb.Height = 26
+        $jb.FontSize = 11.5
+        $jb.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+        $jb.Margin = New-Object System.Windows.Thickness(0, 0, 5, 4)
+        $jb.Background = Get-CachedBrush "#14141C"
+        $jb.BorderBrush = Get-CachedBrush "#2D2D3A"
+        $jb.Foreground = Get-CachedBrush "#BAE6FD"
+        $jb.Tag = [PSCustomObject]@{ Panel = $tools; Match = $jp.Match }
+        $jb.Add_Click({
+            param($s)
+            foreach ($ch in $s.Tag.Panel.Children) {
+                if ($ch -is [System.Windows.Controls.Border] -and $ch.Tag -and $ch.Tag.PSObject.Properties['Kind'] -and $ch.Tag.Kind -eq "GuideCard") {
+                    if ($ch.Tag.Title.StartsWith([string]$s.Tag.Match, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Set-GuideCardExpanded -CardMeta $ch.Tag -Expanded $true
+                        $ch.BringIntoView()
+                        break
+                    }
+                }
+            }
+        })
+        [void]$toolsJumpBar.Children.Add($jb)
+    }
+    [void]$tools.Children.Add($toolsJumpBar)
     Add-GuideCard $tools "Live DLL Hooks: see what is loaded in a game" @(
         "1. Choose a running game or program, or click Pick game window (3s) and switch to the game. Tick Auto-attach to games to start watching by itself whenever a game opens. 32-bit and 64-bit both work.",
         "2. Scan once checks one time. Start watching keeps checking while you play and lists DLLs that load or unload under WHILE WATCHING, with the time, even ones that load and unload quickly. While an FPS & Latency Check counts down and measures, the watch and Auto-attach to games wait, and a DLL that loads meanwhile is listed when the watch looks again.",
@@ -39524,18 +40343,21 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Games with anti-cheat (Easy Anti-Cheat, BattlEye, Vanguard ...) usually hide their DLL list. ZeroHook says so, and the blocks from the first tab still apply.",
         "Paths inside the game's folder are shown as <game>\...; Save Report has the full paths."
     )
-    Add-GuideCard $tools "FPS & Latency Check" @(
-        "Read-only: ZeroHook only measures here and changes no settings.",
-        "The check: measures active system timer resolution, timer wake-up jitter (opting the probe thread out of Windows 11 background Power Throttling / EcoQoS with a brief warm-up so in-game checks stay accurate on hybrid CPUs, and recording timestamps for the worst > 500 us wake-up stalls), per-CPU interrupt/DPC load (with the CPUs your devices are pinned to and those that do your wired network adapter's receive work, RSS; when one CPU does most of the work, a note says whether it was for the graphics card and points to Interrupt Affinity) and per-driver DPC/ISR times for 15, 30, 60 (default) or 120 seconds (after a 3-second hands-off countdown) using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR), preserving lower-ranked drivers spiking >= 250 us beyond the top 10, and flagging nested hardware ISR preemption on long DPC spikes (inclusive vs exclusive time), recording your CPU, motherboard/BIOS (with its date), RAM, the network adapter you're online with (Wi-Fi or Ethernet, with its driver's version and date), Windows build, active power plan (with Windows' Power mode on Balanced, plus battery status when unplugged and active VBS / Memory integrity (HVCI) state when on) and GPU driver version in the header (no serials or PC/user names), and appending a built-in Plain-English Summary for drivers spiking >= 250 us (matching the top summary cards) plus read-only checks for laptop battery power (On battery), timer stalls matching a driver spike (Timer match), dropped ETW events/buffers (Trace drops), extreme > 1.0 s freezes (Long freeze), majority ISR-preempted DPC spikes (Nested ISR), forced sub-1 ms idle timer resolution (naming the programs that hold it from Windows' own energy report, powercfg /energy, which then runs for 5 seconds after the measurement; otherwise running tools such as ISLC / SetTimerResolution / TimerTool), GlobalTimerResolutionRequests = 1 and forced HPET clocks, and a Hidden cause note when repeated timer stalls are longer than any single driver spike in the trace (confirming non-correlation with top driver spikes and tailoring advice to your actual VBS / Memory integrity state, pointing at BIOS / firmware interrupts, a hypervisor, or hardware-monitor and RGB apps polling the motherboard, instead of blaming a driver). If the kernel trace cannot start, the report says that the per-driver tables are missing and to close other tracing or profiling tools or restart Windows before running the check again. When Windows' boot-time kernel logger (GlobalLogger) is switched on and keeps the NT Kernel Logger busy, so the check has to trace through WPR, the summary says so and names the Windows tweak that switches it off. When a device on the motherboard or its cards has no working driver, or an AMD PC lacks AMD Chipset Software and the drivers it brings, the summary ends with a note pointing to PC Health Check > Device drivers. Click Save as baseline before a GPU driver update or interrupt change (saved to dpc-baseline.json) so later runs automatically append a Comparison vs Saved Baseline table (note: an idle check compares kernel driver latency, not in-game FPS; for those, run the check with the game open, see the next point). Runs: pick 3 or 5 to run the check that many times in a row, each with its own trace and countdown: the report starts with a table of every run (timer 99% / 99.9% / worst, delays over 500 us, the longest driver spike and its driver, the busiest CPU by DPC and interrupt time) with their average and range (lowest to highest), marks a run as unusual when its worst timer delay or longest driver spike is more than double the other runs' and marks a run that had a game open, builds the usual sections from all runs, and judges the summary on the averages while still naming any run that crossed a red line on its own. Saving such a check as your baseline keeps all its runs: when both checks have several runs, the comparison calls the timer's and the drivers' figures better or worse only when the new average falls outside the baseline's range (for a game's FPS, lows and stutters see Real or chance below), and it notes when the two checks ran a different number of times. The screen stays on and the PC awake while any check runs, and during a check you started Start check turns into Stop (stopping several runs keeps the ones that have finished). A falling beep tells you when it has ended. Auto-Optimize (Guided) and Verify Now on the Interrupt Affinity tab always run the check once. Leave your PC idle while the check runs so mouse movement or open apps don't skew the results. If a game from your game list is open when the check starts or ends, the status line says so while the check runs, the report names the game instead of calling the run idle, and the baseline comparison notes when only one of the two runs had a game open (Verify Now on the Interrupt Affinity tab then doesn't judge the two runs against each other). Results open in a visual Overview (Plain-English Summary at the top, baseline comparison table with a GPU driver change badge when versions differ, color-coded driver DPC/ISR latency bars with plain-English fix tips and each driver's load in % of one CPU in hover tooltips (a driver ZeroHook has no words for is named in the words of its own file), timer and spikes cards, and collapsible per-CPU load with a 1-click Open Interrupt Affinity shortcut on imbalance warnings), with a 1-click Full text report toggle showing the exact plain-text report. Includes Share, Copy report, Save report (.txt), Clear and Clear baseline buttons, plus a Live Interrupts & DPCs shortcut. Past checks keeps the checks you finish, on your PC only (the newest 100, plus every one you gave a note): open one to see its whole report again next to your baseline, make it your baseline, or click Compare on two of them.",
-        "Compare two checks: click Compare on two of your Past checks. The tab then shows the later one against the earlier one, with the comparison at the top and the earlier frame times as a grey line in the graph. End comparison goes back to your baseline.",
-        "Share: puts the whole check on one picture (2560x1440) and copies it, so you can paste it into Discord right away; you can also save it as a PNG. It names the game, the drivers and, if you want, your PC's parts. With two past checks side by side, your notes on them are on it too. It never names your Windows account, your PC or other programs.",
-        "Frame times in your game: open a game from your game list, click Start check, switch back to the game (you get 10 seconds) and play, or press the hotkey in the game: a rising beep tells you when it starts to record, and a falling one when it has ended. Next to the driver results, the report then shows the game's average FPS, 1% and 0.1% lows and stutters, worked out the same way as in CapFrameX, and the row of cards at the top gets a fourth one with the average FPS and stutters. It also shows whether the CPU, the graphics card, an FPS cap or VSync set the pace, and what helps in that case; how Windows showed the frames (present mode, VSync, tearing); and, in games with NVIDIA Reflex, the PC latency: roughly the time from your click reaching the PC to the frame going to the screen, and how much of it went to the game, the graphics card and the way to the screen. Your graphics driver works longer while it draws a game: if no frame stuttered, its spikes under 2 ms are blue and need no fix.",
-        "What was behind each stutter: the check also records which programs ran, what was read from the disks and, in DirectX 12 games, which shaders were compiled. Every stutter then gets the cause that fits best: shaders being compiled, the game loading from the disk, another program (by name), a driver, the graphics card or the game itself, or Unknown when nothing fits. That is what fits, not proof, so run the check a second time before you blame a driver or a program. Windows doesn't report the shaders of DirectX 11 and Vulkan games, and the report says so.",
-        "The graph: frame times, the CPU's and the graphics card's time, PC latency, compiled shaders and driver spikes on one time axis. PC latency is drawn without the ups and downs that are only chance (NVIDIA's test clicks land at random moments within a frame). The 12 longest stutters have a number, and the list under the graph says how long each one took and what was behind it. Open large shows the graph in a window of its own: turn the mouse wheel to zoom, down to a bar for every frame, drag to move, and use Page Up and Page Down to go from stutter to stutter. Save as picture saves what you see, and Export for CapFrameX saves the frame times as a CSV file that CapFrameX opens. The charts under it show the time lost by cause, your last checks of the same game (click a point to open that check), the time spent at each frame rate and where the PC latency went.",
-        "Real or chance: Save as baseline keeps an in-game baseline of its own. Change one thing, check again in the same scene, and the report compares FPS, lows, stutters and PC latency. With at least two runs on each side (set Runs to 3 or 5) it also says which differences are real and which ones chance alone can explain. A real one also has to be larger than what restarting a game changes by itself: 2% of the average FPS, 5% of the 1% low and of PC latency, 10% of the 0.1% low and of the stutters. In Past checks, Several on each side puts more than one check of a game on the Before and the After side. The FPS cost window then shows the difference you measured yourself.",
-        "PresentMon: the frame times come from Intel's free PresentMon, which reads them from Windows' own events; nothing is loaded into the game. ZeroHook uses the copy that came with Intel's PresentMon or CapFrameX, if it's version 2.4.1 or newer. Older ones can get the times on the screen wrong with frame generation on RTX 50 cards. If you have no such copy, your first check with a game open asks whether ZeroHook should download one (about 1 MB, from Intel's GitHub page; ZeroHook checks its SHA-256 and Intel's signature before using it). Nothing gets installed: no service and no driver. It runs only during a check or a power plan comparison. Get PresentMon on the check's Overview downloads it at any time, and Remove PresentMon deletes it again.",
-        "What the check costs: with a test program that keeps every core of my CPU busy, a check cost 1% of the FPS at most. The 1% and 0.1% lows showed no difference that chance can't explain. Every report has a line with the CPU time it used and the data it wrote (into a temporary file, 2 GB at most, which is deleted afterwards). While a check records, ZeroHook reads no sensors (temperatures, clocks, fan speeds) and asks PresentMon for none.",
-        "Hotkey for the check: $Script:DpcHotkeyDefault starts a check without leaving your game, as long as ZeroHook is open (minimized is fine). Press it again to end the check early: after $([int]$Script:DpcHotkeyMinSeconds) seconds you still get its report. While a part of Interrupt Affinity's test in your game waits for you, the keys start that part instead (for up to an hour). A low beep means that nothing was measured, or that a check can't start right now. The Hotkey button next to Start check changes the keys or switches it off. A few games keep every key to themselves; use Start check there."
+    Add-GuideTerms $tools "FPS & Latency Check" @(
+        "Read-only:", "ZeroHook only measures here and changes no settings.",
+        "Kernel trace & metrics:", "measures active system timer resolution, timer wake-up jitter (opting the probe thread out of Windows 11 background Power Throttling / EcoQoS with a brief warm-up so in-game checks stay accurate on hybrid CPUs, and recording timestamps for the worst > 500 us wake-up stalls), per-CPU interrupt/DPC load (with the CPUs your devices are pinned to and those that do your wired network adapter's receive work, RSS; when one CPU does most of the work, a note says whether it was for the graphics card and points to Interrupt Affinity) and per-driver DPC/ISR times for 15, 30, 60 (default) or 120 seconds (after a 3-second hands-off countdown) using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR), preserving lower-ranked drivers spiking >= 250 us beyond the top 10, and flagging nested hardware ISR preemption on long DPC spikes (inclusive vs exclusive time). Records your CPU, motherboard/BIOS (with its date), RAM, the network adapter you're online with (Wi-Fi or Ethernet, with its driver's version and date), Windows build, active power plan (with Windows' Power mode on Balanced, plus battery status when unplugged and active VBS / Memory integrity (HVCI) state when on) and GPU driver version in the header (no serials or PC/user names).",
+        "Plain-English Summary & built-in checks:", "appends a Plain-English Summary for drivers spiking >= 250 us (matching the top summary cards) plus read-only checks for laptop battery power (On battery), timer stalls matching a driver spike (Timer match), dropped ETW events/buffers (Trace drops), extreme > 1.0 s freezes (Long freeze), majority ISR-preempted DPC spikes (Nested ISR), lost saved interrupt pins (Saved pin, when a driver update resets a kept Interrupt Affinity layout), forced sub-1 ms idle timer resolution (naming the programs that hold it from Windows' own energy report, powercfg /energy, which then runs for 5 seconds after the measurement; otherwise running tools such as ISLC / SetTimerResolution / TimerTool), GlobalTimerResolutionRequests = 1 and forced HPET clocks, and a Hidden cause note when repeated timer stalls are longer than any single driver spike in the trace (confirming non-correlation with top driver spikes and tailoring advice to your actual VBS / Memory integrity state, pointing at BIOS / firmware interrupts, a hypervisor, or hardware-monitor and RGB apps polling the motherboard, instead of blaming a driver). If the kernel trace cannot start, the report says that the per-driver tables are missing and to close other tracing or profiling tools or restart Windows before running the check again. When Windows' boot-time kernel logger (GlobalLogger) is switched on and keeps the NT Kernel Logger busy, so the check has to trace through WPR, the summary says so and names the Windows tweak that switches it off. When a device on the motherboard or its cards has no working driver, or an AMD PC lacks AMD Chipset Software and the drivers it brings, the summary ends with a note pointing to PC Health Check > Device drivers.",
+        "Baselines & multi-run checks:", "click Save as baseline before a GPU driver update or interrupt change (saved to dpc-baseline.json) so later runs automatically append a Comparison vs Saved Baseline table (an idle check compares kernel driver latency, not in-game FPS; for those, run the check with the game open). Set Runs to 3 or 5 to run the check that many times in a row, each with its own trace and countdown: the report starts with a table of every run (timer 99% / 99.9% / worst, delays over 500 us, the longest driver spike and its driver, the busiest CPU by DPC and interrupt time) with their average and range, marks unusual runs (> 2x the others) and runs with a game open, and judges baseline comparisons on whether the new average falls outside the baseline's range. The screen stays on and the PC awake during any check, Start check turns into Stop (keeping finished runs), and a falling beep signals completion. Auto-Optimize (Guided) and Verify Now always run once. Leave your PC idle for idle checks; if a game is open (from your store libraries, Windows' Game Mode list, or the foreground window when started with the hotkey), the report names the game and notes when only one side had a game open.",
+        "Overview & Past checks:", "results open in a visual Overview (Plain-English Summary at the top, baseline comparison table with a GPU driver change badge when versions differ, color-coded driver DPC/ISR latency bars with plain-English fix tips and each driver's load in % of one CPU in hover tooltips, timer and spikes cards, and collapsible per-CPU load with a 1-click Open Interrupt Affinity shortcut on imbalance warnings), with a 1-click Full text report toggle showing the exact plain-text report. Includes Share, Copy report, Save report (.txt), Clear and Clear baseline buttons, plus a Live Interrupts & DPCs shortcut. Past checks keeps the checks you finish, on your PC only (the newest 100, plus every one you gave a note): open one to see its whole report again next to your baseline, make it your baseline, or click Compare on two of them.",
+        "Compare two checks:", "click Compare on two of your Past checks. The tab then shows the later one against the earlier one, with the comparison at the top and the earlier frame times as a grey line in the graph. End comparison goes back to your baseline.",
+        "Share:", "puts the whole check on one picture (2560x1440) and copies it, so you can paste it into Discord right away; you can also save it as a PNG. It names the game, the drivers and, if you want, your PC's parts. With two past checks side by side, your notes on them are on it too. It never names your Windows account, your PC or other programs.",
+        "Frame times in your game:", "open a game (from your store libraries or More > Game Mode list), click Start check, switch back to the game (you get 10 seconds) and play - or press the hotkey inside any game (including standalone or custom games not on any list; the hotkey detects whichever game window is in front while skipping browsers, launchers and system tools): a rising beep tells you when it starts to record, and a falling one when it has ended. Next to the driver results, the report then shows the game's average FPS, 1% and 0.1% lows and stutters, worked out the same way as in CapFrameX, and the row of cards at the top gets a fourth one with the average FPS and stutters. It also shows whether the CPU, the graphics card, an FPS cap or VSync set the pace, and what helps in that case; how Windows showed the frames (present mode, VSync, tearing); and, in games with NVIDIA Reflex, the PC latency: roughly the time from your click reaching the PC to the frame going to the screen, and how much of it went to the game, the graphics card and the way to the screen. Your graphics driver works longer while it draws a game: if no frame stuttered, its spikes under 2 ms are blue and need no fix.",
+        "What was behind each stutter:", "the check also records which programs ran, what was read from the disks and, in DirectX 12 games, which shaders were compiled. Every stutter then gets the cause that fits best: shaders being compiled, the game loading from the disk, another program (by name), a driver, the graphics card or the game itself, or Unknown when nothing fits. That is what fits, not proof, so run the check a second time before you blame a driver or a program. Windows doesn't report the shaders of DirectX 11 and Vulkan games, and the report says so.",
+        "The graph & charts:", "frame times, the CPU's and the graphics card's time, PC latency, compiled shaders and driver spikes on one time axis. PC latency is drawn without the ups and downs that are only chance (NVIDIA's test clicks land at random moments within a frame). The 12 longest stutters have a number, and the list under the graph says how long each one took and what was behind it. Open large shows the graph in a window of its own: turn the mouse wheel to zoom, down to a bar for every frame, drag to move, and use Page Up and Page Down to go from stutter to stutter. Save as picture saves what you see, and Export for CapFrameX saves the frame times as a CSV file that CapFrameX opens. The charts under it show a horizontal FPS breakdown bar chart (P95, Average, P1, 1% low, P0.1, 0.1% low, plus Rendered FPS with Frame Generation, with an FPS / ms toggle right on the card), the time lost by cause, your last checks of the same game (click a point to open that check), the time spent at each frame rate and where the PC latency went.",
+        "Real or chance:", "Save as baseline keeps an in-game baseline of its own. Change one thing, check again in the same scene, and the report compares FPS, lows, stutters and PC latency. With at least two runs on each side (set Runs to 3 or 5) it also says which differences are real and which ones chance alone can explain. A real one also has to be larger than what restarting a game changes by itself: 2% of the average FPS, 5% of the 1% low and of PC latency, 10% of the 0.1% low and of the stutters. In Past checks, Several on each side puts more than one check of a game on the Before and the After side. The FPS cost window then shows the difference you measured yourself.",
+        "PresentMon & how it works:", "the frame times come from Intel's free PresentMon, which reads them from Windows' own events; nothing is loaded into the game. PresentMon records both present time (MsBetweenPresents) and display time (MsBetweenDisplayChange). With Frame Generation off, FPS, lows and the graph use present times (matching CapFrameX's default); with Frame Generation on, ZeroHook switches automatically to display times so generated frames count with their real on-screen pacing, including NVIDIA hardware Flip Metering (read by PresentMon 2.4.1+ from the NVIDIA driver and added to display time). ZeroHook uses the copy that came with Intel's PresentMon or CapFrameX, if it's version 2.4.1 or newer (older ones can get on-screen times wrong with frame generation on RTX 50 cards). If you have no such copy, your first check with a game open asks whether ZeroHook should download one (about 1 MB, from Intel's GitHub page; ZeroHook checks its SHA-256 and Intel's signature before using it). Nothing gets installed: no service and no driver. It runs only during a check or a power plan comparison. Get PresentMon on the check's Overview downloads it at any time, Remove PresentMon deletes it again, and the How it works button next to Hotkey opens a full plain-English and technical breakdown.",
+        "What the check costs:", "with a test program that keeps every core of my CPU busy, a check cost 1% of the FPS at most. The 1% and 0.1% lows showed no difference that chance can't explain. Every report has a line with the CPU time it used and the data it wrote (into a temporary file, 2 GB at most, which is deleted afterwards). While a check records, ZeroHook reads no sensors (temperatures, clocks, fan speeds) and asks PresentMon for none, keeping it lighter than CapFrameX's default setup.",
+        "Hotkey for the check:", "$Script:DpcHotkeyDefault starts a check without leaving your game, as long as ZeroHook is open (minimized is fine), and also detects standalone or custom games in front even if they aren't in a store library or on Windows' Game Mode list. Press it again to end the check early: after $([int]$Script:DpcHotkeyMinSeconds) seconds you still get its report. While a part of Interrupt Affinity's test in your game waits for you, the keys start that part instead (for up to an hour). A low beep means that nothing was measured, or that a check can't start right now. The Hotkey button next to Start check changes the keys, lets you switch between Instant (default) and a 3-second start delay (plays a short confirm tick right away, waits 3 seconds so your hands can return to your mouse and keyboard, then plays the rising start beep), or switches the hotkey off. A few games keep every key to themselves; use Start check there."
     )
     Add-GuideCard $tools "Defender Exclusions" @(
         "Adds your games to Windows Defender's exclusions, so Defender doesn't scan game files and shader caches while you play, which can cause stutter.",
@@ -39548,23 +40370,27 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Know the cost: Defender doesn't check files in an excluded folder, so a virus there isn't caught, mods and downloads included. Only exclude games you trust and play now, and remove a game's exclusion when you stop playing it.",
         "Restore Everything leaves these exclusions alone, unless you tick 'Restore Everything also removes the exclusions ZeroHook added' on the tab. It always turns CFG back on for the games ZeroHook turned it off for."
     )
-    Add-GuideCard $tools "Interrupt Affinity" @(
-        "Optional, beginner-friendly, 100%-reversible top-level tab for GPU, USB host controllers, Network and Audio only - NVMe/Storage and system bridges stay locked out.",
-        "Helps most in CPU-bound games, where the CPU sets your FPS: there an interrupt that holds up a game thread costs frame time, and moving it to a quiet core shows in the 1% and 0.1% lows (most of all with 2,000-8,000 Hz mice). When the graphics card is the limit, expect little or no change; an FPS & Latency Check with the game open tells you which of the two your game is.",
-        "Shows your Recommended targets (GPU + dedicated mouse/controller USB) on the left (with other USB ports, Network and Audio behind a Show/Hide button, auto-expanded whenever anything in it is backed up, pinned or edited; backed-up cards show a Backed up pill, Reset appears only on backed-up or edited cards, and Quick Start auto-collapses once backups exist) alongside a live CPU Core Scheduler Ranking bar chart right beside them (with 1-click Hide/Show). USB controller cards also show an info-only CPU-direct or Chipset pill (read from your motherboard's PCIe tree; hidden when unknown) so you can tell which USB ports bypass the chipset without warning on normal Intel/AMD chipset ports.",
-        "Includes a 'How it works & Core Chart' button with the full supported hardware breakdown (NVIDIA, AMD & Intel GPUs, mice/controllers, CPUs and older motherboards) and beginner FAQ, 1-click Auto-Optimize (Guided) (skips VMs, warns on active AC Core Parking or laptops, asks whether you want to test in your game or on the desktop, measures first, applies a scheduler-aware Safe Layout picking the lowest-contention physical P-cores off Core 0, capped at max 2 MSI-enabled devices (the registry flag and the hardware's own report must both say MSI) - 1 GPU (the discrete one when there is one) + 1 top dedicated mouse USB controller, or dedicated game controller USB fallback, never auto-flipping legacy Line IRQ to MSI - then measures again after the restart, with a verdict and 1-click Keep or Revert), toggleable Preview Safe Layout / Clear Preview, live topology/SMT/E-core/CCD1/preferred-core/shared-USB/RSS/Core Parking guardrails, optional Reapply after driver updates (via Auto-Run from an admin-locked ProgramData policy; only for a layout you clicked Keep on after a restart, and only on a device that got a different driver since (a new version or a reinstall) - anything else (an older driver, a System Restore, settings put back on purpose) makes Auto-Run write nothing, turn the option off and say why in the tab; skipped in Safe Mode or if your CPU changes (the tab then says so), and permanently disabled if you import Restore-Interrupt-Defaults.reg in Safe Mode), atomic apply + automatic backup + Safe Mode Restore-Interrupt-Defaults.reg, per-device Undo/Reset and 1-click Restore All Defaults (it also puts back the Network RSS card's change; kept separate from main Restore Everything; reboot required, never hot-restarts GPU or mouse).",
-        "Test in your game (Auto-Optimize's recommended choice): you stand still at one spot for about 3 minutes while ZeroHook records 4 runs of 30 seconds, save the new layout, restart your PC, and do the same again at the same spot. Then you see for the average FPS, the 1% and 0.1% lows, the stutters and PC latency which differences are real, and which ones chance or the restart itself can explain, with every run as a dot. If your graphics card had clearly more or less to do for each frame in part 2, the two parts didn't show the same scene or settings: then ZeroHook says so instead of judging the layout. ZeroHook remembers where you are across the restart and reminds you when you open it again: the card at the top of the tab always shows the next step. Many PCs show no difference, and that's a result too. The desktop check (60s hands off) stays the quick way to see whether the new layout makes your drivers slower.",
-        "A mouse or game controller on a USB controller shared with audio, a camera or a drive is left on OS Default, since pinning that controller, to one core or several, can cause stutter or dropouts there (Auto-Optimize still isolates your GPU). Where its card would be, the tab names the exact sharing device(s) with a Show controller button: on 1-controller boards it reassures you that keeping it on OS Default is normal, and on multi-controller boards it points to an unused or keyboard-only USB controller (noting CPU-direct ports) with a live Find a clean port helper that watches for 60 seconds as you try another port and refreshes automatically once it lands on a dedicated controller.",
-        "Live Interrupts & DPCs card & button (read-only, under the Core Ranking chart, on the toolbar when the chart is hidden, or from the Live Interrupts & DPCs button / ready card on the FPS & Latency Check tab): opens a window that shows how many interrupts and DPCs each CPU handles, updated every second. Switch Bars between Interrupts/s and DPCs/s (DPCs/s filters out cross-core wake-up noise from high-Hz mice so pinned USB, GPU and Network RSS cores stand out more clearly). CPUs a device is pinned to are green (an Apply takes effect after a restart), CPU 0 is amber, and the other CPUs where Windows does your wired network adapter's receive work (RSS) are violet. Move your mouse in circles and the CPU that handles its USB controller rises (a 1000 Hz mouse adds up to about 1,000 a second); start a game and the graphics card's CPU rises. Windows counts per CPU, not per device, so other devices and timers add to every bar. Pause freezes the bars.",
-        "Which CPU does which device's work (read-only, under the device cards): your pinned devices, your network adapter's receive work and everything else on the left, your CPU's cores on the right, and lines that show where each one's interrupts go. The fuller a CPU's bar, the more of its time drivers took, updated every 2 seconds while ZeroHook is in front.",
-        "Network RSS card (optional, below the GPU and mouse/controller USB cards): shows which CPUs Windows uses for your wired network adapter's receive work (RSS: its ndis.sys / tcpip.sys DPCs, which start at CPU 0 by default), with its receive queues, link speed and RSS profile, and warns when they include CPU 0, one of Windows' preferred cores or a pinned device's core. Only then does it offer Move: on standard links (< 5 Gbps), two quiet neighbouring cores with 2 receive queues (or the nearest the driver allows); on >= 5 Gbps links, four quiet neighbouring cores with 4 receive queues when your CPU has 4 free contiguous P-cores (preserving multi-stream headroom), falling back to 2 cores with a clear heads-up note on 5 Gbps links and refusing a 4-to-2 queue drop on >= 10 Gbps links (physical cores only; never CPU 0, a preferred core, a pinned device's core or the Safe Layout's picks; P-cores only on hybrid CPUs, and the V-Cache CCD only on CPUs with one). Before the first change ZeroHook saves the adapter's RSS values once, and the change takes effect after a restart. Restart adapter now applies it at once but drops the connection for a few seconds, so don't click it during a match, call or stream. After a restart the card checks that the driver took the change, and at each launch that a driver update, a network reset or a CPU change hasn't undone it: it tells you and offers Restore original RSS, and never writes the values again by itself. Restore original RSS (or Restore All Defaults) writes the saved values back and deletes the ones the change added. One wired PCIe Ethernet adapter only: Wi-Fi, USB adapters, Hyper-V virtual switches and teams, RSS turned off or on one queue, the Balanced RSS profile, a network adapter pinned on this tab, CPUs with fewer than 8 cores or more than 64 threads, and CPUs with two CCDs of the same size are left as they are. Auto-Run, Block, Safe Layout and Auto-Optimize never change it. With a VPN, the VPN's own work isn't moved.",
-        "Safety nets: before your first Apply, ZeroHook makes a System Restore point when System Protection is already on (it never turns System Protection on, and Windows makes at most one such point a day, so an earlier one from the same day is kept; if Windows can't make it or hasn't finished it after 3 minutes, ZeroHook asks before saving without it, and when System Protection is off the Apply dialog says so). MSI Mode can't be switched on for a USB controller with a keyboard or a drive connected (a mouse's keyboard interface counts, and so do USB DVD and floppy drives), or when ZeroHook can't read what's connected to it; it only sees what's connected right now, so connect everything you use first. MSI Mode can't be switched off on MSI/MSI-X-only hardware or on a device whose interrupt types Windows doesn't report (a device that needs MSI stops working without it). Turning SMT off or changing your CPU? Click Restore All Defaults first - if you forget, ZeroHook puts back every device whose pinned CPUs are all gone, at your next sign-in (Auto-Run) or when you open it, and tells you. Restore All Defaults is exact: if a driver installed after your change added its own MSI Mode setting to a device that had none before ZeroHook, that setting is removed too (reinstall that driver to get it back). Devices that already had an interrupt pin before ZeroHook (set by another tweaking tool) show a 'Pinned outside ZeroHook' badge; when you Reset, Revert or Restore All Defaults on them, ZeroHook warns that your pre-ZeroHook backup holds that pin and gives you a checkbox to reset them to Windows OS Default instead (clearing the old pin and backup). On a PC with more than 64 threads, the tab says it only covers Windows processor group 0."
+    Add-GuideTerms $tools "Interrupt Affinity" @(
+        "Scope:", "optional, beginner-friendly, 100%-reversible top-level tab for GPU, USB host controllers, Network and Audio only - NVMe/Storage and system bridges stay locked out.",
+        "When it helps:", "helps most in CPU-bound games, where the CPU sets your FPS: there an interrupt that holds up a game thread costs frame time, and moving it to a quiet core shows in the 1% and 0.1% lows (most of all with 2,000-8,000 Hz mice). When the graphics card is the limit, expect little or no change; an FPS & Latency Check with the game open tells you which of the two your game is.",
+        "Targets & Core Ranking:", "shows your Recommended targets (GPU + dedicated mouse/controller USB) on the left (with other USB ports, Network and Audio behind a Show/Hide button, auto-expanded whenever anything in it is backed up, pinned or edited; backed-up cards show a Backed up pill, Reset appears only on backed-up or edited cards, and Quick Start auto-collapses once backups exist) alongside a live CPU Core Scheduler Ranking bar chart right beside them (with 1-click Hide/Show). USB controller cards also show an info-only CPU-direct or Chipset pill (read from your motherboard's PCIe tree; hidden when unknown) so you can tell which USB ports bypass the chipset without warning on normal Intel/AMD chipset ports.",
+        "Auto-Optimize (Guided) & Safe Layout:", "includes a 'How it works & Core Chart' button with the full supported hardware breakdown and beginner FAQ, plus 1-click Auto-Optimize (Guided) (skips VMs, warns on active AC Core Parking or laptops, asks whether you want to test in your game or on the desktop, measures first, applies a scheduler-aware Safe Layout picking the lowest-contention physical P-cores off Core 0, capped at max 2 MSI-enabled devices (the registry flag and the hardware's own report must both say MSI) - 1 GPU (the discrete one when there is one) + 1 top dedicated mouse USB controller, or dedicated game controller USB fallback, never auto-flipping legacy Line IRQ to MSI - then measures again after the restart, with a verdict and 1-click Keep or Revert), toggleable Preview Safe Layout / Clear Preview, and live topology/SMT/E-core/CCD1/preferred-core/shared-USB/RSS/Core Parking guardrails.",
+        "Reapply after driver updates:", "optional (via Auto-Run from an admin-locked ProgramData policy); works only for a layout you clicked Keep on after a restart, and only on a device that got a different driver since (a new version or a reinstall) - anything else (an older driver, a System Restore, settings put back on purpose) makes Auto-Run write nothing, turn the option off and say why in the tab; skipped in Safe Mode or if your CPU changes (the tab then says so), and permanently disabled if you import Restore-Interrupt-Defaults.reg in Safe Mode. Whenever a kept layout's pin or MSI setting is no longer in place on a present device (such as after a GPU driver update), both the Interrupt Affinity tab banner and the FPS & Latency Check report warn you so you can reapply it or turn automatic reapply on. Atomic apply + automatic backup + Safe Mode Restore-Interrupt-Defaults.reg, per-device Undo/Reset and 1-click Restore All Defaults (also puts back the Network RSS card's change; kept separate from main Restore Everything; reboot required, never hot-restarts GPU or mouse).",
+        "Test in your game:", "Auto-Optimize's recommended choice: you stand still at one spot for about 3 minutes while ZeroHook records 4 runs of 30 seconds, save the new layout, restart your PC, and do the same again at the same spot. Then you see for the average FPS, the 1% and 0.1% lows, the stutters and PC latency which differences are real, and which ones chance or the restart itself can explain, with every run as a dot. If your graphics card had clearly more or less to do for each frame in part 2, the two parts didn't show the same scene or settings: then ZeroHook says so instead of judging the layout. ZeroHook remembers where you are across the restart and reminds you when you open it again: the card at the top of the tab always shows the next step. Many PCs show no difference, and that's a result too. The desktop check (60s hands off) stays the quick way to see whether the new layout makes your drivers slower.",
+        "Shared USB controllers:", "a mouse or game controller on a USB controller shared with audio, a camera or a drive is left on OS Default, since pinning that controller, to one core or several, can cause stutter or dropouts there (Auto-Optimize still isolates your GPU). Where its card would be, the tab names the exact sharing device(s) with a Show controller button: on 1-controller boards it reassures you that keeping it on OS Default is normal, and on multi-controller boards it points to an unused or keyboard-only USB controller (noting CPU-direct ports) with a live Find a clean port helper that watches for 60 seconds as you try another port and refreshes automatically once it lands on a dedicated controller.",
+        "Live Interrupts & DPCs:", "read-only card & button (under the Core Ranking chart, on the toolbar when the chart is hidden, or from the Live Interrupts & DPCs button on the FPS & Latency Check tab): opens a window that shows how many interrupts and DPCs each CPU handles, updated every second. Switch Bars between Interrupts/s and DPCs/s (DPCs/s filters out cross-core wake-up noise from high-Hz mice so pinned USB, GPU and Network RSS cores stand out more clearly). CPUs a device is pinned to are green (an Apply takes effect after a restart), CPU 0 is amber, and the other CPUs where Windows does your wired network adapter's receive work (RSS) are violet. Move your mouse in circles and the CPU that handles its USB controller rises (a 1000 Hz mouse adds up to about 1,000 a second); start a game and the graphics card's CPU rises. Windows counts per CPU, not per device, so other devices and timers add to every bar. Pause freezes the bars.",
+        "Interrupt map:", "Which CPU does which device's work (read-only): your pinned devices, your network adapter's receive work and everything else on the left, your CPU's cores on the right, and lines that show where each one's interrupts go. The fuller a CPU's bar, the more of its time drivers took, updated every 2 seconds while ZeroHook is in front.",
+        "Network RSS card:", "optional, below the GPU and mouse/controller USB cards: shows which CPUs Windows uses for your wired network adapter's receive work (RSS: its ndis.sys / tcpip.sys DPCs, which start at CPU 0 by default), with its receive queues, link speed and RSS profile, and warns when they include CPU 0, one of Windows' preferred cores or a pinned device's core. Only then does it offer Move: on standard links (< 5 Gbps), two quiet neighbouring cores with 2 receive queues (or the nearest the driver allows); on >= 5 Gbps links, four quiet neighbouring cores with 4 receive queues when your CPU has 4 free contiguous P-cores (preserving multi-stream headroom), falling back to 2 cores with a clear heads-up note on 5 Gbps links and refusing a 4-to-2 queue drop on >= 10 Gbps links (physical cores only; never CPU 0, a preferred core, a pinned device's core or the Safe Layout's picks; P-cores only on hybrid CPUs, and the V-Cache CCD only on CPUs with one).",
+        "Network RSS backup & limits:", "before the first change ZeroHook saves the adapter's RSS values once, and the change takes effect after a restart. Restart adapter now applies it at once but drops the connection for a few seconds, so don't click it during a match, call or stream. After a restart the card checks that the driver took the change, and at each launch that a driver update, a network reset or a CPU change hasn't undone it: it tells you and offers Restore original RSS, and never writes the values again by itself. Restore original RSS (or Restore All Defaults) writes the saved values back and deletes the ones the change added. One wired PCIe Ethernet adapter only: Wi-Fi, USB adapters, Hyper-V virtual switches and teams, RSS turned off or on one queue, the Balanced RSS profile, a network adapter pinned on this tab, CPUs with fewer than 8 cores or more than 64 threads, and CPUs with two CCDs of the same size are left as they are. Auto-Run, Block, Safe Layout and Auto-Optimize never change it. With a VPN, the VPN's own work isn't moved.",
+        "System Restore & MSI Mode locks:", "before your first Apply, ZeroHook makes a System Restore point when System Protection is already on (it never turns System Protection on, and Windows makes at most one such point a day, so an earlier one from the same day is kept; if Windows can't make it or hasn't finished it after 3 minutes, ZeroHook asks before saving without it, and when System Protection is off the Apply dialog says so). MSI Mode can't be switched on for a USB controller with a keyboard or a drive connected (a mouse's keyboard interface counts, and so do USB DVD and floppy drives), or when ZeroHook can't read what's connected to it; it only sees what's connected right now, so connect everything you use first. MSI Mode can't be switched off on MSI/MSI-X-only hardware or on a device whose interrupt types Windows doesn't report (a device that needs MSI stops working without it).",
+        "CPU changes & external pins:", "turning SMT off or changing your CPU? Click Restore All Defaults first - if you forget, ZeroHook puts back every device whose pinned CPUs are all gone, at your next sign-in (Auto-Run) or when you open it, and tells you. Restore All Defaults is exact: if a driver installed after your change added its own MSI Mode setting to a device that had none before ZeroHook, that setting is removed too (reinstall that driver to get it back). Devices that already had an interrupt pin before ZeroHook (set by another tweaking tool) show a 'Pinned outside ZeroHook' badge; when you Reset, Revert or Restore All Defaults on them, ZeroHook warns that your pre-ZeroHook backup holds that pin and gives you a checkbox to reset them to Windows OS Default instead (clearing the old pin and backup). On a PC with more than 64 threads, the tab says it only covers Windows processor group 0."
     )
-    Add-GuideCard $tools "PC Diagnostics" @(
-        "Strictly read-only hardware and Windows checks in one tab - ZeroHook changes nothing here.",
-        "PC Health Check: checks 20 common gaming PC settings at a glance (plus automatic cards on dual-CCD Ryzen 9 X3D CPUs and on desktop PCs that use a graphics card and the CPU's built-in graphics at once) - RAM speed (XMP/EXPO) and channel layout, each monitor's refresh rate against its max and EDID preferred Hz, Resizable BAR (ReBAR / SAM; a card that can't use it gets a note, not a warning), Hardware Accelerated GPU Scheduling (HAGS), GPU PCIe link width and generation (catches x8/x4 lane drops), NVMe PCIe link width and generation (catches x2/x1 drops and slower M.2 slots), monitor connection (on those desktop PCs: whether each monitor is plugged into the graphics card or into the motherboard, where every frame from the graphics card has to be copied over first, which costs FPS and adds delay), Windowed games optimizations plus live NVIDIA G-SYNC / AMD FreeSync and Windows VRR status, Windows Game Mode, Dual-CCD Ryzen X3D core parking (verifies amd3dvcacheSvc, AMD PPM, Balanced power plan, AC core parking policy, Game Mode, and Xbox Game Bar with its list of games on X3D CPUs: AMD's driver learns from them that a game runs), your power plan's settings that count for games (a capped clock, boost off, a slow clock check, core parking, CPU sleep, Windows' power mode and energy saver), desktop AC USB Selective Suspend, USB 3 Link Power Management, PCIe ASPM and Windows Fast Startup, Wi-Fi power saving while plugged in (shown only while Wi-Fi is connected), how each mouse and game controller is plugged in (straight in, through a hub, on a USB controller shared with a webcam, capture card, drive or audio device, on an older USB controller, or over Bluetooth) and whether Windows' mouse acceleration is on, audio output (the default playback device: how it is connected, its format and whether the sound effects that came with its driver are on; Bluetooth is flagged because it usually plays 0.1 to 0.3 seconds behind the game, and an app's virtual audio device gets a blue note), Core isolation (VBS / Memory integrity), Control Flow Guard (CFG; whole system - on globally is a blue note like Core isolation, green when kept on globally with specific programs off), Fault Tolerant Heap (FTH), Windows Error Reporting (WerSvc), Windows page file, Drive health (SMART, and the bugs in NVIDIA's and AMD's drivers that write far too much to a drive), shader cache (NVIDIA's or AMD's own one turned off or nearly full, how big they and Windows' DirectX Shader Cache are, and too little room on the Windows drive), Windows Search (how big its index is, which folder fills it and how to take that one out, and a policy that has it index at full speed while you play; Copy summary leaves the folder's name out), and device drivers (devices on the motherboard and its cards with no driver or a failing one, the yellow marks in Device Manager, and on AMD PCs whether AMD Chipset Software or the drivers it brings are installed).",
-        "MSI Mode & Interrupts: read-only overview showing your live CPU topology (physical cores, SMT siblings, Intel P/E cores, AMD CCD L3 groups), PCI GPU, USB host, network, audio and storage controllers with MSI vs MSI-X vector counts vs legacy Line IRQ, active plugged-in mice, keyboards, USB/2.4 GHz game controllers, USB audio, cameras, capture devices, USB network adapters and USB drives traced to their exact PCI USB controller (with info-only CPU-direct vs Chipset path pills when detected, and spotting when a mouse shares a controller with high-bandwidth devices), plain-English 'How serious is this?' and 'How to fix:' explanations inside the amber WORTH CHECKING banner, and a 1-click 'Open Interrupt Affinity ->' shortcut button.",
-        "Disk Writes (button at the top of the tab): which programs write the most to your drives, since they started and in the last minute, with what that makes in an hour and a day, and a card for every drive: how much of its rated life is left, how much was written to it in its life and since Windows started, and its temperature. NVMe drives tell all of this; most SATA and USB drives don't say how worn they are. The figures are what really reached the drives, not what a program wrote to files in memory. It warns you about programs that write far more than they should: the bugs of autumn 2026 in NVIDIA's drivers 621.14 and 621.24, AMD's 26.10.1 and 26.10.2 and the NVIDIA App 11.0.9, and any other program that keeps writing at a rate of 20 GB a day or more. For scale: an SSD with 1 TB is usually rated for 200 to 600 TB, so 30 GB a day is nothing to worry about. Copy copies it all as text. Nothing is measured while the window is closed."
+    Add-GuideTerms $tools "PC Diagnostics" @(
+        "Read-only:", "strictly read-only hardware and Windows checks in one tab - ZeroHook changes nothing here.",
+        "Hardware, displays & power:", "PC Health Check: checks 20 common gaming PC settings at a glance (plus automatic cards on dual-CCD Ryzen 9 X3D CPUs and on desktop PCs that use a graphics card and the CPU's built-in graphics at once) - RAM speed (XMP/EXPO) and channel layout, each monitor's refresh rate against its max and EDID preferred Hz, Resizable BAR (ReBAR / SAM; a card that can't use it gets a note, not a warning), Hardware Accelerated GPU Scheduling (HAGS), GPU PCIe link width and generation (catches x8/x4 lane drops), NVMe PCIe link width and generation (catches x2/x1 drops and slower M.2 slots), monitor connection (on those desktop PCs: whether each monitor is plugged into the graphics card or into the motherboard, where every frame from the graphics card has to be copied over first, which costs FPS and adds delay), Windowed games optimizations plus live NVIDIA G-SYNC / AMD FreeSync and Windows VRR status, Windows Game Mode, Dual-CCD Ryzen X3D core parking (verifies amd3dvcacheSvc, AMD PPM, Balanced power plan, AC core parking policy, Game Mode, and Xbox Game Bar with its list of games on X3D CPUs: AMD's driver learns from them that a game runs), your power plan's settings that count for games (a capped clock, boost off, a slow clock check, core parking, CPU sleep, Windows' power mode and energy saver), desktop AC USB Selective Suspend, USB 3 Link Power Management, PCIe ASPM and Windows Fast Startup, and Wi-Fi power saving while plugged in (shown only while Wi-Fi is connected).",
+        "PC Health Check (input, audio, security & Windows):", "checks how each mouse and game controller is plugged in (straight in, through a hub, on a USB controller shared with a webcam, capture card, drive or audio device, on an older USB controller, or over Bluetooth) and whether Windows' mouse acceleration is on, audio output (the default playback device: how it is connected, its format and whether the sound effects that came with its driver are on; Bluetooth is flagged because it usually plays 0.1 to 0.3 seconds behind the game, and an app's virtual audio device gets a blue note), Core isolation (VBS / Memory integrity), Control Flow Guard (CFG; whole system - on globally is a blue note like Core isolation, green when kept on globally with specific programs off), Fault Tolerant Heap (FTH), Windows Error Reporting (WerSvc), Windows page file, Drive health (SMART, and the bugs in NVIDIA's and AMD's drivers that write far too much to a drive), shader cache (NVIDIA's or AMD's own one turned off or nearly full, how big they and Windows' DirectX Shader Cache are, and too little room on the Windows drive), Windows Search (how big its index is, which folder fills it and how to take that one out, and a policy that has it index at full speed while you play; Copy summary leaves the folder's name out), and device drivers (devices on the motherboard and its cards with no driver or a failing one, the yellow marks in Device Manager, and on AMD PCs whether AMD Chipset Software or the drivers it brings are installed).",
+        "MSI Mode & Interrupts:", "read-only overview showing your live CPU topology (physical cores, SMT siblings, Intel P/E cores, AMD CCD L3 groups), PCI GPU, USB host, network, audio and storage controllers with MSI vs MSI-X vector counts vs legacy Line IRQ, active plugged-in mice, keyboards, USB/2.4 GHz game controllers, USB audio, cameras, capture devices, USB network adapters and USB drives traced to their exact PCI USB controller (with info-only CPU-direct vs Chipset path pills when detected, and spotting when a mouse shares a controller with high-bandwidth devices), plain-English 'How serious is this?' and 'How to fix:' explanations inside the amber WORTH CHECKING banner, and a 1-click 'Open Interrupt Affinity ->' shortcut button.",
+        "Disk Writes:", "button at the top of the tab: shows which programs write the most to your drives, since they started and in the last minute, with what that makes in an hour and a day, and a card for every drive: how much of its rated life is left, how much was written to it in its life and since Windows started, and its temperature. NVMe drives tell all of this; most SATA and USB drives don't say how worn they are. The figures are what really reached the drives, not what a program wrote to files in memory. It warns you about programs that write far more than they should: the bugs of autumn 2026 in NVIDIA's drivers 621.14 and 621.24, AMD's 26.10.1 and 26.10.2 and the NVIDIA App 11.0.9, and any other program that keeps writing at a rate of 20 GB a day or more. For scale: an SSD with 1 TB is usually rated for 200 to 600 TB, so 30 GB a day is nothing to worry about. Copy copies it all as text. Nothing is measured while the window is closed."
     )
     Add-GuideCard $tools "Windows Errors" @(
         "Crashes, freezes, graphics driver resets, blue screens, bad shutdowns, hardware errors (also the ones the hardware corrected by itself), low memory, drive errors, CPU slowdowns from power or heat limits, and Windows services that crashed or stopped with an error, recorded by Windows and explained in plain words.",
@@ -39600,8 +40426,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
 
     # --- What gets blocked (lazy-built on first tab click or search) ---
-    $block = $InfoWin.FindName("BlockPanel")
     $buildGuideBlock = {
+    $g = $Script:GuideCtx; if (-not $g) { return }
+    $block = $g.BlockPanel
+    $Script:GuideDefaultExpanded = $false
+    $Script:GuideCardOnThisPc = $true
     Add-GuideIntro $block "The exact lists ZeroHook works from. Block Everything uses the first cards; each option adds its own list, and only while it's ticked. Anything on your Exclusions List is always left alone."
     Add-GuideTerms $block "Why these are blocked" @(
         "Overlays:", "an overlay DLL hooks DirectX or Vulkan inside your game and sits in the path of every frame, so it can add frame-time spikes or input latency. Steam, NVIDIA and others load theirs even when the overlay is switched off.",
@@ -39691,8 +40520,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
 
     # --- Questions (lazy-built on first tab click or search) ---
-    $faq = $InfoWin.FindName("QuestionsPanel")
     $buildGuideFaq = {
+    $g = $Script:GuideCtx; if (-not $g) { return }
+    $faq = $g.FaqPanel
+    $Script:GuideDefaultExpanded = $false
+    $Script:GuideCardOnThisPc = $true
     Add-GuideIntro $faq "Short answers to what people ask most. Not answered here? Click Diagnostics > Save Report and send the file to GS."
     Add-GuideCard $faq "Will my games run faster?" @(
         "Mostly smoother rather than faster: fewer frame-time spikes and better 1% lows, because nothing hooks into your game's frames and nothing polls your hardware in the background. Average FPS often barely changes. You also get RAM and CPU time back."
@@ -39749,8 +40581,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
 
     # --- Tips & files (lazy-built on first tab click or search) ---
-    $tips = $InfoWin.FindName("TipsPanel")
     $buildGuideTips = {
+    $g = $Script:GuideCtx; if (-not $g) { return }
+    $tips = $g.TipsPanel
+    $Script:GuideDefaultExpanded = $false
+    $Script:GuideCardOnThisPc = $true
     Add-GuideCard $tips "Steam client settings worth turning off" @(
         "ZeroHook's 'Steam web helper' option (on by default) automatically turns off Steam's 3 Interface > Advanced web-view flags (GPU accelerated rendering, hardware video decoding and smooth scrolling) in HKCU\Software\Valve\Steam. Restart Steam afterwards so steamwebhelper applies them.",
         "What GPU accelerated rendering costs: in a test, Steam's web helper (steamwebhelper.exe) did GPU work for every frame the game showed, 104.5 times a second uncapped and 90.2 at a 90 FPS cap, about 0.24 ms each. That is 2.55% of the GPU's time uncapped.",
@@ -39802,10 +40637,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "How to test safely (per-game only): leave CFG on globally - turning it off system-wide weakens exploit protection for your browser, Discord, Office and Windows for no general gaming gain, and some anti-cheats expect system CFG on (Riot Vanguard, used by VALORANT and League of Legends, won't start without it: error VAN 9002). To test one DX12 game: Defender Exclusions tab > CFG off per game > tick the game > Apply, then start the game. It is the same entry as Windows Security > App & browser control > Exploit protection > Program settings > Add program to customize > Choose exact file path > Control flow guard (CFG) > Override system settings > Off, so you can check it there too. Untick the game to turn CFG back on."
     )
     Add-GuideTerms $tips "Keyboard shortcuts & search" @(
-        "Ctrl+F:", "focuses and selects the active search box on Bloat & Overlay Blocker, Defender Exclusions, Windows Errors, Guide (filtering cards and reporting match counts on other Guide tabs), Exclusions List / Block Selected / Restore Selected, Game Mode list and Change History. All 8 search boxes include an inline x clear button.",
+        "Ctrl+F:", "focuses and selects the active search box on Bloat & Overlay Blocker, Defender Exclusions (left or right pane), Windows Errors, Guide (with live per-tab match counts, auto-expanded cards, bullet-level filtering and sky-blue keyword highlights), Exclusions List / Block Selected / Restore Selected, Windows tweaks, Past checks, Game Mode list, Change History and Defender pickers. Every search box includes an inline x clear button.",
         "F5:", "refreshes the active main tab (Full Rescan on Bloat & Overlay Blocker, Scan once / Reload Processes on Live DLL Hooks, Refresh on Defender Exclusions, Interrupt Affinity, PC Health Check, MSI Mode & Interrupts and Windows Errors).",
         "$($Script:DpcHotkeyDefault):", "starts an FPS & Latency Check, also from inside a game, and ends it early when you press it again. Change the keys with the Hotkey button on that tab.",
-        "Esc:", "closes any open popup or modal dialog across the app."
+        "Esc:", "first clears any active search text or filter in search-enabled modals and pickers; press Esc again to close the popup or modal dialog."
     )
     Add-GuideCard $tips "Files ZeroHook keeps" @(
         "Logs, a list of every change ZeroHook made (kept for 90 days), bug reports, your settings, your Exclusions List, any saved DPC baselines, your past FPS & Latency Checks, and the undo record, which says how each item was before ZeroHook first blocked it, so Restore can put it back. Nothing here is sent anywhere unless you send it.",
@@ -39816,70 +40651,108 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         -Detail (($Script:SearchPaths | ForEach-Object { Hide-Username $_ }) -join "`n")
     }
 
-    $guideTabs        = $InfoWin.FindName("GuideTabs")
-    $txtGuideSearch   = $InfoWin.FindName("TxtGuideSearch")
-    $txtGuideHint     = $InfoWin.FindName("TxtGuideSearchHint")
-    $btnGuideClear    = $InfoWin.FindName("BtnGuideSearchClear")
-    $guideTabSpecs = @(
-        @{ Index = 0; Header = "Start here";        Panel = $how;   Built = $true;  Builder = $null },
-        @{ Index = 1; Header = "Options";           Panel = $opt;   Built = $false; Builder = $buildGuideOpt },
-        @{ Index = 2; Header = "Tabs & tools";      Panel = $tools; Built = $false; Builder = $buildGuideTools },
-        @{ Index = 3; Header = "What gets blocked"; Panel = $block; Built = $false; Builder = $buildGuideBlock },
-        @{ Index = 4; Header = "Questions";         Panel = $faq;   Built = $false; Builder = $buildGuideFaq },
-        @{ Index = 5; Header = "Tips & files";      Panel = $tips;  Built = $false; Builder = $buildGuideTips }
+    $Script:GuideCtx.TabSpecs = @(
+        @{ Index = 0; Header = "Start here";        BaseHeader = "Start here";        TabItem = $InfoWin.FindName("GuideTab0"); Panel = $Script:GuideCtx.HowPanel;   Built = $true;  Builder = $null },
+        @{ Index = 1; Header = "Options";           BaseHeader = "Options";           TabItem = $InfoWin.FindName("GuideTab1"); Panel = $Script:GuideCtx.OptPanel;   Built = $false; Builder = $buildGuideOpt },
+        @{ Index = 2; Header = "Tabs & tools";      BaseHeader = "Tabs & tools";      TabItem = $InfoWin.FindName("GuideTab2"); Panel = $Script:GuideCtx.ToolsPanel; Built = $false; Builder = $buildGuideTools },
+        @{ Index = 3; Header = "What gets blocked"; BaseHeader = "What gets blocked"; TabItem = $InfoWin.FindName("GuideTab3"); Panel = $Script:GuideCtx.BlockPanel; Built = $false; Builder = $buildGuideBlock },
+        @{ Index = 4; Header = "Questions";         BaseHeader = "Questions";         TabItem = $InfoWin.FindName("GuideTab4"); Panel = $Script:GuideCtx.FaqPanel;   Built = $false; Builder = $buildGuideFaq },
+        @{ Index = 5; Header = "Tips & files";      BaseHeader = "Tips & files";      TabItem = $InfoWin.FindName("GuideTab5"); Panel = $Script:GuideCtx.TipsPanel;  Built = $false; Builder = $buildGuideTips }
     )
-    $guideEmptyMap = @{}
-    $addGuideEmptyCard = {
+    $Script:GuideCtx.AddEmptyCard = {
         param($Spec)
-        if ($guideEmptyMap.ContainsKey($Spec.Header)) { return }
+        $g = $Script:GuideCtx
+        if (-not $g -or $g.EmptyMap.ContainsKey($Spec.Header)) { return }
         $empCard = New-Object System.Windows.Controls.Border
         $empCard.Background = Get-CachedBrush "#0F0F14"
         $empCard.BorderBrush = Get-CachedBrush "#2D2D3A"
         $empCard.BorderThickness = New-Object System.Windows.Thickness(1)
         $empCard.CornerRadius = New-Object System.Windows.CornerRadius(8)
         $empCard.Padding = New-Object System.Windows.Thickness(12, 12, 12, 12)
-        $empCard.Margin = New-Object System.Windows.Thickness(0, 0, 6, 8)
+        $empCard.Margin = New-Object System.Windows.Thickness(0, 0, 8, 8)
         $empCard.Visibility = [System.Windows.Visibility]::Collapsed
         $empCard.Tag = "__GUIDE_EMPTY__"
+        $empStack = New-Object System.Windows.Controls.StackPanel
         $empTb = New-UiText -Text "" -Color "#B4B4C2" -Size 12
-        $empCard.Child = $empTb
+        [void]$empStack.Children.Add($empTb)
+        $empPills = New-Object System.Windows.Controls.WrapPanel
+        $empPills.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+        $empPills.Visibility = [System.Windows.Visibility]::Collapsed
+        [void]$empStack.Children.Add($empPills)
+        $empCard.Child = $empStack
         [void]$Spec.Panel.Children.Add($empCard)
-        $guideEmptyMap[$Spec.Header] = @{ Card = $empCard; Text = $empTb }
+        $g.EmptyMap[$Spec.Header] = @{ Card = $empCard; Text = $empTb; Pills = $empPills }
     }
-    & $addGuideEmptyCard $guideTabSpecs[0]
-    $ensureGuideTabBuilt = {
+    & $Script:GuideCtx.AddEmptyCard $Script:GuideCtx.TabSpecs[0]
+    $Script:GuideCtx.EnsureTabBuilt = {
         param([int]$TabIdx)
-        if ($TabIdx -lt 0 -or $TabIdx -ge $guideTabSpecs.Count) { return }
-        $spec = $guideTabSpecs[$TabIdx]
+        $g = $Script:GuideCtx
+        if (-not $g -or $TabIdx -lt 0 -or $TabIdx -ge $g.TabSpecs.Count) { return }
+        $spec = $g.TabSpecs[$TabIdx]
         if (-not $spec.Built) {
             $spec.Built = $true
-            if ($spec.Builder) { & $spec.Builder }
-            & $addGuideEmptyCard $spec
+            $prevAcc = $Script:GuideAccordionActive
+            $Script:GuideAccordionActive = $true
+            try {
+                if ($spec.Builder) { & $spec.Builder }
+            } finally {
+                $Script:GuideAccordionActive = $prevAcc
+            }
+            & $g.AddEmptyCard $spec
         }
     }
-    $ensureAllGuideTabsBuilt = {
-        if ($guidePreTimer) { try { $guidePreTimer.Stop() } catch { } }
-        for ($ti = 0; $ti -lt $guideTabSpecs.Count; $ti++) { & $ensureGuideTabBuilt $ti }
+    $Script:GuideCtx.EnsureAllBuilt = {
+        $g = $Script:GuideCtx; if (-not $g) { return }
+        if ($g.PreTimer) { try { $g.PreTimer.Stop() } catch { } }
+        for ($ti = 0; $ti -lt $g.TabSpecs.Count; $ti++) { & $g.EnsureTabBuilt $ti }
     }
-    if ($guideTabs) {
-        $guideTabs.Add_SelectionChanged({
-            param($s, $e)
-            if ($e.OriginalSource -ne $guideTabs) { return }
-            $selIdx = [int]$guideTabs.SelectedIndex
-            if ($selIdx -ge 0 -and $selIdx -lt $guideTabSpecs.Count -and -not $guideTabSpecs[$selIdx].Built) {
-                & $ensureGuideTabBuilt $selIdx
+    if ($Script:GuideCtx.BtnExpandAll) {
+        $Script:GuideCtx.BtnExpandAll.Add_Click({
+            $g = $Script:GuideCtx; if (-not $g) { return }
+            $selIdx = if ($g.Tabs) { [int]$g.Tabs.SelectedIndex } else { 0 }
+            if ($selIdx -lt 0 -or $selIdx -ge $g.TabSpecs.Count) { return }
+            & $g.EnsureTabBuilt $selIdx
+            $cards = @()
+            foreach ($ch in $g.TabSpecs[$selIdx].Panel.Children) {
+                if ($ch -is [System.Windows.Controls.Border] -and $ch.Visibility -eq [System.Windows.Visibility]::Visible -and $ch.Tag -and $ch.Tag.PSObject.Properties['Kind'] -and $ch.Tag.Kind -eq "GuideCard") {
+                    $cards += $ch.Tag
+                }
             }
-            if ($guideSearchTimer -and $guideSearchTimer.IsEnabled) {
-                $guideSearchTimer.Stop()
-                & $applyGuideSearch
-            } elseif ($txtGuideSearch -and -not [string]::IsNullOrWhiteSpace($txtGuideSearch.Text)) {
-                & $applyGuideSearch
+            $expand = $false
+            foreach ($cm in $cards) { if ($cm.Collapsed) { $expand = $true; break } }
+            foreach ($cm in $cards) { Set-GuideCardExpanded -CardMeta $cm -Expanded $expand -Quiet }
+            & $g.UpdateExpandBtn
+        })
+    }
+    if ($Script:GuideCtx.Tabs) {
+        $Script:GuideCtx.Tabs.Add_SelectionChanged({
+            param($s, $e)
+            $g = $Script:GuideCtx; if (-not $g -or $e.OriginalSource -ne $g.Tabs) { return }
+            $selIdx = [int]$g.Tabs.SelectedIndex
+            if ($selIdx -ge 0 -and $selIdx -lt $g.TabSpecs.Count -and -not $g.TabSpecs[$selIdx].Built) {
+                & $g.EnsureTabBuilt $selIdx
+            }
+            if ($g.SearchTimer -and $g.SearchTimer.IsEnabled) {
+                $g.SearchTimer.Stop()
+                & $g.ApplySearch
+            } elseif ($g.TxtSearch -and -not [string]::IsNullOrWhiteSpace($g.TxtSearch.Text)) {
+                & $g.HighlightActiveTab
+                & $g.UpdateExpandBtn
+            } else {
+                & $g.HighlightActiveTab
+                & $g.UpdateExpandBtn
             }
         })
     }
-    $getGuideCardText = {
+    $Script:GuideCtx.GetCardText = {
         param($El)
-        if ($El -is [System.Windows.FrameworkElement] -and $El.Tag -is [string] -and $El.Tag.Length -gt 0) { return $El.Tag }
+        if ($El -is [System.Windows.FrameworkElement]) {
+            if ($El.Tag -and $El.Tag.PSObject.Properties['Kind'] -and $El.Tag.Kind -eq "GuideCard") {
+                if ($El.Tag.SearchText -and $El.Tag.SearchText.Length -gt 0) { return $El.Tag.SearchText }
+            } elseif ($El.Tag -is [string] -and $El.Tag.Length -gt 0) {
+                return $El.Tag
+            }
+        }
         $sb = New-Object System.Text.StringBuilder
         $stk = New-Object System.Collections.Generic.Stack[object]
         $stk.Push($El)
@@ -39900,52 +40773,92 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             }
         }
         $joined = $sb.ToString()
-        if ($El -is [System.Windows.FrameworkElement]) { $El.Tag = $joined }
+        if ($El -is [System.Windows.FrameworkElement]) {
+            if ($El.Tag -and $El.Tag.PSObject.Properties['Kind'] -and $El.Tag.Kind -eq "GuideCard") {
+                $El.Tag.SearchText = $joined
+            } else {
+                $El.Tag = $joined
+            }
+        }
         return $joined
     }
-    $indexGuideTabCards = {
+    $Script:GuideCtx.IndexTabCards = {
         param($Spec)
-        if (-not $Spec -or -not $Spec.Built) { return }
+        $g = $Script:GuideCtx
+        if (-not $g -or -not $Spec -or -not $Spec.Built) { return }
         foreach ($ch in $Spec.Panel.Children) {
             if ($ch -is [System.Windows.Controls.Border] -and $ch.Tag -ne "__GUIDE_EMPTY__") {
-                [void](& $getGuideCardText $ch)
+                [void](& $g.GetCardText $ch)
             }
         }
     }
     # Quietly pre-build & search-index Tabs 1..5 one per background tick after open so the first keystroke never stalls
-    $guidePreState = @{ NextIdx = 1; Closed = $false }
     $guidePreTimer = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Background)
     $guidePreTimer.Interval = [TimeSpan]::FromMilliseconds(45)
+    $Script:GuideCtx.PreTimer = $guidePreTimer
     $guidePreTimer.Add_Tick({
-        if ($guidePreState.Closed -or -not $InfoWin.IsLoaded) { $guidePreTimer.Stop(); return }
-        while ($guidePreState.NextIdx -lt $guideTabSpecs.Count -and $guideTabSpecs[$guidePreState.NextIdx].Built) {
-            & $indexGuideTabCards $guideTabSpecs[$guidePreState.NextIdx]
-            $guidePreState.NextIdx++
+        $g = $Script:GuideCtx
+        if (-not $g -or $g.PreState.Closed -or -not $g.Win.IsLoaded) {
+            if ($g -and $g.PreTimer) { $g.PreTimer.Stop() }
+            return
         }
-        if ($guidePreState.NextIdx -ge $guideTabSpecs.Count) { $guidePreTimer.Stop(); return }
-        $ti = [int]$guidePreState.NextIdx
-        $guidePreState.NextIdx = $ti + 1
-        & $ensureGuideTabBuilt $ti
-        & $indexGuideTabCards $guideTabSpecs[$ti]
-        if ($guidePreState.NextIdx -ge $guideTabSpecs.Count) { $guidePreTimer.Stop() }
+        while ($g.PreState.NextIdx -lt $g.TabSpecs.Count -and $g.TabSpecs[$g.PreState.NextIdx].Built) {
+            & $g.IndexTabCards $g.TabSpecs[$g.PreState.NextIdx]
+            $g.PreState.NextIdx++
+        }
+        if ($g.PreState.NextIdx -ge $g.TabSpecs.Count) { $g.PreTimer.Stop(); return }
+        $ti = [int]$g.PreState.NextIdx
+        $g.PreState.NextIdx = $ti + 1
+        & $g.EnsureTabBuilt $ti
+        & $g.IndexTabCards $g.TabSpecs[$ti]
+        if ($g.PreState.NextIdx -ge $g.TabSpecs.Count) { $g.PreTimer.Stop() }
     })
     $InfoWin.Add_ContentRendered({
-        $InfoWin.Dispatcher.BeginInvoke([Action]{
-            if (-not $guidePreState.Closed -and $InfoWin.IsLoaded) {
-                & $indexGuideTabCards $guideTabSpecs[0]
-                $guidePreTimer.Start()
+        $g = $Script:GuideCtx; if (-not $g -or -not $g.Win) { return }
+        $g.Win.Dispatcher.BeginInvoke([Action]{
+            $g2 = $Script:GuideCtx
+            if ($g2 -and -not $g2.PreState.Closed -and $g2.Win.IsLoaded) {
+                & $g2.IndexTabCards $g2.TabSpecs[0]
+                $g2.PreTimer.Start()
             }
         }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
     })
-    $applyGuideSearch = {
-        $q = if ($txtGuideSearch) { $txtGuideSearch.Text.Trim() } else { "" }
-        if ($q) { & $ensureAllGuideTabsBuilt }
-        $isEmp = [string]::IsNullOrEmpty($(if ($txtGuideSearch) { $txtGuideSearch.Text } else { "" }))
-        if ($txtGuideHint)  { $txtGuideHint.Visibility  = if ($isEmp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
-        if ($btnGuideClear) { $btnGuideClear.Visibility = if ($isEmp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+    $Script:GuideCtx.HighlightActiveTab = {
+        $g = $Script:GuideCtx; if (-not $g) { return }
+        $selIdx = if ($g.Tabs) { [int]$g.Tabs.SelectedIndex } else { 0 }
+        if ($selIdx -lt 0 -or $selIdx -ge $g.TabSpecs.Count) { return }
+        $gs = $g.TabSpecs[$selIdx]
+        if (-not $gs.Built) { return }
+        $q = if ($g.TxtSearch) { $g.TxtSearch.Text.Trim() } else { "" }
+        $hiQ = if ($q.Length -ge 2) { $q } else { "" }
+        foreach ($ch in $gs.Panel.Children) {
+            if (-not ($ch -is [System.Windows.Controls.Border]) -or $ch.Visibility -ne [System.Windows.Visibility]::Visible) { continue }
+            $m = if ($ch.Tag -and $ch.Tag.PSObject.Properties['Kind'] -and $ch.Tag.Kind -eq "GuideCard") { $ch.Tag } else { $null }
+            if (-not $m) { continue }
+            foreach ($kid in $m.BodyHost.Children) {
+                if ($kid.Tag -and $kid.Tag.PSObject.Properties['Kind'] -and $kid.Tag.Kind -eq "GuideLine") {
+                    if ($hiQ -and $kid.Visibility -eq [System.Windows.Visibility]::Visible -and $kid.Tag.SearchText.IndexOf($hiQ, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        Set-GuideLineHighlight -LineMeta $kid.Tag -Query $hiQ
+                    } else {
+                        Set-GuideLineHighlight -LineMeta $kid.Tag -Query ""
+                    }
+                }
+            }
+        }
+    }
+    $Script:GuideCtx.ApplySearch = {
+        $g = $Script:GuideCtx; if (-not $g) { return }
+        $q = if ($g.TxtSearch) { $g.TxtSearch.Text.Trim() } else { "" }
+        $hiQ = if ($q.Length -ge 2) { $q } else { "" }
+        $activeIdx = if ($g.Tabs) { [int]$g.Tabs.SelectedIndex } else { 0 }
+        if ($q) { & $g.EnsureAllBuilt }
+        $isEmp = [string]::IsNullOrEmpty($(if ($g.TxtSearch) { $g.TxtSearch.Text } else { "" }))
+        if ($g.TxtHint)  { $g.TxtHint.Visibility  = if ($isEmp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($g.BtnClear) { $g.BtnClear.Visibility = if ($isEmp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
         $countsByTab = @{}
-        foreach ($gs in $guideTabSpecs) {
+        foreach ($gs in $g.TabSpecs) {
             if (-not $gs.Built) { $countsByTab[$gs.Header] = 0; continue }
+            $isActiveTab = ([int]$gs.Index -eq $activeIdx)
             $hits = 0
             foreach ($ch in $gs.Panel.Children) {
                 if ($ch -is [System.Windows.Controls.Border] -and $ch.Tag -eq "__GUIDE_EMPTY__") { continue }
@@ -39953,70 +40866,186 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     $ch.Visibility = if ($q) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
                     continue
                 }
+                $m = if ($ch.Tag -and $ch.Tag.PSObject.Properties['Kind'] -and $ch.Tag.Kind -eq "GuideCard") { $ch.Tag } else { $null }
                 if (-not $q) {
                     $ch.Visibility = [System.Windows.Visibility]::Visible
+                    if ($m) {
+                        foreach ($kid in $m.BodyHost.Children) {
+                            $kid.Visibility = [System.Windows.Visibility]::Visible
+                            if ($kid.Tag -and $kid.Tag.PSObject.Properties['Kind']) {
+                                if ($kid.Tag.Kind -eq "GuideLine") {
+                                    if ($isActiveTab) { Set-GuideLineHighlight -LineMeta $kid.Tag -Query "" }
+                                } elseif ($kid.Tag.Kind -eq "GuideWell") {
+                                    $kid.Tag.Expanded = $false
+                                    $kid.Tag.Well.Visibility = [System.Windows.Visibility]::Collapsed
+                                    $kid.Tag.Button.Content = $kid.Tag.ShowLabel
+                                }
+                            }
+                        }
+                        $m.ShowAllBtn.Visibility = [System.Windows.Visibility]::Collapsed
+                        Set-GuideCardExpanded -CardMeta $m -Expanded (-not [bool]$m.DefaultCollapsed) -Quiet
+                    }
                     $hits++
                 } else {
-                    $cText = & $getGuideCardText $ch
+                    $cText = & $g.GetCardText $ch
                     $ok = ($cText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
                     $ch.Visibility = if ($ok) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-                    if ($ok) { $hits++ }
+                    if ($ok) {
+                        $hits++
+                        if ($m) {
+                            Set-GuideCardExpanded -CardMeta $m -Expanded $true -Quiet
+                            $lineKids = [System.Collections.Generic.List[object]]::new()
+                            $matchedLines = [System.Collections.Generic.List[object]]::new()
+                            foreach ($kid in $m.BodyHost.Children) {
+                                if ($kid.Tag -and $kid.Tag.PSObject.Properties['Kind']) {
+                                    if ($kid.Tag.Kind -eq "GuideLine") {
+                                        [void]$lineKids.Add($kid)
+                                        if ($kid.Tag.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                                            [void]$matchedLines.Add($kid)
+                                        }
+                                    } elseif ($kid.Tag.Kind -eq "GuideWell") {
+                                        $kid.Visibility = [System.Windows.Visibility]::Visible
+                                        $wHit = ($kid.Tag.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+                                        $kid.Tag.Expanded = $wHit
+                                        $kid.Tag.Well.Visibility = if ($wHit) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+                                        $kid.Tag.Button.Content = if ($wHit) { $kid.Tag.HideLabel } else { $kid.Tag.ShowLabel }
+                                    } else {
+                                        $kid.Visibility = [System.Windows.Visibility]::Visible
+                                    }
+                                } else {
+                                    $kid.Visibility = [System.Windows.Visibility]::Visible
+                                }
+                            }
+                            $filterLines = ($lineKids.Count -ge 4 -and $matchedLines.Count -gt 0 -and $matchedLines.Count -lt $lineKids.Count)
+                            foreach ($lk in $lineKids) {
+                                $isHit = ($matchedLines.Contains($lk))
+                                $lk.Visibility = if (-not $filterLines -or $isHit) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+                                if ($isActiveTab) {
+                                    Set-GuideLineHighlight -LineMeta $lk.Tag -Query $(if ($isHit -and $hiQ) { $hiQ } else { "" })
+                                }
+                            }
+                            if ($filterLines) {
+                                $m.ShowAllBtn.Content = "Show all $($lineKids.Count) items"
+                                $m.ShowAllBtn.Visibility = [System.Windows.Visibility]::Visible
+                            } else {
+                                $m.ShowAllBtn.Visibility = [System.Windows.Visibility]::Collapsed
+                            }
+                        }
+                    }
                 }
             }
             $countsByTab[$gs.Header] = $hits
-        }
-        foreach ($gs in $guideTabSpecs) {
-            if (-not $guideEmptyMap.ContainsKey($gs.Header)) { continue }
-            $em = $guideEmptyMap[$gs.Header]
-            if ($q -and $countsByTab[$gs.Header] -eq 0) {
-                $others = @($guideTabSpecs | Where-Object { $_.Header -ne $gs.Header -and $countsByTab[$_.Header] -gt 0 } | ForEach-Object { "$($_.Header) ($($countsByTab[$_.Header]))" })
-                $em.Text.Text = if ($others.Count -gt 0) {
-                    "No cards on '$($gs.Header)' match '$q'. Matches on other tabs: $($others -join ', ')."
+            if ($gs.TabItem) {
+                if ($q) {
+                    $gs.TabItem.Header = "$($gs.BaseHeader) ($hits)"
+                    $gs.TabItem.Opacity = if ($hits -eq 0) { 0.55 } else { 1.0 }
                 } else {
-                    "No Guide cards match '$q'."
+                    $gs.TabItem.Header = $gs.BaseHeader
+                    $gs.TabItem.Opacity = 1.0
+                }
+            }
+        }
+        foreach ($gs in $g.TabSpecs) {
+            if (-not $g.EmptyMap.ContainsKey($gs.Header)) { continue }
+            $em = $g.EmptyMap[$gs.Header]
+            if ($em.Pills) { $em.Pills.Children.Clear() }
+            if ($q -and $countsByTab[$gs.Header] -eq 0) {
+                $otherSpecs = @($g.TabSpecs | Where-Object { $_.Header -ne $gs.Header -and $countsByTab[$_.Header] -gt 0 })
+                if ($otherSpecs.Count -gt 0) {
+                    $em.Text.Text = "No cards on '$($gs.Header)' match '$q'. Jump to matches on other tabs:"
+                    foreach ($os in $otherSpecs) {
+                        $jpBtn = New-Object System.Windows.Controls.Button
+                        $jpBtn.Content = "$($os.BaseHeader) ($($countsByTab[$os.Header]))"
+                        $jpBtn.Height = 26
+                        $jpBtn.FontSize = 11.5
+                        $jpBtn.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+                        $jpBtn.Margin = New-Object System.Windows.Thickness(0, 0, 6, 4)
+                        $jpBtn.Background = Get-CachedBrush "#0D1722"
+                        $jpBtn.BorderBrush = Get-CachedBrush "#255A80"
+                        $jpBtn.Foreground = Get-CachedBrush "#BAE6FD"
+                        $jpBtn.FontWeight = [System.Windows.FontWeights]::SemiBold
+                        $jpBtn.Tag = [PSCustomObject]@{ Tabs = $g.Tabs; TabIndex = [int]$os.Index }
+                        $jpBtn.Add_Click({
+                            param($s)
+                            if ($s.Tag.Tabs) { $s.Tag.Tabs.SelectedIndex = [int]$s.Tag.TabIndex }
+                        })
+                        [void]$em.Pills.Children.Add($jpBtn)
+                    }
+                    $em.Pills.Visibility = [System.Windows.Visibility]::Visible
+                } else {
+                    $em.Text.Text = "No Guide cards match '$q'."
+                    $em.Pills.Visibility = [System.Windows.Visibility]::Collapsed
                 }
                 $em.Card.Visibility = [System.Windows.Visibility]::Visible
             } else {
+                if ($em.Pills) { $em.Pills.Visibility = [System.Windows.Visibility]::Collapsed }
                 $em.Card.Visibility = [System.Windows.Visibility]::Collapsed
             }
         }
+        if (-not $q -and $g.TabSpecs[1].Built) { & $g.ApplyOptFilter }
+        & $g.UpdateExpandBtn
     }
     $guideSearchTimer = New-Object System.Windows.Threading.DispatcherTimer
     $guideSearchTimer.Interval = [TimeSpan]::FromMilliseconds(60)
+    $Script:GuideCtx.SearchTimer = $guideSearchTimer
     $guideSearchTimer.Add_Tick({
-        $guideSearchTimer.Stop()
-        if ($guidePreState.Closed -or -not $InfoWin.IsLoaded) { return }
-        & $applyGuideSearch
+        $g = $Script:GuideCtx
+        if (-not $g) { return }
+        if ($g.SearchTimer) { $g.SearchTimer.Stop() }
+        if ($g.PreState.Closed -or -not $g.Win.IsLoaded) { return }
+        & $g.ApplySearch
     })
-    if ($txtGuideSearch) {
-        $txtGuideSearch.Add_TextChanged({
-            $isEmpNow = [string]::IsNullOrEmpty($txtGuideSearch.Text)
-            if ($txtGuideHint)  { $txtGuideHint.Visibility  = if ($isEmpNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
-            if ($btnGuideClear) { $btnGuideClear.Visibility = if ($isEmpNow) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
-            $guideSearchTimer.Stop()
-            $guideSearchTimer.Start()
+    if ($Script:GuideCtx.TxtSearch) {
+        $Script:GuideCtx.TxtSearch.Add_TextChanged({
+            $g = $Script:GuideCtx; if (-not $g) { return }
+            $isEmpNow = [string]::IsNullOrEmpty($g.TxtSearch.Text)
+            if ($g.TxtHint)  { $g.TxtHint.Visibility  = if ($isEmpNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            if ($g.BtnClear) { $g.BtnClear.Visibility = if ($isEmpNow) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+            if ($g.SearchTimer) { $g.SearchTimer.Stop(); $g.SearchTimer.Start() }
         })
     }
-    if ($btnGuideClear) {
-        $btnGuideClear.Add_Click({
-            if ($txtGuideSearch) {
-                $txtGuideSearch.Text = ""
-                $guideSearchTimer.Stop()
-                if (-not $guidePreState.Closed -and $InfoWin.IsLoaded) { & $applyGuideSearch }
-                [void]$txtGuideSearch.Focus()
-            }
+    if ($Script:GuideCtx.BtnClear) {
+        $Script:GuideCtx.BtnClear.Add_Click({
+            $g = $Script:GuideCtx; if (-not $g -or -not $g.TxtSearch) { return }
+            $g.TxtSearch.Text = ""
+            if ($g.SearchTimer) { $g.SearchTimer.Stop() }
+            if (-not $g.PreState.Closed -and $g.Win.IsLoaded) { & $g.ApplySearch }
+            [void]$g.TxtSearch.Focus()
         })
     }
-    $InfoWin.Add_Closed({ $guidePreState.Closed = $true; try { $guidePreTimer.Stop() } catch { }; try { $guideSearchTimer.Stop() } catch { } })
+    $InfoWin.Add_Closed({
+        param($s)
+        if ($Script:GuideCtx -and $Script:GuideCtx.Win -eq $s) {
+            $Script:GuideCtx.PreState.Closed = $true
+            try { if ($Script:GuideCtx.PreTimer) { $Script:GuideCtx.PreTimer.Stop() } } catch { }
+            try { if ($Script:GuideCtx.SearchTimer) { $Script:GuideCtx.SearchTimer.Stop() } } catch { }
+            $Script:GuideCtx = $null
+        }
+        if ($Script:GuideWindow -eq $s) { $Script:GuideWindow = $null }
+    })
     $InfoWin.Add_PreviewKeyDown({
         $ev = $args[1]
-        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control -and $txtGuideSearch) {
-            [void]$txtGuideSearch.Focus(); $txtGuideSearch.SelectAll(); $ev.Handled = $true
+        $g = $Script:GuideCtx; if (-not $g) { return }
+        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control -and $g.TxtSearch) {
+            [void]$g.TxtSearch.Focus(); $g.TxtSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and $g.TxtSearch -and -not [string]::IsNullOrEmpty($g.TxtSearch.Text)) {
+            $g.TxtSearch.Text = ""
+            if ($g.SearchTimer) { $g.SearchTimer.Stop() }
+            if (-not $g.PreState.Closed -and $g.Win.IsLoaded) { & $g.ApplySearch }
+            $ev.Handled = $true
         }
     })
 
-    $InfoWin.FindName("BtnCloseInfo").Add_Click({ $InfoWin.Close() })
-    $InfoWin.ShowDialog() | Out-Null
+    $InfoWin.FindName("BtnCloseInfo").Add_Click({
+        if ($Script:GuideCtx -and $Script:GuideCtx.Win) { $Script:GuideCtx.Win.Close() }
+    })
+    & $Script:GuideCtx.UpdateExpandBtn
+    if ($Modeless) {
+        $Script:GuideWindow = $InfoWin
+        $InfoWin.Show()
+    } else {
+        $InfoWin.ShowDialog() | Out-Null
+    }
 }
 
 # Fills the overlay status list from the last scan
@@ -40030,19 +41059,53 @@ function Update-OverlayStatusPanel {
     $blkFoss = [bool](Get-BlockSteamFossilize)
     $blkAmdOvl = [bool](Get-BlockAmdOverlay)
 
+    $dllByName = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $rtssDlls = [System.Collections.Generic.List[object]]::new()
+    foreach ($d0 in $dlls) {
+        if (-not $d0) { continue }
+        $dn = [string]$d0.Name
+        if (-not $dllByName.ContainsKey($dn)) { $dllByName[$dn] = [System.Collections.Generic.List[object]]::new() }
+        [void]$dllByName[$dn].Add($d0)
+        if (Test-IsRtssModulePath $d0.FullName) { [void]$rtssDlls.Add($d0) }
+    }
+    $appFoldersByGrp = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($af in @($Script:AppFolders)) {
+        if (-not $af -or -not $af.Group) { continue }
+        if (-not $appFoldersByGrp.ContainsKey([string]$af.Group)) { $appFoldersByGrp[[string]$af.Group] = [System.Collections.Generic.List[string]]::new() }
+        [void]$appFoldersByGrp[[string]$af.Group].Add([string]$af.Path)
+    }
+
     $rows = foreach ($app in $OverlayApps) {
-        $found = @($dlls | Where-Object {
+        $candList = [System.Collections.Generic.List[object]]::new()
+        $seenCand = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($fn in @($app.Files)) {
+            if ($dllByName.ContainsKey($fn)) {
+                foreach ($d1 in $dllByName[$fn]) { if ($seenCand.Add([string]$d1.FullName)) { [void]$candList.Add($d1) } }
+            }
+        }
+        if ($app.Generic) {
+            foreach ($gn in @($app.Generic)) {
+                if ($dllByName.ContainsKey($gn)) {
+                    foreach ($d1 in $dllByName[$gn]) { if ($seenCand.Add([string]$d1.FullName)) { [void]$candList.Add($d1) } }
+                }
+            }
+        }
+        if ($app.Group -eq "RTSS / RIVATUNER") {
+            foreach ($d1 in $rtssDlls) { if ($seenCand.Add([string]$d1.FullName)) { [void]$candList.Add($d1) } }
+        }
+        $found = @($candList | Where-Object {
             $byName = ($app.Files -contains $_.Name) -or ($app.Group -eq "RTSS / RIVATUNER" -and (Test-IsRtssModulePath $_.FullName))
             $generic = $app.Generic -and ($app.Generic -contains $_.Name)
             # overlay*.dll (generic names like overlay.dll/overlay32.dll/overlay64.dll) only count for the app whose folder they are in
             if ($app.PathMatch -and ($_.Name -match '(?i)^overlay(32|64)?\.dll$')) { ($byName -or $generic) -and ($_.FullName -match $app.PathMatch -or (Get-AppGroupForPath $_.FullName) -eq $app.Group) }
             else { $byName }
         })
-        $folders = @($app.Folders)
-        if ($app.Name -eq "Steam") { $folders += @($Script:SearchPaths | Where-Object { $_ -match 'steam' }) }
-        if ($app.Name -eq "GOG Galaxy") { $folders += @($Script:SearchPaths | Where-Object { $_ -match 'GOG' }) }
-        if ($app.Group -eq "RTSS / RIVATUNER") { $folders += @($Script:RtssFolders) }
-        $folders += @($Script:AppFolders | Where-Object { $_ -and $_.Group -eq $app.Group } | ForEach-Object { $_.Path })
+        $folders = [System.Collections.Generic.List[string]]::new()
+        foreach ($f0 in @($app.Folders)) { if ($f0) { [void]$folders.Add([string]$f0) } }
+        if ($app.Name -eq "Steam") { foreach ($sp0 in @($Script:SearchPaths)) { if ($sp0 -match 'steam') { [void]$folders.Add($sp0) } } }
+        if ($app.Name -eq "GOG Galaxy") { foreach ($sp0 in @($Script:SearchPaths)) { if ($sp0 -match 'GOG') { [void]$folders.Add($sp0) } } }
+        if ($app.Group -eq "RTSS / RIVATUNER") { foreach ($rf0 in @($Script:RtssFolders)) { if ($rf0) { [void]$folders.Add($rf0) } } }
+        if ($appFoldersByGrp.ContainsKey([string]$app.Group)) { foreach ($afp in $appFoldersByGrp[[string]$app.Group]) { [void]$folders.Add($afp) } }
         $installed = $false
         foreach ($fld in $folders) {
             if ($fld -and [System.IO.Directory]::Exists($fld)) { $installed = $true; break }
@@ -40887,15 +41950,22 @@ function Get-EventPropValue {
 }
 
 # "Steam" from C:\...\steam.exe (file description when it is short and useful), else the exe name without .exe
+$Script:FriendlyProgNameCache = @{}
 function Get-FriendlyProgramName {
     param([string]$ExeName, [string]$ExePath)
+    $ck = "$ExeName|$ExePath"
+    if ($null -eq $Script:FriendlyProgNameCache) { $Script:FriendlyProgNameCache = @{} }
+    if ($Script:FriendlyProgNameCache.ContainsKey($ck)) { return $Script:FriendlyProgNameCache[$ck] }
     $name = if ($ExeName) { [IO.Path]::GetFileNameWithoutExtension($ExeName) } else { "A program" }
-    if ($ExePath -and $ExePath -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+    $res = $name
+    if ($ExePath -and $ExePath -match '^[A-Za-z]:\\' -and [System.IO.File]::Exists($ExePath)) {
         $info = Get-ModuleFileInfo -Path $ExePath
         $desc = if ($info) { ([string]$info.FileDescription).Trim() } else { "" }
-        if ($desc -and $desc.Length -le 50 -and $desc -notmatch '(?i)^(application|launcher|game|client)$') { return $desc }
+        if ($desc -and $desc.Length -le 50 -and $desc -notmatch '(?i)^(application|launcher|game|client)$') { $res = $desc }
     }
-    return $name
+    if ($Script:FriendlyProgNameCache.Count -ge 1024) { $Script:FriendlyProgNameCache.Clear() }
+    $Script:FriendlyProgNameCache[$ck] = $res
+    return $res
 }
 
 function Format-RelativeTime {
@@ -42230,11 +43300,12 @@ function ConvertTo-ProblemEvent {
                 $propErr = (Hide-Username (Get-EventPropText $EventRecord 1)).Trim()
                 if ($propErr) { $errText = $propErr }
             }
+            $svcLabel = if ($svcName -match '(?i)\bservice$') { $svcName } else { "$svcName service" }
             if ($EventRecord.Id -in @(7031, 7034)) {
-                $p.Title = "$svcName service crashed"
+                $p.Title = "$svcLabel crashed"
                 $p.Explain = "The service stopped unexpectedly$(if ($EventRecord.Id -eq 7031) { ' and Windows restarted it' }). Once in a while is harmless; many times in a row means it keeps crashing and restarting, which costs CPU time in the background."
             } else {
-                $p.Title = "$svcName service stopped with an error"
+                $p.Title = "$svcLabel stopped with an error"
                 $p.Explain = "Windows stopped the service because it reported an error.$(if ($errText) { " Error: $errText" }) Once, often at startup, is usually harmless; if it repeats, the program it belongs to may need repairing or reinstalling."
             }
             if ($svcName -match '(?i)^NVIDIA (LocalSystem|Display) Container|^NvContainer') {
@@ -42899,14 +43970,49 @@ function Get-RecentProblemEvents {
 # Locations counts where they happened (a CPU's APIC IDs, a memory module), the most first.
 function Group-ProblemEvents {
     param([object[]]$Items)
-    return @($Items | Group-Object GroupKey | ForEach-Object {
-        $all = @($_.Group | Sort-Object Time -Descending)
-        $locs = @()
-        if ($all[0].Kind -eq "HwCorrected") {
-            $locs = @($all | Where-Object { $_.Location } | Group-Object Location | Sort-Object @{ Expression = "Count"; Descending = $true }, @{ Expression = "Name"; Descending = $false } | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; Count = $_.Count } })
+    $itemArr = @($Items)
+    if ($itemArr.Count -eq 0) { return @() }
+    $buckets = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $keys = [System.Collections.Generic.List[string]]::new()
+    foreach ($it in $itemArr) {
+        if (-not $it) { continue }
+        $gk = [string]$it.GroupKey
+        $lst = $null
+        if (-not $buckets.TryGetValue($gk, [ref]$lst)) {
+            $lst = [System.Collections.Generic.List[object]]::new()
+            $buckets[$gk] = $lst
+            [void]$keys.Add($gk)
         }
-        [PSCustomObject]@{ Latest = $all[0]; Count = $all.Count; First = $all[-1].Time; Locations = $locs }
-    } | Sort-Object { $_.Latest.Time } -Descending)
+        [void]$lst.Add($it)
+    }
+    $groups = [System.Collections.Generic.List[object]]::new($keys.Count)
+    foreach ($gk in $keys) {
+        $lst = $buckets[$gk]
+        $latest = $lst[0]; $firstTime = $lst[0].Time
+        for ($i = 1; $i -lt $lst.Count; $i++) {
+            $t = $lst[$i].Time
+            if ($t -gt $latest.Time) { $latest = $lst[$i] }
+            if ($t -lt $firstTime) { $firstTime = $t }
+        }
+        $locs = @()
+        if ($latest.Kind -eq "HwCorrected") {
+            $locCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $locNames = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($ev in $lst) {
+                $lc = [string]$ev.Location
+                if (-not $lc) { continue }
+                $cur = 0
+                if ($locCounts.TryGetValue($lc, [ref]$cur)) { $locCounts[$lc] = $cur + 1 }
+                else { $locCounts[$lc] = 1; $locNames[$lc] = $lc }
+            }
+            if ($locCounts.Count -gt 0) {
+                $locs = @(@(foreach ($lk in $locCounts.Keys) { [PSCustomObject]@{ Name = $locNames[$lk]; Count = $locCounts[$lk] } }) | Sort-Object @{ Expression = "Count"; Descending = $true }, @{ Expression = "Name"; Descending = $false })
+            }
+        }
+        [void]$groups.Add([PSCustomObject]@{ Latest = $latest; Count = $lst.Count; First = $firstTime; Locations = $locs })
+    }
+    if ($groups.Count -le 1) { return @($groups.ToArray()) }
+    return @($groups | Sort-Object { $_.Latest.Time } -Descending)
 }
 
 function Format-ProblemEventsText {
@@ -45529,6 +46635,9 @@ function Test-ProblemEventMatchesSearch {
     if ([string]::IsNullOrWhiteSpace($Query)) { return $true }
     if (-not $Problem) { return $false }
     $q = $Query.Trim()
+    if ($Problem.PSObject.Properties['_SearchBlob'] -and $null -ne $Problem._SearchBlob) {
+        return ([string]$Problem._SearchBlob).IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    }
     foreach ($val in @(
         [string]$Problem.Title,
         [string]$Problem.App,
@@ -45554,8 +46663,8 @@ function Initialize-WindowsErrorsTab {
     $CmbEvType.SelectedIndex = 0
 
     if ($TxtEvSearch) {
-        $Script:EvSearchTimer = New-Object System.Windows.Threading.DispatcherTimer
-        $Script:EvSearchTimer.Interval = [TimeSpan]::FromMilliseconds(60)
+        $Script:EvSearchTimer = [System.Windows.Threading.DispatcherTimer]::new()
+        $Script:EvSearchTimer.Interval = [TimeSpan]::FromMilliseconds(100)
         $Script:EvSearchTimer.Add_Tick({
             $Script:EvSearchTimer.Stop()
             if ($Script:EvTabLoaded) {
@@ -45656,14 +46765,18 @@ function Refresh-WindowsErrorsTab {
         $Script:EvFthCache = $null
         $Script:EvSnipCache = $null
         $Script:ExplorerToolsCache = $null
+        $Script:FriendlyProgNameCache = @{}
+        $Script:EvCardCache = @{}
     }
     if ($null -eq $Script:ProblemEventCaches) { $Script:ProblemEventCaches = @{} }
+    if ($null -eq $Script:EvCardCache) { $Script:EvCardCache = @{} }
     $days = $rangeDays[[Math]::Max(0, $CmbEvRange.SelectedIndex)]
     $groupFilter = $typeGroups[[Math]::Max(0, $CmbEvType.SelectedIndex)]
 
     $hasPreloaded = $PSBoundParameters.ContainsKey('PreloadedItems')
     if ($hasPreloaded) {
         $items = @($PreloadedItems)
+        $Script:EvCardCache = @{}
     } else {
         $c = if ($Script:ProblemEventCaches.ContainsKey($days)) { $Script:ProblemEventCaches[$days] } else { $null }
         $cacheWarm = (-not $Force -and $c -and $c.Days -eq $days -and ($FilterOnly -or ([DateTime]::UtcNow - $c.Time).TotalSeconds -lt 60))
@@ -45733,16 +46846,25 @@ function Refresh-WindowsErrorsTab {
             $evState = [PSCustomObject]@{ Days = $days }
             $minidumpDir = Get-MinidumpFolder
             $needPci = ($null -eq $Script:PciDeviceIndexCache -or ([DateTime]::UtcNow - $Script:PciDeviceIndexCache.Time).TotalSeconds -ge 60)
-            Start-UiAsyncJob -Slot "WinErrors" -ArgumentList @($batchSpecs.ToArray(), $minidumpDir, $needPci) -State $evState -TimeoutMs 45000 -Work {
-                param([object[]]$Specs, [string]$MinidumpDir, [bool]$NeedPci)
+            $winRootEv = "$env:SystemRoot".TrimEnd('\')
+            Start-UiAsyncJob -Slot "WinErrors" -ArgumentList @($batchSpecs.ToArray(), $minidumpDir, $needPci, $winRootEv) -State $evState -TimeoutMs 45000 -Work {
+                param([object[]]$Specs, [string]$MinidumpDir, [bool]$NeedPci, [string]$WinRoot)
                 $snaps = [System.Collections.Generic.List[object]]::new()
                 $toSnap = {
                     param($ev, [string]$kind)
                     $props = @()
-                    try { $props = @($ev.Properties | ForEach-Object { [PSCustomObject]@{ Value = $_.Value } }) } catch { }
+                    try {
+                        $ep = $ev.Properties
+                        if ($ep -and $ep.Count -gt 0) {
+                            $props = [object[]]::new($ep.Count)
+                            for ($pi = 0; $pi -lt $ep.Count; $pi++) { $props[$pi] = [PSCustomObject]@{ Value = $ep[$pi].Value } }
+                        }
+                    } catch { }
                     $msg = ""
                     # Corrected hardware errors are read from their fields alone (see CORRECTED HARDWARE ERRORS); event 29 is a fatal one
-                    if ($kind -ne "HwCorrected" -or [int]$ev.Id -eq 29) { try { $msg = [string]$ev.Message } catch { } }
+                    if ($kind -ne "HwCorrected" -or [int]$ev.Id -eq 29) {
+                        try { $msg = [string]$ev.FormatDescription() } catch { try { $msg = [string]$ev.Message } catch { } }
+                    }
                     $obj = [PSCustomObject]@{
                         Kind         = $kind
                         Id           = [int]$ev.Id
@@ -45757,16 +46879,17 @@ function Refresh-WindowsErrorsTab {
                 }
                 foreach ($spec in @($Specs)) {
                     $batchOk = $false
-                    $events = @()
+                    $rdr = $null
                     try {
-                        $events = @(Get-WinEvent -FilterXml $spec.Xml -MaxEvents $spec.MaxEvents -ErrorAction Stop)
-                        $batchOk = $true
-                    } catch {
-                        if ($_.FullyQualifiedErrorId -match 'NoMatching') { $batchOk = $true }
-                    }
-                    if ($batchOk) {
+                        $elq = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new($null, [System.Diagnostics.Eventing.Reader.PathType]::LogName, $spec.Xml)
+                        $elq.ReverseDirection = $true
+                        $rdr = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($elq)
                         $kindCounts = @{}
-                        foreach ($ev in $events) {
+                        $readTotal = 0
+                        while ($readTotal -lt $spec.MaxEvents) {
+                            $ev = $rdr.ReadEvent()
+                            if ($null -eq $ev) { break }
+                            $readTotal++
                             $kind = $spec.ProvToKind[([string]$ev.ProviderName).ToLowerInvariant()]
                             if (-not $kind) { try { $ev.Dispose() } catch { }; continue }
                             $cnt = if ($kindCounts.ContainsKey($kind)) { [int]$kindCounts[$kind] } else { 0 }
@@ -45774,14 +46897,110 @@ function Refresh-WindowsErrorsTab {
                             $kindCounts[$kind] = $cnt + 1
                             [void]$snaps.Add((& $toSnap $ev $kind))
                         }
-                        continue
+                        $batchOk = $true
+                    } catch {
+                        $batchOk = $false
+                    } finally {
+                        if ($rdr) { try { $rdr.Dispose() } catch { } }
                     }
+                    if ($batchOk) { continue }
                     foreach ($fb in @($spec.Fallbacks)) {
                         $singleEvents = @()
                         try { $singleEvents = @(Get-WinEvent -FilterHashtable $fb.Filter -MaxEvents 300 -ErrorAction Stop) } catch { }
                         foreach ($ev in $singleEvents) { [void]$snaps.Add((& $toSnap $ev $fb.Kind)) }
                     }
                 }
+                # Pre-read FileVersionInfo (and proxy Authenticode signatures) off the UI thread for unique Crash/Hang paths
+                $modInfoPre = @{}
+                $proxyCheckNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($pn in @("version.dll","winhttp.dll","winmm.dll","dsound.dll","dinput8.dll","d3d11.dll","dxgi.dll","d3d9.dll","dwmapi.dll","dbghelp.dll","xinput1_3.dll","xinput1_4.dll","msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll","bink2w64.dll","binkw64.dll","binkw32.dll")) { [void]$proxyCheckNames.Add($pn) }
+                $pathsVer = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                $pathsSig = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                $winPrefix = if ($WinRoot) { $WinRoot + '\' } else { "" }
+                foreach ($s in $snaps) {
+                    if ($s.Kind -eq "Crash" -and $s.Properties.Count -gt 10) {
+                        $ap = [string]$s.Properties[10].Value
+                        if ($ap -match '^[A-Za-z]:\\') { [void]$pathsVer.Add($ap) }
+                        if ($s.Properties.Count -gt 11) {
+                            $mp = [string]$s.Properties[11].Value
+                            if ($mp -match '^[A-Za-z]:\\') {
+                                [void]$pathsVer.Add($mp)
+                                $mName = try { [System.IO.Path]::GetFileName($mp) } catch { "" }
+                                if ($mName -and $proxyCheckNames.Contains($mName) -and (-not $winPrefix -or -not $mp.StartsWith($winPrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
+                                    [void]$pathsSig.Add($mp)
+                                }
+                            }
+                        }
+                    } elseif ($s.Kind -eq "Hang" -and $s.Properties.Count -gt 5) {
+                        $hp = [string]$s.Properties[5].Value
+                        if ($hp -match '^[A-Za-z]:\\') { [void]$pathsVer.Add($hp) }
+                    }
+                }
+                foreach ($vp in $pathsVer) {
+                    if (-not [System.IO.File]::Exists($vp)) { continue }
+                    $miObj = [PSCustomObject]@{
+                        Company = ""; Product = ""; FileDescription = ""; OriginalFilename = ""; FileVersion = ""
+                        SignatureChecked = $false; Signer = ""; SignatureStatus = ""; IsMicrosoft = $false
+                    }
+                    try {
+                        $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($vp)
+                        $miObj.Company = [string]$ver.CompanyName
+                        $miObj.Product = [string]$ver.ProductName
+                        $miObj.FileDescription = [string]$ver.FileDescription
+                        $miObj.OriginalFilename = [string]$ver.OriginalFilename
+                        $rawV = ([string]$ver.FileVersion).Trim()
+                        if (-not $rawV) { $rawV = ([string]$ver.ProductVersion).Trim() }
+                        if ($rawV) {
+                            $rawV = ($rawV -replace '\s*,\s*', '.').Trim()
+                            if ($rawV -match '^(\d+(?:\.\d+){1,3})') { $miObj.FileVersion = $Matches[1] }
+                        }
+                    } catch { }
+                    if ($pathsSig.Contains($vp)) {
+                        $miObj.SignatureChecked = $true
+                        try {
+                            $sig = Get-AuthenticodeSignature -LiteralPath $vp -ErrorAction Stop
+                            $miObj.SignatureStatus = [string]$sig.Status
+                            if ($sig.SignerCertificate) {
+                                $subject = [string]$sig.SignerCertificate.Subject
+                                $miObj.Signer = if ($subject -match 'CN=("[^"]+"|[^,]+)') { $Matches[1].Trim('"') } else { $subject }
+                                $miObj.IsMicrosoft = ($sig.Status -eq "Valid") -and ($subject -match 'O=Microsoft Corporation')
+                            }
+                        } catch { }
+                    }
+                    $modInfoPre[$vp] = $miObj
+                }
+                # Pre-read FTH registry status off the UI thread
+                $fthPre = $null
+                $hklmFth = $null
+                try {
+                    $isArm64F = $false
+                    try { $isArm64F = ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) } catch { }
+                    $fthSup = ([Environment]::Is64BitOperatingSystem -and -not $isArm64F)
+                    $fthPre = [PSCustomObject]@{ Supported = $fthSup; Readable = $false; Enabled = $true; Entries = @() }
+                    if ($fthSup) {
+                        $hklmFth = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+                        $fthRoot = $hklmFth.OpenSubKey("SOFTWARE\Microsoft\FTH")
+                        if ($fthRoot) {
+                            try {
+                                $fthPre.Readable = $true
+                                $fthEn = $fthRoot.GetValue("Enabled", $null)
+                                if ($null -ne $fthEn) { $fthPre.Enabled = ([int]$fthEn -ne 0) }
+                                $fthStKey = $fthRoot.OpenSubKey("State")
+                                if ($fthStKey) {
+                                    try {
+                                        $fItems = [System.Collections.Generic.List[object]]::new()
+                                        foreach ($vn in @($fthStKey.GetValueNames() | Sort-Object)) {
+                                            if ([string]::IsNullOrWhiteSpace($vn)) { continue }
+                                            $exeF = try { [System.IO.Path]::GetFileName($vn) } catch { $vn }
+                                            [void]$fItems.Add([PSCustomObject]@{ Path = [string]$vn; ExeName = [string]$exeF; MaskedPath = [string]$vn })
+                                        }
+                                        $fthPre.Entries = $fItems.ToArray()
+                                    } finally { $fthStKey.Close() }
+                                }
+                            } finally { $fthRoot.Close() }
+                        }
+                    }
+                } catch { $fthPre = $null } finally { if ($hklmFth) { try { $hklmFth.Close() } catch { } } }
                 # Pre-walk Enum\PCI off the UI thread when WHEA corrected hardware errors are present
                 $pciPreload = $null
                 $hasHwc = $false
@@ -45915,13 +47134,22 @@ function Refresh-WindowsErrorsTab {
                         finally { if ($fs) { try { $fs.Dispose() } catch { } } }
                     }
                 }
-                return [PSCustomObject]@{ Snaps = $snaps.ToArray(); MinidumpList = $minidumpList; Minidumps = $dumpCache; HasBsod = ($bsodSnaps.Count -gt 0); PciIndex = $pciPreload }
+                return [PSCustomObject]@{ Snaps = $snaps.ToArray(); MinidumpList = $minidumpList; Minidumps = $dumpCache; HasBsod = ($bsodSnaps.Count -gt 0); PciIndex = $pciPreload; ModuleInfo = $modInfoPre; FthInfo = $fthPre }
             } -OnComplete {
                 param($out, $st)
                 if ($Script:WindowClosed) { return }
                 $payload = if ($out.Count -gt 0) { $out[0] } else { $null }
                 if ($payload -and $payload.PSObject.Properties['PciIndex'] -and $null -ne $payload.PciIndex) {
                     $Script:PciDeviceIndexCache = $payload.PciIndex
+                }
+                if ($payload -and $payload.PSObject.Properties['ModuleInfo'] -and $payload.ModuleInfo) {
+                    foreach ($mk in $payload.ModuleInfo.Keys) {
+                        $existingMi = $Script:ModuleInfoCache[$mk]
+                        if (-not $existingMi -or (-not $existingMi.SignatureChecked -and $payload.ModuleInfo[$mk].SignatureChecked)) {
+                            if ($Script:ModuleInfoCache.Count -ge 2048) { $Script:ModuleInfoCache.Clear() }
+                            $Script:ModuleInfoCache[$mk] = $payload.ModuleInfo[$mk]
+                        }
+                    }
                 }
                 $snapList = if ($payload -and $payload.PSObject.Properties['Snaps']) { @($payload.Snaps) } else { @() }
                 $preCrash = if ($payload -and $payload.PSObject.Properties['HasBsod'] -and $payload.HasBsod) {
@@ -45932,14 +47160,26 @@ function Refresh-WindowsErrorsTab {
                     if (-not $snap) { continue }
                     try {
                         $item = ConvertTo-ProblemEvent -EventRecord $snap -Kind $snap.Kind -PreloadedCrashData $preCrash
-                        if ($item) { [void]$conv.Add($item) }
+                        if ($item) {
+                            $pillS = if ($item.Kind -and $ProblemKindInfo.ContainsKey($item.Kind)) { [string]$ProblemKindInfo[$item.Kind].Pill } else { "" }
+                            $hintS = if ($item.Hint) { [string]$item.Hint.Text } else { "" }
+                            $detS  = if ($item.Details) { $item.Details -join " " } else { "" }
+                            $blob  = "$($item.Title)`n$($item.App)`n$($item.Explain)`n$hintS`n$detS`n$($item.Raw)`n$pillS"
+                            $item | Add-Member -NotePropertyName _SearchBlob -NotePropertyValue $blob -Force
+                            [void]$conv.Add($item)
+                        }
                     } catch { Write-DiagnosticSkip -Source "EVENTS" -Context "Read event" -Target "$($snap.ProviderName) $($snap.Id)" -ErrorRecord $_ }
                 }
                 $sorted = @($conv.ToArray() | Sort-Object Time -Descending)
                 $entry = [PSCustomObject]@{ Days = $st.Days; Time = [DateTime]::UtcNow; Items = $sorted }
                 if ($null -eq $Script:ProblemEventCaches) { $Script:ProblemEventCaches = @{} }
                 $Script:ProblemEventCaches[$st.Days] = $entry
-                $Script:EvFthCache = $null
+                if ($payload -and $payload.PSObject.Properties['FthInfo'] -and $payload.FthInfo) {
+                    foreach ($fe0 in @($payload.FthInfo.Entries)) { $fe0.MaskedPath = Hide-Username $fe0.Path }
+                    $Script:EvFthCache = $payload.FthInfo
+                } else {
+                    $Script:EvFthCache = $null
+                }
                 $Script:EvSnipCache = $null
                 Refresh-WindowsErrorsTab -PreloadedItems $sorted
             } -OnError {
@@ -46024,7 +47264,7 @@ function Refresh-WindowsErrorsTab {
 
     # Fault Tolerant Heap (FTH): show an actionable card at the top whenever Windows is mitigating any program
     # Cache FTH & Snipping Tool across -FilterOnly redraws so typing/chip clicks do 0 registry/process probes.
-    if ($FilterOnly -and $null -ne $Script:EvFthCache) {
+    if (($FilterOnly -or $hasPreloaded) -and $null -ne $Script:EvFthCache) {
         $fthInfo = $Script:EvFthCache
     } else {
         $fthInfo = Get-FthStatusInfo
@@ -46129,22 +47369,132 @@ function Refresh-WindowsErrorsTab {
         FilterOnly   = [bool]$FilterOnly
         MoreBtn      = $null
     }
+    if (-not $Script:EvPanelClickWired -and $EvPanel) {
+        $Script:EvPanelClickWired = $true
+        $EvPanel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+            param($s, $evArgs)
+            $btn = $evArgs.OriginalSource -as [System.Windows.Controls.Button]
+            if (-not $btn) {
+                $cur = $evArgs.OriginalSource -as [System.Windows.DependencyObject]
+                while ($cur -and $cur -ne $s) {
+                    if ($cur -is [System.Windows.Controls.Button]) { $btn = $cur; break }
+                    $cur = [System.Windows.Media.VisualTreeHelper]::GetParent($cur)
+                }
+            }
+            if (-not $btn -or -not ($btn.Tag -is [PSCustomObject]) -or -not $btn.Tag.PSObject.Properties['EvAction']) { return }
+            $sender = $btn
+            $act = [string]$btn.Tag.EvAction
+            switch ($act) {
+                "ShowFile" {
+                    Invoke-UiAction "Windows errors: show mod log" { [void](Open-InExplorer -Path ([string]$sender.Tag.Path) -Select) }
+                }
+                "ShowDump" {
+                    Invoke-UiAction "Windows errors: show crash dump" { [void](Open-InExplorer -Path ([string]$sender.Tag.Path) -Select) }
+                }
+                "Details" {
+                    $dt = $sender.Tag
+                    $box = $dt.Box
+                    if ($box.Visibility -eq [System.Windows.Visibility]::Visible) {
+                        $box.Visibility = [System.Windows.Visibility]::Collapsed; $sender.Content = "Show details"
+                    } else {
+                        if (-not $dt.Built) {
+                            $box.Child = New-UiText -Text (($dt.Details -join "`n") + "`n`n" + $dt.Raw) -Color "#B4B4C2" -Size 11 -Mono
+                            $dt.Built = $true
+                        }
+                        $box.Visibility = [System.Windows.Visibility]::Visible; $sender.Content = "Hide details"
+                    }
+                }
+                "Copy" {
+                    $t = $sender.Tag
+                    if ($Script:EvCardCopyTimer -and $Script:EvCardCopyTimer.Tag -and $Script:EvCardCopyTimer.Tag -ne $sender) {
+                        $prevBtn = $Script:EvCardCopyTimer.Tag
+                        $prevBtn.Content = "Copy"
+                        $prevBtn.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+                    }
+                    try {
+                        $txt = ((Format-ProblemEventsText -Groups @($t.Group) -HwCapped:([bool]$t.HwCapped)) -join "`r`n") + "`r`n`r`n" + $t.Raw
+                        [System.Windows.Clipboard]::SetText((Hide-Username $txt))
+                        $sender.Content = "Copied!"
+                        $sender.Foreground = $BrushGreen
+                    } catch {
+                        $sender.Content = "Copy failed"
+                        $sender.Foreground = $BrushRed
+                    }
+                    if (-not $Script:EvCardCopyTimer) {
+                        $Script:EvCardCopyTimer = [System.Windows.Threading.DispatcherTimer]::new()
+                        $Script:EvCardCopyTimer.Interval = [TimeSpan]::FromMilliseconds(1800)
+                        $Script:EvCardCopyTimer.Add_Tick({
+                            param($s2, $e)
+                            $s2.Stop()
+                            $b2 = $s2.Tag
+                            $s2.Tag = $null
+                            if ($b2) {
+                                $b2.Content = "Copy"
+                                $b2.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+                            }
+                        })
+                    }
+                    $Script:EvCardCopyTimer.Stop()
+                    $Script:EvCardCopyTimer.Tag = $sender
+                    $Script:EvCardCopyTimer.Start()
+                }
+                "CopyCrash" {
+                    Invoke-UiAction "Windows errors: copy crash file" {
+                        if (Copy-CrashFileToDesktop -Path ([string]$sender.Tag.Path)) { $sender.Content = "Copied" }
+                    }
+                }
+                "HideApp" {
+                    Invoke-UiAction "Windows errors: hide or unhide app" -Quiet {
+                        $key = [string]$sender.Tag.Key
+                        $list = @(Get-HiddenProblemApps)
+                        $list = @(if ($list -contains $key) { @($list | Where-Object { $_ -ne $key }) } else { @($list + $key) })
+                        Set-HiddenProblemApps -Apps $list
+                        Refresh-WindowsErrorsTab -FilterOnly
+                    }
+                }
+                "ShowMore" {
+                    & $Script:EvCardRenderBlock $sender.Tag.PageState
+                }
+            }
+        })
+    }
     $Script:EvCardRenderBlock = {
         param($ps)
         if ($ps.MoreBtn -and $EvPanel.Children.Contains($ps.MoreBtn)) { [void]$EvPanel.Children.Remove($ps.MoreBtn) }
         $ps.MoreBtn = $null
         $endIdx = [Math]::Min($ps.Groups.Count, $ps.NextIndex + $ps.PageSize)
+        $evTh1 = if ($Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+        $evCr5 = [System.Windows.CornerRadius]::new(5); $evCr6 = [System.Windows.CornerRadius]::new(6)
+        $evPillMgn = [System.Windows.Thickness]::new(0, 0, 6, 0)
+        $evTop8Mgn = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $evBtnPad11 = [System.Windows.Thickness]::new(11, 0, 11, 0)
+        $evBtnPad10 = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $evBtnPad9  = [System.Windows.Thickness]::new(9, 0, 9, 0)
+        $evBtnLeft8 = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        $evDetPad   = [System.Windows.Thickness]::new(12, 8, 12, 8)
+        $evZeroMgn  = [System.Windows.Thickness]::new(0)
+        $evBgDark   = Get-CachedBrush "#08080C"; $evBrSub = Get-CachedBrush "#23232E"; $evMuteFg = Get-CachedBrush "#B4B4C2"
         for ($gi = $ps.NextIndex; $gi -lt $endIdx; $gi++) {
             $g = $ps.Groups[$gi]
             $e = $g.Latest
+            $isHidden = Test-ProblemEventHidden -Problem $e -HiddenApps $ps.HiddenApps
+            $hasFthCard = ($e.App -and $ps.FthExeSet.Contains("$($e.App)"))
+            $isSnipCard = (-not $ps.SnipRowShown -and $e.Kind -in @("Crash", "Hang") -and "$($e.App)" -match '(?i)^snippingtool\.exe$')
+            $cardCacheKey = "$($e.GroupKey)|$($g.Count)|$($e.Time.Ticks)|$isHidden|$($ps.HwCapped)|$hasFthCard"
+            if (-not $isSnipCard -and $Script:EvCardCache -and $Script:EvCardCache.ContainsKey($cardCacheKey)) {
+                $cachedCard = $Script:EvCardCache[$cardCacheKey]
+                $oldPar = $cachedCard.Parent
+                if ($oldPar -and $oldPar -ne $EvPanel) { try { [void]$oldPar.Children.Remove($cachedCard) } catch { } }
+                if (-not $EvPanel.Children.Contains($cachedCard)) { [void]$EvPanel.Children.Add($cachedCard) }
+                continue
+            }
             $ki = $ProblemKindInfo[$e.Kind]
             $body = Add-UiCard -Panel $EvPanel -Title $e.Title -Pill (New-UiPill $ki.Pill $ki.Bg $ki.Fg 0 68)
-            $isHidden = Test-ProblemEventHidden -Problem $e -HiddenApps $ps.HiddenApps
             if ($isHidden) { $body.Parent.Opacity = 0.6 }
             $pillInsIdx = 1
             if ($g.Count -gt 1) {
                 $cntPill = New-UiPill "$($g.Count)x" "#17171F" "#D4D4D8" 0 36
-                $cntPill.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+                $cntPill.Margin = $evPillMgn
                 $cntPill.ToolTip = "Happened $($g.Count) times since $($g.First.ToString('d MMM HH:mm'))"
                 [System.Windows.Controls.DockPanel]::SetDock($cntPill, [System.Windows.Controls.Dock]::Right)
                 $body.Children[0].Children.Insert($pillInsIdx, $cntPill)
@@ -46152,7 +47502,7 @@ function Refresh-WindowsErrorsTab {
             }
             if ($ps.LastSeen -and $e.Time.ToUniversalTime() -gt $ps.LastSeen) {
                 $newPill = New-UiPill "NEW" "#14351F" $BrushGreen 0 42
-                $newPill.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+                $newPill.Margin = $evPillMgn
                 [System.Windows.Controls.DockPanel]::SetDock($newPill, [System.Windows.Controls.Dock]::Right)
                 $body.Children[0].Children.Insert($pillInsIdx, $newPill)
             }
@@ -46168,13 +47518,13 @@ function Refresh-WindowsErrorsTab {
                 if ($seenOn) { [void]$body.Children.Add((New-UiText -Text "Seen on: $seenOn" -Color "#D4D4D8" -Size 11.5 -Margin "0,5,0,0")) }
                 if ($ps.HwCapped) { [void]$body.Children.Add((New-UiText -Text $HwCorrectedCapText -Color "#FBBF24" -Size 11.5 -Margin "0,5,0,0")) }
             }
-            if ($e.App -and $ps.FthExeSet.Contains("$($e.App)")) {
+            if ($hasFthCard) {
                 [void]$body.Children.Add((New-UiText -Text "Fault Tolerant Heap (FTH) is currently active on $($e.App) - use Clear FTH list at the top of this tab after fixing the crash." -Color "#FBBF24" -Margin "0,5,0,0"))
             }
             $modLogs = @(Get-ModLogsForProblem $e)
             $reLimiterNote = Get-ReLimiterCrashNote -Problem $e -ModLogs $modLogs
             if ($reLimiterNote) { [void]$body.Children.Add((New-UiText -Text $reLimiterNote -Color "#B4B4C2" -Margin "0,5,0,0")) }
-            if (-not $ps.SnipRowShown -and $e.Kind -in @("Crash", "Hang") -and "$($e.App)" -match '(?i)^snippingtool\.exe$') {
+            if ($isSnipCard) {
                 $ps.SnipRowShown = $true
                 if ($ps.FilterOnly -and $null -ne $Script:EvSnipCache) {
                     $snip = $Script:EvSnipCache
@@ -46188,16 +47538,16 @@ function Refresh-WindowsErrorsTab {
                     $Script:EvSnipCache = $snip
                 }
                 if (@($snip.Background).Count -gt 0) {
-                    $snipRow = New-Object System.Windows.Controls.DockPanel
-                    $snipRow.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
+                    $snipRow = [System.Windows.Controls.DockPanel]::new()
+                    $snipRow.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
                     $snipText = New-UiText -Text (Format-SnippingToolCopiesText $snip)
                     $snipText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                    $snipText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-                    $btnSnip = New-Object System.Windows.Controls.Button
+                    $snipText.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
+                    $btnSnip = [System.Windows.Controls.Button]::new()
                     $btnSnip.Content = "Close them"
                     $btnSnip.Height = 26
                     $btnSnip.FontSize = 11.5
-                    $btnSnip.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+                    $btnSnip.Padding = $evBtnPad10
                     $btnSnip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
                     $btnSnip.ToolTip = $SnippingToolCloseToolTip
                     $btnSnip.Tag = $snipText
@@ -46218,41 +47568,35 @@ function Refresh-WindowsErrorsTab {
             }
 
             if ($modLogs.Count) {
-                $modBox = New-Object System.Windows.Controls.Border
+                $modBox = [System.Windows.Controls.Border]::new()
                 $modBox.Background = Get-CachedBrush "#0B0B0F"
                 $modBox.BorderBrush = Get-CachedBrush "#2D2D3A"
-                $modBox.BorderThickness = New-Object System.Windows.Thickness(1)
-                $modBox.CornerRadius = New-Object System.Windows.CornerRadius(6)
-                $modBox.Padding = New-Object System.Windows.Thickness(11, 8, 11, 9)
-                $modBox.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
-                $modStack = New-Object System.Windows.Controls.StackPanel
+                $modBox.BorderThickness = $evTh1
+                $modBox.CornerRadius = $evCr6
+                $modBox.Padding = [System.Windows.Thickness]::new(11, 8, 11, 9)
+                $modBox.Margin = $evTop8Mgn
+                $modStack = [System.Windows.Controls.StackPanel]::new()
                 [void]$modStack.Children.Add((New-UiText -Text "Mod logs from the game's folder" -Color "#FFFFFF" -Size 12 -Bold))
                 $mlIdx = 0
                 foreach ($ml in $modLogs) {
                     if ($mlIdx -gt 0) {
-                        $mlDiv = New-Object System.Windows.Controls.Border
+                        $mlDiv = [System.Windows.Controls.Border]::new()
                         $mlDiv.Height = 1
                         $mlDiv.Background = Get-CachedBrush "#1F1F2B"
-                        $mlDiv.Margin = New-Object System.Windows.Thickness(0, 8, 0, 2)
+                        $mlDiv.Margin = [System.Windows.Thickness]::new(0, 8, 0, 2)
                         [void]$modStack.Children.Add($mlDiv)
                     }
                     $mlIdx++
-                    $head = New-Object System.Windows.Controls.DockPanel
-                    $head.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
-                    $btnOpen = New-Object System.Windows.Controls.Button
+                    $head = [System.Windows.Controls.DockPanel]::new()
+                    $head.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+                    $btnOpen = [System.Windows.Controls.Button]::new()
                     $btnOpen.Content = "Show file"
                     $btnOpen.Height = 24
                     $btnOpen.FontSize = 11
-                    $btnOpen.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
+                    $btnOpen.Padding = $evBtnPad9
                     $btnOpen.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
                     $btnOpen.ToolTip = "Show $([IO.Path]::GetFileName($ml.File)) in File Explorer"
-                    $btnOpen.Tag = $ml.File
-                    $btnOpen.Add_Click({
-                        param($sender, $eventArgs)
-                        Invoke-UiAction "Windows errors: show mod log" {
-                            [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
-                        }
-                    })
+                    $btnOpen.Tag = [PSCustomObject]@{ EvAction = "ShowFile"; Path = $ml.File }
                     [System.Windows.Controls.DockPanel]::SetDock($btnOpen, [System.Windows.Controls.Dock]::Right)
                     if ($ml.File -ne $ml.Dump) { [void]$head.Children.Add($btnOpen) }
                     $headText = New-UiText -Text "$($ml.Tool)$(if ($ml.Version) { " $($ml.Version)" })  -  $($ml.Match)" -Color $BrushCyan -Size 12 -Bold
@@ -46261,13 +47605,13 @@ function Refresh-WindowsErrorsTab {
                     [void]$modStack.Children.Add($head)
                     foreach ($n in $ml.Notes) { [void]$modStack.Children.Add((New-UiText -Text (Hide-Username "$n") -Color "#B4B4C2" -Size 11.5 -Margin "0,2,0,0")) }
                     if ($ml.Lines.Count) {
-                        $mlWell = New-Object System.Windows.Controls.Border
+                        $mlWell = [System.Windows.Controls.Border]::new()
                         $mlWell.Background = Get-CachedBrush "#08080C"
-                        $mlWell.BorderBrush = Get-CachedBrush "#23232E"
-                        $mlWell.BorderThickness = New-Object System.Windows.Thickness(1)
-                        $mlWell.CornerRadius = New-Object System.Windows.CornerRadius(5)
-                        $mlWell.Padding = New-Object System.Windows.Thickness(8, 4, 8, 4)
-                        $mlWell.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
+                        $mlWell.BorderBrush = $evBrSub
+                        $mlWell.BorderThickness = $evTh1
+                        $mlWell.CornerRadius = $evCr5
+                        $mlWell.Padding = [System.Windows.Thickness]::new(8, 4, 8, 4)
+                        $mlWell.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
                         $mlWell.Child = New-UiText -Text (Hide-Username ($ml.Lines -join "`n")) -Color $BrushYellow -Size 11 -Mono
                         [void]$modStack.Children.Add($mlWell)
                     } elseif ($ml.NoLog) {
@@ -46276,26 +47620,20 @@ function Refresh-WindowsErrorsTab {
                         [void]$modStack.Children.Add((New-UiText -Text "No warnings or errors in this log." -Color "#B4B4C2" -Size 11.5 -Margin "0,2,0,0"))
                     }
                     if ($ml.Dump) {
-                        $dumpRow = New-Object System.Windows.Controls.DockPanel
-                        $dumpRow.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
-                        $btnDump = New-Object System.Windows.Controls.Button
+                        $dumpRow = [System.Windows.Controls.DockPanel]::new()
+                        $dumpRow.Margin = [System.Windows.Thickness]::new(0, 5, 0, 0)
+                        $btnDump = [System.Windows.Controls.Button]::new()
                         $btnDump.Content = "Show dump"
                         $btnDump.Height = 24
                         $btnDump.FontSize = 11
-                        $btnDump.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
+                        $btnDump.Padding = $evBtnPad9
                         $btnDump.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                        $btnDump.Tag = $ml.Dump
-                        $btnDump.Add_Click({
-                            param($sender, $eventArgs)
-                            Invoke-UiAction "Windows errors: show crash dump" {
-                                [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
-                            }
-                        })
+                        $btnDump.Tag = [PSCustomObject]@{ EvAction = "ShowDump"; Path = $ml.Dump }
                         [System.Windows.Controls.DockPanel]::SetDock($btnDump, [System.Windows.Controls.Dock]::Right)
                         [void]$dumpRow.Children.Add($btnDump)
                         $dumpText = New-UiText -Text "UE4SS saved a crash dump at the moment of the crash: $([IO.Path]::GetFileName($ml.Dump)) ($([Math]::Round($ml.DumpBytes / 1MB)) MB). Send it to the mod's author if you report the crash." -Color $BrushRed -Size 11.5
                         $dumpText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                        $dumpText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
+                        $dumpText.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
                         [void]$dumpRow.Children.Add($dumpText)
                         [void]$modStack.Children.Add($dumpRow)
                     }
@@ -46304,124 +47642,58 @@ function Refresh-WindowsErrorsTab {
                 [void]$body.Children.Add($modBox)
             }
 
-            $detailWrap = New-Object System.Windows.Controls.Border
-            $detailWrap.Background = Get-CachedBrush "#08080C"
-            $detailWrap.BorderBrush = Get-CachedBrush "#23232E"
-            $detailWrap.BorderThickness = New-Object System.Windows.Thickness(1)
-            $detailWrap.CornerRadius = New-Object System.Windows.CornerRadius(5)
-            $detailWrap.Padding = New-Object System.Windows.Thickness(12, 8, 12, 8)
-            $detailWrap.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+            $detailWrap = [System.Windows.Controls.Border]::new()
+            $detailWrap.Background = $evBgDark
+            $detailWrap.BorderBrush = $evBrSub
+            $detailWrap.BorderThickness = $evTh1
+            $detailWrap.CornerRadius = $evCr5
+            $detailWrap.Padding = $evDetPad
+            $detailWrap.Margin = $evTop8Mgn
             $detailWrap.Visibility = [System.Windows.Visibility]::Collapsed
-            $buttons = New-Object System.Windows.Controls.StackPanel
+            $buttons = [System.Windows.Controls.StackPanel]::new()
             $buttons.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-            $buttons.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
-            $btnDetails = New-Object System.Windows.Controls.Button
+            $buttons.Margin = $evZeroMgn
+            $btnDetails = [System.Windows.Controls.Button]::new()
             $btnDetails.Content = "Show details"
             $btnDetails.Height = 26
             $btnDetails.FontSize = 11.5
-            $btnDetails.Padding = New-Object System.Windows.Thickness(11, 0, 11, 0)
-            $btnDetails.Tag = [PSCustomObject]@{ Box = $detailWrap; Details = $e.Details; Raw = $e.Raw; Built = $false }
-            $btnDetails.Add_Click({
-                param($sender, $eventArgs)
-                $dt = $sender.Tag
-                $box = $dt.Box
-                if ($box.Visibility -eq [System.Windows.Visibility]::Visible) {
-                    $box.Visibility = [System.Windows.Visibility]::Collapsed; $sender.Content = "Show details"
-                } else {
-                    if (-not $dt.Built) {
-                        $box.Child = New-UiText -Text (($dt.Details -join "`n") + "`n`n" + $dt.Raw) -Color "#B4B4C2" -Size 11 -Mono
-                        $dt.Built = $true
-                    }
-                    $box.Visibility = [System.Windows.Visibility]::Visible; $sender.Content = "Hide details"
-                }
-            })
-            $btnCopy = New-Object System.Windows.Controls.Button
+            $btnDetails.Padding = $evBtnPad11
+            $btnDetails.Tag = [PSCustomObject]@{ EvAction = "Details"; Box = $detailWrap; Details = $e.Details; Raw = $e.Raw; Built = $false }
+            $btnCopy = [System.Windows.Controls.Button]::new()
             $btnCopy.Content = "Copy"
             $btnCopy.Height = 26
             $btnCopy.FontSize = 11.5
-            $btnCopy.Padding = New-Object System.Windows.Thickness(11, 0, 11, 0)
-            $btnCopy.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
-            $btnCopy.Tag = [PSCustomObject]@{ Group = $g; Raw = $e.Raw; HwCapped = [bool]$ps.HwCapped }
-            $btnCopy.Add_Click({
-                param($sender, $eventArgs)
-                $t = $sender.Tag
-                if ($Script:EvCardCopyTimer -and $Script:EvCardCopyTimer.Tag -and $Script:EvCardCopyTimer.Tag -ne $sender) {
-                    $prevBtn = $Script:EvCardCopyTimer.Tag
-                    $prevBtn.Content = "Copy"
-                    $prevBtn.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
-                }
-                try {
-                    $txt = ((Format-ProblemEventsText -Groups @($t.Group) -HwCapped:([bool]$t.HwCapped)) -join "`r`n") + "`r`n`r`n" + $t.Raw
-                    [System.Windows.Clipboard]::SetText((Hide-Username $txt))
-                    $sender.Content = "Copied!"
-                    $sender.Foreground = $BrushGreen
-                } catch {
-                    $sender.Content = "Copy failed"
-                    $sender.Foreground = $BrushRed
-                }
-                if (-not $Script:EvCardCopyTimer) {
-                    $Script:EvCardCopyTimer = New-Object System.Windows.Threading.DispatcherTimer
-                    $Script:EvCardCopyTimer.Interval = [TimeSpan]::FromMilliseconds(1800)
-                    $Script:EvCardCopyTimer.Add_Tick({
-                        param($s, $a)
-                        $s.Stop()
-                        $b = $s.Tag
-                        $s.Tag = $null
-                        if ($b) {
-                            $b.Content = "Copy"
-                            $b.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
-                        }
-                    })
-                }
-                $Script:EvCardCopyTimer.Stop()
-                $Script:EvCardCopyTimer.Tag = $sender
-                $Script:EvCardCopyTimer.Start()
-            })
+            $btnCopy.Padding = $evBtnPad11
+            $btnCopy.Margin = $evBtnLeft8
+            $btnCopy.Tag = [PSCustomObject]@{ Group = $g; Raw = $e.Raw; EvAction = "Copy"; HwCapped = [bool]$ps.HwCapped }
             [void]$buttons.Children.Add($btnDetails)
             [void]$buttons.Children.Add($btnCopy)
             if ($e.Kind -eq "BlueScreen" -and $e.DumpFile -and [System.IO.File]::Exists($e.DumpFile)) {
-                $btnCrashFile = New-Object System.Windows.Controls.Button
+                $btnCrashFile = [System.Windows.Controls.Button]::new()
                 $btnCrashFile.Content = "Copy crash file to Desktop"
                 $btnCrashFile.Height = 26
                 $btnCrashFile.FontSize = 11.5
-                $btnCrashFile.Padding = New-Object System.Windows.Thickness(11, 0, 11, 0)
-                $btnCrashFile.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
+                $btnCrashFile.Padding = $evBtnPad11
+                $btnCrashFile.Margin = $evBtnLeft8
                 $btnCrashFile.ToolTip = "Puts a copy of $([IO.Path]::GetFileName($e.DumpFile)) on your Desktop, to send to whoever is helping you with this blue screen. Windows keeps crash files in a folder only admins can open."
-                $btnCrashFile.Tag = $e.DumpFile
-                $btnCrashFile.Add_Click({
-                    param($sender, $eventArgs)
-                    Invoke-UiAction "Windows errors: copy crash file" {
-                        if (Copy-CrashFileToDesktop -Path ([string]$sender.Tag)) { $sender.Content = "Copied" }
-                    }
-                })
+                $btnCrashFile.Tag = [PSCustomObject]@{ EvAction = "CopyCrash"; Path = $e.DumpFile }
                 [void]$buttons.Children.Add($btnCrashFile)
             }
-            $btnRow = New-Object System.Windows.Controls.DockPanel
+            $btnRow = [System.Windows.Controls.DockPanel]::new()
             $btnRow.LastChildFill = $false
-            $btnRow.Margin = $buttons.Margin
-            $buttons.Margin = New-Object System.Windows.Thickness(0)
+            $btnRow.Margin = $evTop8Mgn
             if (Test-ProblemEventHideable $e) {
                 $isSvc = ($e.Kind -eq "Service")
                 $appName = if ($isSvc) { $e.App } else { Get-FriendlyProgramName $e.App '' }
-                $btnHide = New-Object System.Windows.Controls.Button
+                $btnHide = [System.Windows.Controls.Button]::new()
                 $btnHide.Content = if ($isHidden) { "Unhide this $(if ($isSvc) { 'service' } else { 'app' })" } else { "Hide this $(if ($isSvc) { 'service' } else { 'app' })" }
                 $btnHide.Height = 26
                 $btnHide.FontSize = 11.5
-                $btnHide.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+                $btnHide.Padding = $evBtnPad10
                 $btnHide.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                $btnHide.Foreground = Get-CachedBrush "#B4B4C2"
+                $btnHide.Foreground = $evMuteFg
                 $btnHide.ToolTip = if ($isHidden) { "Show problems from $appName again" } else { "Stop showing problems from $appName. 'Show hidden' at the top brings them back." }
-                $btnHide.Tag = $e.App.ToLowerInvariant()
-                $btnHide.Add_Click({
-                    param($sender, $eventArgs)
-                    Invoke-UiAction "Windows errors: hide or unhide app" -Quiet {
-                        $key = [string]$sender.Tag
-                        $list = @(Get-HiddenProblemApps)
-                        $list = @(if ($list -contains $key) { @($list | Where-Object { $_ -ne $key }) } else { @($list + $key) })
-                        Set-HiddenProblemApps -Apps $list
-                        Refresh-WindowsErrorsTab -FilterOnly
-                    }
-                })
+                $btnHide.Tag = [PSCustomObject]@{ EvAction = "HideApp"; Key = $e.App.ToLowerInvariant() }
                 [System.Windows.Controls.DockPanel]::SetDock($btnHide, [System.Windows.Controls.Dock]::Right)
                 [void]$btnRow.Children.Add($btnHide)
             }
@@ -46429,22 +47701,21 @@ function Refresh-WindowsErrorsTab {
             [void]$btnRow.Children.Add($buttons)
             [void]$body.Children.Add($btnRow)
             [void]$body.Children.Add($detailWrap)
+            if (-not $isSnipCard -and $Script:EvCardCache -and $Script:EvCardCache.Count -lt 256) {
+                $Script:EvCardCache[$cardCacheKey] = $body.Parent
+            }
         }
         $ps.NextIndex = $endIdx
         $rem = $ps.Groups.Count - $ps.NextIndex
         if ($rem -gt 0) {
-            $btnMore = New-Object System.Windows.Controls.Button
+            $btnMore = [System.Windows.Controls.Button]::new()
             $btnMore.Content = "Show more ($rem remaining)"
             $btnMore.Height = 30
             $btnMore.FontSize = 12
-            $btnMore.Padding = New-Object System.Windows.Thickness(16, 0, 16, 0)
-            $btnMore.Margin = New-Object System.Windows.Thickness(0, 6, 0, 12)
+            $btnMore.Padding = [System.Windows.Thickness]::new(16, 0, 16, 0)
+            $btnMore.Margin = [System.Windows.Thickness]::new(0, 6, 0, 12)
             $btnMore.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
-            $btnMore.Tag = $ps
-            $btnMore.Add_Click({
-                param($sender, $eventArgs)
-                & $Script:EvCardRenderBlock $sender.Tag
-            })
+            $btnMore.Tag = [PSCustomObject]@{ EvAction = "ShowMore"; PageState = $ps }
             $ps.MoreBtn = $btnMore
             [void]$EvPanel.Children.Add($btnMore)
         }
@@ -46505,7 +47776,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         try {
             if ($Script:ScanData.Count -eq 0 -or ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -gt 120) {
                 Start-UiProgress -Text "Refreshing overlay status..."
-                try { Update-Dashboard -Filter "NONE" } finally { Stop-UiProgress }
+                try { Update-Dashboard -Filter "NONE" -RefreshKinds @("DLL", "GAMEBAR", "REG") } finally { Stop-UiProgress }
             }
             if ($win.IsLoaded) { Update-OverlayStatusPanel -Panel $statusPanel -Summary $statusSummary }
         } finally {
@@ -46524,7 +47795,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             Invoke-UiYield
             try {
                 if (-not $win.IsLoaded) { return }
-                Update-Dashboard -Filter "NONE"
+                Update-Dashboard -Filter "NONE" -RefreshKinds @("DLL", "GAMEBAR", "REG")
                 if ($win.IsLoaded) { Update-OverlayStatusPanel -Panel $statusPanel -Summary $statusSummary }
             } finally {
                 $ovState.Busy = $false
@@ -46811,7 +48082,7 @@ function Show-KeepCostInfoWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="What keeping overlays and apps costs - ZeroHook"
-        Width="780" Height="720" MinWidth="620" MinHeight="460"
+        Width="980" Height="860" MinWidth="680" MinHeight="500"
         ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -46836,11 +48107,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     </Grid.ColumnDefinitions>
                     <Border Grid.Column="0" Background="#38BDF8" CornerRadius="5,0,0,5"/>
                     <StackPanel Grid.Column="1" Margin="12,8,12,8">
-                        <TextBlock FontSize="12" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="17.5">
+                        <TextBlock FontSize="12" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="18">
                             <Run FontWeight="SemiBold" Foreground="#BAE6FD" Text="Why blocking still matters: "/>
                             <Run Text="turning an overlay off in an app's settings often only hides it - many launchers and GPU apps still inject their hook DLL or Vulkan layer into every game (Live DLL Hooks shows what's actually loaded)."/>
                         </TextBlock>
-                        <TextBlock FontSize="12" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="17.5" Margin="0,5,0,0">
+                        <TextBlock FontSize="12" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0">
                             <Run FontWeight="SemiBold" Foreground="#BAE6FD" Text="Why numbers vary: "/>
                             <Run Text="a 0.2 ms hook is barely noticeable at 60 FPS (~1%), but costs ~6% at 300 FPS - and hooks stack on Present(). Background suites and sensor polling don't hook games, but wake CPU cores or stall GPU/SMBus drivers every polling tick, hitting 1% and 0.1% lows."/>
                         </TextBlock>
@@ -46998,9 +48269,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         # Why line
         $whyTxt = New-Object System.Windows.Controls.TextBlock
         $whyTxt.FontSize = 12
-        $whyTxt.LineHeight = 17
+        $whyTxt.LineHeight = 18
         $whyTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $whyTxt.Margin = [System.Windows.Thickness]::new(0, 7, 0, 0)
+        $whyTxt.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
         $whyLbl = [System.Windows.Documents.Run]::new("Why: ")
         $whyLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
         $whyLbl.Foreground = (Get-CachedBrush "#A1A1AA")
@@ -48108,10 +49379,10 @@ function Open-PcHealthLink {
 # card. Rows: DiskWriteReader.Rows() of one look, so only what each program wrote since it started counts, and only the
 # drivers' own programs can show. The NVIDIA App's service alone is a note: it also writes a lot while Instant Replay is on.
 function Add-DriveWriteNotes {
-    param($Card, [object[]]$Rows = @())
+    param($Card, [object[]]$Rows = @(), $GpuBars = $null)
     if (@(Get-DiskWriteNotes -Rows $Rows).Count -eq 0) { return }
     $gpus = @()
-    try { $gpus = @((Get-DpcGpuDriversInfo).Gpus) } catch { }
+    try { $gpus = @((Get-DpcGpuDriversInfo -PreloadedGpuBars $GpuBars).Gpus) } catch { }
     $said = @(); $why = @(); $bug = $false
     foreach ($note in @(Get-DiskWriteNotes -Rows $Rows -Gpus $gpus)) {
         $parts = @([string]$note.Text -split ' (?=It belongs to )', 2)
@@ -48920,7 +50191,8 @@ function Get-PcHealthCheckData {
         & $addCard "Drive health (SMART)" "Unknown" "Unknown" "Could not read physical drive health from Windows Storage." "Check SMART health with your drive's vendor tool or CrystalDiskInfo."
     }
     if ($null -ne $Preloaded -and $Preloaded.PSObject.Properties['DiskRowsOk'] -and $Preloaded.DiskRowsOk) {
-        try { Add-DriveWriteNotes -Card $items[$items.Count - 1] -Rows @($Preloaded.DiskRows) } catch { }
+        $preBarsDw = if ($Preloaded.PSObject.Properties['GpuBarsOk'] -and $Preloaded.GpuBarsOk) { $Preloaded.GpuBars } else { $null }
+        try { Add-DriveWriteNotes -Card $items[$items.Count - 1] -Rows @($Preloaded.DiskRows) -GpuBars $preBarsDw } catch { }
     }
 
     # 16. Device drivers: the PC's own devices (PCI and ACPI) with no driver or a failing one, and AMD chipset drivers
@@ -49033,6 +50305,7 @@ function Format-PcHealthCheckText {
 }
 
 $Script:HcCachedSticks = $null
+$Script:HcCachedDeviceGuard = $null
 function Refresh-PcHealthCheckTab {
     param($Preloaded = $null, [int]$PreloadMs = -1)
     if (-not $HcPanel -or -not $TxtHcSummary) { return }
@@ -49065,7 +50338,9 @@ function Refresh-PcHealthCheckTab {
             $PowerPlanSubgroupWireless,
             $PowerPlanSettingWifiPower,
             $UserLocalAppData,
-            (Get-WindowsBuildNumber)
+            (Get-WindowsBuildNumber),
+            $Script:HcCachedDeviceGuard,
+            $Script:MsiCpuTopology
         )
         Start-UiAsyncJob -Slot "Health" -State $hcState -TimeoutMs 30000 -ArgumentList $hcArgs -Work {
             param(
@@ -49080,7 +50355,9 @@ function Refresh-PcHealthCheckTab {
                 [string]$SubWireless,
                 [string]$SetWifiPower,
                 [string]$LocalApp,
-                [int]$WinBuild
+                [int]$WinBuild,
+                $CachedDeviceGuard,
+                $CachedTopology
             )
             $pre = [PSCustomObject]@{
                 SticksOk = $false; Sticks = @()
@@ -49129,7 +50406,7 @@ function Refresh-PcHealthCheckTab {
                 $tBars = & $startStaticTask $drType 'GetPciGpuBars'
                 $tNvme = & $startStaticTask $drType 'GetPciNvmeLinks'
                 $tHags = & $startStaticTask $drType 'GetGpuHags'
-                $tTopo = & $startStaticTask $drType 'GetCpuTopology'
+                if ($null -eq $CachedTopology -or -not $CachedTopology.Ok) { $tTopo = & $startStaticTask $drType 'GetCpuTopology' }
                 $tCpAc = & $startStaticTask $drType 'GetCoreParkingAc'
                 $tProb = & $startStaticTask $drType 'GetProblemPciAcpiDevices'
                 $tShNv = & $startStaticTask $drType 'GetNvidiaShaderCache'
@@ -49164,14 +50441,18 @@ function Refresh-PcHealthCheckTab {
                         $pre.SticksOk = $true
                     } catch { }
                 }
-                try {
-                    $dg = $(if ($cimSess) {
-                        Get-CimInstance -CimSession $cimSess -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop
-                    } else {
-                        Get-CimInstance -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop
-                    }) | Select-Object -First 1
-                    if ($dg) { $pre.DeviceGuard = [PSCustomObject]@{ Ok = $true; Value = $dg } }
-                } catch { }
+                if ($null -ne $CachedDeviceGuard -and $CachedDeviceGuard.Ok) {
+                    $pre.DeviceGuard = $CachedDeviceGuard
+                } else {
+                    try {
+                        $dg = $(if ($cimSess) {
+                            Get-CimInstance -CimSession $cimSess -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop
+                        } else {
+                            Get-CimInstance -Namespace "root\Microsoft\Windows\DeviceGuard" -ClassName Win32_DeviceGuard -ErrorAction Stop
+                        }) | Select-Object -First 1
+                        if ($dg) { $pre.DeviceGuard = [PSCustomObject]@{ Ok = $true; Value = $dg } }
+                    } catch { }
+                }
                 try {
                     $csPf = if ($cimSess) {
                         Get-CimInstance -CimSession $cimSess -ClassName Win32_ComputerSystem -Property AutomaticManagedPagefile -ErrorAction Stop
@@ -49287,7 +50568,7 @@ function Refresh-PcHealthCheckTab {
                         $ifeoKey = $hklm64.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options")
                         if ($ifeoKey) {
                             try {
-                                foreach ($exeN in @($ifeoKey.GetSubKeyNames() | Sort-Object)) {
+                                foreach ($exeN in $ifeoKey.GetSubKeyNames()) {
                                     $eKey = $null
                                     try {
                                         $eKey = $ifeoKey.OpenSubKey($exeN)
@@ -49307,6 +50588,7 @@ function Refresh-PcHealthCheckTab {
                                 }
                             } finally { $ifeoKey.Close() }
                         }
+                        if ($offList.Count -gt 1) { $offList.Sort([System.StringComparer]::OrdinalIgnoreCase) }
                         $cfgResBg.OffPrograms = $offList.ToArray()
                     }
                     $pre.CfgState = $cfgResBg
@@ -49551,6 +50833,7 @@ function Refresh-PcHealthCheckTab {
                 if ($tHags) { try { $pre.GpuHags = @($tHags.GetAwaiter().GetResult()); $pre.GpuHagsOk = $true } catch { } }
                 if ($tVrr)  { try { $pre.GpuVrr = $tVrr.GetAwaiter().GetResult(); $pre.GpuVrrOk = $true } catch { } }
                 if ($tTopo) { try { $pre.CpuTopology = $tTopo.GetAwaiter().GetResult(); $pre.CpuTopologyOk = $true } catch { } }
+                elseif ($null -ne $CachedTopology -and $CachedTopology.Ok) { $pre.CpuTopology = $CachedTopology; $pre.CpuTopologyOk = $true }
                 if ($tCpAc) { try { $pre.CoreParkingAc = $tCpAc.GetAwaiter().GetResult(); $pre.CoreParkingAcOk = $true } catch { } }
                 if ($tProb) { try { $pre.ProblemDevices = @($tProb.GetAwaiter().GetResult()); $pre.ProblemDevicesOk = $true } catch { } }
                 if ($tSearch) { try { $pre.Search.Index = $tSearch.GetAwaiter().GetResult() } catch { } }
@@ -49629,6 +50912,12 @@ function Refresh-PcHealthCheckTab {
             if ($preObj -and $preObj.PSObject.Properties['SticksOk'] -and [bool]$preObj.SticksOk -and @($preObj.Sticks).Count -gt 0) {
                 $Script:HcCachedSticks = @($preObj.Sticks)
             }
+            if ($preObj -and $preObj.PSObject.Properties['DeviceGuard'] -and $preObj.DeviceGuard -and $preObj.DeviceGuard.Ok) {
+                $Script:HcCachedDeviceGuard = $preObj.DeviceGuard
+            }
+            if ($preObj -and $preObj.PSObject.Properties['CpuTopologyOk'] -and [bool]$preObj.CpuTopologyOk -and $preObj.CpuTopology -and $preObj.CpuTopology.Ok) {
+                $Script:MsiCpuTopology = $preObj.CpuTopology
+            }
             $elapsed = if ($st -and $st.Sw) { [int]$st.Sw.ElapsedMilliseconds } else { -1 }
             Refresh-PcHealthCheckTab -Preloaded $preObj -PreloadMs $elapsed
         } -OnError {
@@ -49669,45 +50958,42 @@ function Refresh-PcHealthCheckTab {
     # card turning blue doesn't move it (cards that couldn't be read go last). Grouped by hand, not with Sort-Object:
     # Windows PowerShell's sort mixes up cards of the same level (as a script at any count, in ZeroHook.exe past 16 cards).
     $ordered = @(@($items | Where-Object { $_.Level -eq "Warn" }) + @($items | Where-Object { $_.Level -in @("Info", "Good") }) + @($items | Where-Object { $_.Level -notin @("Warn", "Info", "Good") }))
-    $rowCount = [int][Math]::Ceiling($ordered.Count / 2.0)
-    for ($r = 0; $r -lt $rowCount; $r++) {
-        $rd = New-Object System.Windows.Controls.RowDefinition
-        $rd.Height = [System.Windows.GridLength]::Auto
-        [void]$HcPanel.RowDefinitions.Add($rd)
-    }
-    $cardIdx = 0
+    $hcCardList = [System.Collections.Generic.List[object]]::new()
+    $hcCardBg = Get-CachedBrush "#0F0F14"; $hcWarnBr = Get-CachedBrush "#4A3412"; $hcNormBr = Get-CachedBrush "#2D2D3A"
+    $hcWhite = Get-CachedBrush "#FFFFFF"; $hcBodyFg = Get-CachedBrush "#F4F4F5"; $hcTipFg = Get-CachedBrush "#A1A1AA"; $hcLinkFg = Get-CachedBrush "#38BDF8"
+    $hcTh1 = if ($Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $hcCr8 = if ($Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+    $hcCr4 = if ($Script:Cr4) { $Script:Cr4 } else { [System.Windows.CornerRadius]::new(4) }
+    $hcCardPad = [System.Windows.Thickness]::new(12, 8, 12, 8)
+    $hcPillPad = [System.Windows.Thickness]::new(8, 2, 8, 2)
+    $hcSumMgn = [System.Windows.Thickness]::new(0, 4, 0, 0)
+    $hcScrMgn = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    $hcTipMgn = [System.Windows.Thickness]::new(0, 3, 0, 0)
+    $hcLinkClick = { param($linkSender, $e) $e.Handled = $true; Open-PcHealthLink -Key ([string]$linkSender.Tag) }
     foreach ($it in $ordered) {
-        $pillBg, $pillBd, $pillFg = switch ($it.Level) {
-            "Good" { "#102A1E", "#166534", "#4ADE80" }
-            "Warn" { "#1F1A0E", "#6E4711", "#FCD34D" }
-            "Info" { "#0D1722", "#1E4361", "#38BDF8" }
-            default { "#16161E", "#3D3D4C", "#A1A1AA" }
+        $pillBg = "#16161E"; $pillBd = "#3D3D4C"; $pillFg = "#A1A1AA"
+        switch ($it.Level) {
+            "Good" { $pillBg = "#102A1E"; $pillBd = "#166534"; $pillFg = "#4ADE80" }
+            "Warn" { $pillBg = "#1F1A0E"; $pillBd = "#6E4711"; $pillFg = "#FCD34D" }
+            "Info" { $pillBg = "#0D1722"; $pillBd = "#1E4361"; $pillFg = "#38BDF8" }
         }
-        $rowIdx = [int][Math]::Floor($cardIdx / 2)
-        $colIdx = $cardIdx % 2
-        $card = New-Object System.Windows.Controls.Border
-        $card.Background = Get-CachedBrush "#0F0F14"
-        $card.BorderBrush = Get-CachedBrush $(if ($it.Level -eq "Warn") { "#4A3412" } else { "#2D2D3A" })
-        $card.BorderThickness = [System.Windows.Thickness]::new(1)
-        $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
-        $card.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
-        $rightGap = if ($colIdx -eq 0) { 8 } else { 0 }
-        $bottomGap = if ($rowIdx -lt ($rowCount - 1)) { 8 } else { 0 }
-        $card.Margin = [System.Windows.Thickness]::new(0, 0, $rightGap, $bottomGap)
-        [System.Windows.Controls.Grid]::SetRow($card, $rowIdx)
-        [System.Windows.Controls.Grid]::SetColumn($card, $colIdx)
-        $cardIdx++
-        $st = New-Object System.Windows.Controls.StackPanel
+        $card = [System.Windows.Controls.Border]::new()
+        $card.Background = $hcCardBg
+        $card.BorderBrush = if ($it.Level -eq "Warn") { $hcWarnBr } else { $hcNormBr }
+        $card.BorderThickness = $hcTh1
+        $card.CornerRadius = $hcCr8
+        $card.Padding = $hcCardPad
+        $st = [System.Windows.Controls.StackPanel]::new()
 
-        $hdr = New-Object System.Windows.Controls.DockPanel
-        $pill = New-Object System.Windows.Controls.Border
+        $hdr = [System.Windows.Controls.DockPanel]::new()
+        $pill = [System.Windows.Controls.Border]::new()
         $pill.Background = Get-CachedBrush $pillBg
         $pill.BorderBrush = Get-CachedBrush $pillBd
-        $pill.BorderThickness = [System.Windows.Thickness]::new(1)
-        $pill.CornerRadius = [System.Windows.CornerRadius]::new(4)
-        $pill.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
+        $pill.BorderThickness = $hcTh1
+        $pill.CornerRadius = $hcCr4
+        $pill.Padding = $hcPillPad
         [System.Windows.Controls.DockPanel]::SetDock($pill, [System.Windows.Controls.Dock]::Right)
-        $pTxt = New-Object System.Windows.Controls.TextBlock
+        $pTxt = [System.Windows.Controls.TextBlock]::new()
         $pTxt.Text = $it.Status
         $pTxt.FontSize = 11.5
         $pTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
@@ -49715,59 +51001,126 @@ function Refresh-PcHealthCheckTab {
         $pill.Child = $pTxt
         [void]$hdr.Children.Add($pill)
 
-        $tTxt = New-Object System.Windows.Controls.TextBlock
+        $tTxt = [System.Windows.Controls.TextBlock]::new()
         $tTxt.Text = $it.Title
         $tTxt.FontSize = 13.5
         $tTxt.FontWeight = [System.Windows.FontWeights]::Bold
-        $tTxt.Foreground = Get-CachedBrush "#FFFFFF"
+        $tTxt.Foreground = $hcWhite
         $tTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$hdr.Children.Add($tTxt)
         [void]$st.Children.Add($hdr)
 
-        $sTxt = New-Object System.Windows.Controls.TextBlock
+        $sTxt = [System.Windows.Controls.TextBlock]::new()
         $sTxt.Text = (Hide-Username $it.Summary)
         $sTxt.FontSize = 12
-        $sTxt.Foreground = Get-CachedBrush "#F4F4F5"
+        $sTxt.Foreground = $hcBodyFg
         $sTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $sTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+        $sTxt.Margin = $hcSumMgn
         [void]$st.Children.Add($sTxt)
 
         if ($it.Screen) {
-            $scrTxt = New-Object System.Windows.Controls.TextBlock
+            $scrTxt = [System.Windows.Controls.TextBlock]::new()
             $scrTxt.Text = (Hide-Username $it.Screen)
             $scrTxt.FontSize = 12
-            $scrTxt.Foreground = Get-CachedBrush "#F4F4F5"
+            $scrTxt.Foreground = $hcBodyFg
             $scrTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
-            $scrTxt.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+            $scrTxt.Margin = $hcScrMgn
             [void]$st.Children.Add($scrTxt)
         }
         if ($it.Tip) {
-            $tipTxt = New-Object System.Windows.Controls.TextBlock
+            $tipTxt = [System.Windows.Controls.TextBlock]::new()
             $tipTxt.Text = $it.Tip
             $tipTxt.FontSize = 11.5
-            $tipTxt.Foreground = Get-CachedBrush "#A1A1AA"
+            $tipTxt.Foreground = $hcTipFg
             $tipTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
-            $tipTxt.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+            $tipTxt.Margin = $hcTipMgn
             [void]$st.Children.Add($tipTxt)
         }
         $cardLink = if ($it.Link) { $PcHealthLinks[[string]$it.Link] } else { $null }
         if ($cardLink) {
-            $lnkTxt = New-Object System.Windows.Controls.TextBlock
+            $lnkTxt = [System.Windows.Controls.TextBlock]::new()
             $lnkTxt.FontSize = 11.5
-            $lnkTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
-            $lnk = New-Object System.Windows.Documents.Hyperlink (New-Object System.Windows.Documents.Run $cardLink.Text)
-            $lnk.Foreground = Get-CachedBrush "#38BDF8"
+            $lnkTxt.Margin = $hcSumMgn
+            $lnk = [System.Windows.Documents.Hyperlink]::new([System.Windows.Documents.Run]::new($cardLink.Text))
+            $lnk.Foreground = $hcLinkFg
             $lnk.FontWeight = [System.Windows.FontWeights]::SemiBold
             $lnk.Cursor = [System.Windows.Input.Cursors]::Hand
             $lnk.ToolTip = $cardLink.Tip
             $lnk.Tag = [string]$it.Link
-            $lnk.Add_Click({ param($linkSender, $e) $e.Handled = $true; Open-PcHealthLink -Key ([string]$linkSender.Tag) })
+            $lnk.Add_Click($hcLinkClick)
             [void]$lnkTxt.Inlines.Add($lnk)
             [void]$st.Children.Add($lnkTxt)
         }
         $card.Child = $st
-        [void]$HcPanel.Children.Add($card)
+        $lvlBucket = if ($it.Level -eq "Warn") { "Warn" } elseif ($it.Level -eq "Good") { "Good" } else { "Info" }
+        [void]$hcCardList.Add([PSCustomObject]@{ Card = $card; Bucket = $lvlBucket })
     }
+
+    $Script:PcHealthCards = $hcCardList
+    $Script:PcHealthFilter = "All"
+    $Script:PcHealthFilterBtns = [System.Collections.Generic.List[object]]::new()
+    $Script:ApplyPcHealthFilter = {
+        param([string]$FilterMode = "All")
+        $Script:PcHealthFilter = $FilterMode
+        $HcPanel.Children.Clear()
+        $HcPanel.RowDefinitions.Clear()
+        $shown = [System.Collections.Generic.List[object]]::new()
+        foreach ($hcC in $Script:PcHealthCards) { if ($FilterMode -eq "All" -or $hcC.Bucket -eq $FilterMode) { [void]$shown.Add($hcC) } }
+        $rCnt = [int][Math]::Ceiling($shown.Count / 2.0)
+        for ($ri = 0; $ri -lt $rCnt; $ri++) {
+            $rd = [System.Windows.Controls.RowDefinition]::new()
+            $rd.Height = [System.Windows.GridLength]::Auto
+            [void]$HcPanel.RowDefinitions.Add($rd)
+        }
+        $ci = 0
+        foreach ($entry in $shown) {
+            $rIdx = [int][Math]::Floor($ci / 2)
+            $cIdx = $ci % 2
+            $rg = if ($cIdx -eq 0) { 8 } else { 0 }
+            $bg = if ($rIdx -lt ($rCnt - 1)) { 8 } else { 0 }
+            $entry.Card.Margin = [System.Windows.Thickness]::new(0, 0, $rg, $bg)
+            [System.Windows.Controls.Grid]::SetRow($entry.Card, $rIdx)
+            [System.Windows.Controls.Grid]::SetColumn($entry.Card, $cIdx)
+            [void]$HcPanel.Children.Add($entry.Card)
+            $ci++
+        }
+        foreach ($fb in $Script:PcHealthFilterBtns) {
+            $on = ([string]$fb.Tag.Mode -eq $FilterMode)
+            $fb.Background  = Get-CachedBrush $(if ($on) { $fb.Tag.OnBg } else { "#14141C" })
+            $fb.BorderBrush = Get-CachedBrush $(if ($on) { $fb.Tag.OnBr } else { "#2D2D3A" })
+            $fb.Foreground  = Get-CachedBrush $(if ($on) { $fb.Tag.OnFg } else { "#B4B4C2" })
+            $fb.FontWeight  = if ($on) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+        }
+    }
+    if ($PnlHcFilterChips) {
+        $PnlHcFilterChips.Children.Clear()
+        $hcChipPad = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $hcChipMgn = [System.Windows.Thickness]::new(0, 0, 6, 0)
+        $hcChipClick = {
+            param($s)
+            $m = [string]$s.Tag.Mode
+            if ($Script:PcHealthFilter -eq $m -and $m -ne "All") { $m = "All" }
+            & $Script:ApplyPcHealthFilter $m
+        }
+        foreach ($cs in @(
+            @{ Mode = "All";  Label = "All ($($hcCardList.Count))"; Show = $true; OnBg = "#0D1722"; OnBr = "#255A80"; OnFg = "#BAE6FD" },
+            @{ Mode = "Warn"; Label = "$warnCnt worth checking"; Show = ($warnCnt -gt 0); OnBg = "#2A2410"; OnBr = "#6E4711"; OnFg = "#FCD34D" },
+            @{ Mode = "Info"; Label = "$infoCnt info"; Show = ($infoCnt -gt 0); OnBg = "#0D1722"; OnBr = "#255A80"; OnFg = "#BAE6FD" },
+            @{ Mode = "Good"; Label = "$goodCnt good"; Show = ($goodCnt -gt 0); OnBg = "#14351F"; OnBr = "#226B44"; OnFg = "#86EFAC" }
+        )) {
+            if (-not $cs.Show) { continue }
+            $cb = [System.Windows.Controls.Button]::new()
+            $cb.Content = $cs.Label; $cb.Height = 24; $cb.FontSize = 11
+            $cb.Padding = $hcChipPad
+            $cb.Margin = $hcChipMgn
+            $cb.Tag = [PSCustomObject]@{ Mode = $cs.Mode; OnBg = $cs.OnBg; OnBr = $cs.OnBr; OnFg = $cs.OnFg }
+            $cb.Add_Click($hcChipClick)
+            [void]$PnlHcFilterChips.Children.Add($cb)
+            [void]$Script:PcHealthFilterBtns.Add($cb)
+        }
+        $PnlHcFilterChips.Visibility = if ($Script:PcHealthFilterBtns.Count -gt 1) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+    & $Script:ApplyPcHealthFilter "All"
 }
 
 # --- DPC & INTERRUPT LATENCY CHECK (BUILT-IN WINDOWS TRACE, ZERO THIRD-PARTY DRIVERS) ---
@@ -50440,7 +51793,11 @@ namespace ZeroHook.DpcBench
                                 }
                                 else if (group == 0x0F && (etype == 0x43 || etype == 0x32) && plLen >= 16)
                                 {
-                                    if (events.Count < MaxEvents)
+                                    // With VBS/HVCI off, Windows delivers an unpinned MSI interrupt to one of the last 4 CPUs
+                                    // and hands it on to CPU 0 ~0.5-1 us later. Both log an ISR event for the same routine;
+                                    // the handoff carries ReturnValue 2 (payload byte 16), while ReturnValue 1 (claimed) and 0
+                                    // (unclaimed/shared) are real ISR work. Skip handoff events so calls/s and averages stay exact.
+                                    if ((plLen < 17 || data[plOff + 16] != 2) && events.Count < MaxEvents)
                                     {
                                         Ev ev;
                                         ev.Kind = 1; // ISR
@@ -51973,6 +53330,9 @@ namespace ZeroHook.DpcBench
         public double AvgFps;
         public double Low1Fps;
         public double Low01Fps;
+        public double P95Fps;
+        public double P1Fps;
+        public double P01Fps;
         public double MedianMs;
         public double WorstMs;
         public int StutterCount;
@@ -52392,6 +53752,13 @@ namespace ZeroHook.DpcBench
         public bool OnScreen;   // the line has the times the frames reached the screen, as in ZhFrameGraph
         public double MedianMs;
         public double MaxMs;
+        public double AvgFps;
+        public double Low1Fps;
+        public double Low01Fps;
+        public double P95Fps;
+        public double P1Fps;
+        public double P01Fps;
+        public double RenderedFps;
         // The line, as the FPS figures count it: when each frame began and how long it took
         public double[] LineAt = new double[0];
         public double[] LineMs = new double[0];
@@ -53000,6 +54367,14 @@ namespace ZeroHook.DpcBench
             return (n > 0 && sum > 0.0) ? 1000.0 * n / sum : 0.0;
         }
 
+        // The FPS at a single frame-time percentile (tau 0.05: P95 FPS, tau 0.99: P1 FPS, tau 0.999: P0.1 FPS)
+        public static double PercentileFps(double[] sorted, double tau)
+        {
+            if (sorted.Length == 0) return 0.0;
+            double ms = Quantile(sorted, tau);
+            return ms > 0.0 ? 1000.0 / ms : 0.0;
+        }
+
         // CapFrameX's moving average: over the last sqrt(average) * 10 frames, where a frame more than three times as long
         // as the one before it counts with that one's length
         public static double[] MovingAverage(double[] v)
@@ -53396,6 +54771,9 @@ namespace ZeroHook.DpcBench
                 res.AvgFps = 1000.0 * v.Length / sum;
                 res.Low1Fps = LowFps(v, 0.99);
                 res.Low01Fps = LowFps(v, 0.999);
+                res.P95Fps = PercentileFps(v, 0.05);
+                res.P1Fps = PercentileFps(v, 0.99);
+                res.P01Fps = PercentileFps(v, 0.999);
                 res.MedianMs = Quantile(v, 0.5);
                 res.WorstMs = v[v.Length - 1];
                 res.RenderedFps = 1000.0 * ft.Length / ftSum;
@@ -53668,6 +55046,17 @@ namespace ZeroHook.DpcBench
             else { res.LineAt = res.FrameAt; res.LineMs = res.FrameMs; }
             double[] sorted = (double[])res.LineMs.Clone();
             Array.Sort(sorted);
+            double lineSum = 0.0;
+            for (int i = 0; i < sorted.Length; i++) lineSum += sorted[i];
+            if (lineSum > 0.0) res.AvgFps = 1000.0 * sorted.Length / lineSum;
+            res.Low1Fps = LowFps(sorted, 0.99);
+            res.Low01Fps = LowFps(sorted, 0.999);
+            res.P95Fps = PercentileFps(sorted, 0.05);
+            res.P1Fps = PercentileFps(sorted, 0.99);
+            res.P01Fps = PercentileFps(sorted, 0.999);
+            double renSum = 0.0;
+            for (int i = 0; i < res.FrameMs.Length; i++) renSum += res.FrameMs[i];
+            if (renSum > 0.0) res.RenderedFps = 1000.0 * res.FrameMs.Length / renSum;
             res.MedianMs = Quantile(sorted, 0.5);
             res.MaxMs = sorted[sorted.Length - 1];
             if (res.HasPc)
@@ -54020,14 +55409,19 @@ function ConvertTo-FriendlyGpuDriverVersion {
 }
 
 # Fast direct registry read of installed PCI GPUs and driver versions (~1 ms, skips virtual display drivers).
+$Script:DpcGpuDriversCache = $null
 function Get-DpcGpuDriversInfo {
+    param($PreloadedGpuBars = $null, [switch]$Force)
+    if (-not $Force -and $null -eq $PreloadedGpuBars -and $Script:DpcGpuDriversCache -and ([DateTime]::UtcNow - $Script:DpcGpuDriversCache.At).TotalSeconds -lt 60) {
+        return $Script:DpcGpuDriversCache.Data
+    }
     $gpus = [System.Collections.Generic.List[object]]::new()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $activeVenDev = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $activeClassKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $activeVenDev = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $activeClassKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     try {
-        Ensure-DisplayRefreshNative
-        foreach ($bar in @([ZeroHook.DisplayRefreshNative]::GetPciGpuBars())) {
+        $gpuBars = if ($null -ne $PreloadedGpuBars) { @($PreloadedGpuBars) } else { Ensure-DisplayRefreshNative; @([ZeroHook.DisplayRefreshNative]::GetPciGpuBars()) }
+        foreach ($bar in $gpuBars) {
             $pnp = if ($bar) { "$($bar.PnpDeviceId)" } else { "" }
             if ($pnp -match '(?i)(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})') {
                 [void]$activeVenDev.Add($Matches[1].ToUpperInvariant())
@@ -54100,7 +55494,9 @@ function Get-DpcGpuDriversInfo {
     })
     $summary = if ($summaryParts.Count -gt 0) { $summaryParts -join "; " } else { "Unknown" }
     $shortDrv = if ($ordered.Count -gt 0 -and $ordered[0].ShortVersion) { [string]$ordered[0].ShortVersion } else { "unknown" }
-    return [PSCustomObject]@{ Gpus = $ordered; Summary = $summary; ShortDriver = $shortDrv }
+    $resGpu = [PSCustomObject]@{ Gpus = $ordered; Summary = $summary; ShortDriver = $shortDrv }
+    $Script:DpcGpuDriversCache = [PSCustomObject]@{ At = [DateTime]::UtcNow; Data = $resGpu }
+    return $resGpu
 }
 
 # A BIOS or driver date as yyyy-MM-dd. SMBIOS writes MM/dd/yyyy (or MM/dd/yy), a driver's key M-d-yyyy. "" when it isn't one.
@@ -54325,13 +55721,161 @@ function Get-DpcSystemInfo {
 }
 
 # --- FPS & LATENCY CHECK: A GAME OPEN DURING THE CHECK ---
-# The check is meant for an idle PC. A game from the game list that is open when the check starts or ends is noted:
+# The check is meant for an idle PC. A game that is open when the check starts or ends is noted:
 # the status line says so while the check runs, the report names the game instead of calling the run idle, and the
 # run's snapshot keeps it, so the saved baseline's comparison and the Interrupt Affinity tab's Verify Now don't treat
-# a run with a game open and an idle one as alike. A game is found by its program's folder (Get-DetectedGameForPath).
+# a run with a game open and an idle one as alike.
+# Three-tier detection:
+#   1. Store games found by their folder (Get-DetectedGameForPath).
+#   2. Non-store games on Windows' Game Mode list (More > Game Mode list / GameConfigStore), skipping non-game tools.
+#   3. When started with the in-game hotkey and Tiers 1 + 2 found nothing, the foreground window captured on the hotkey
+#      press (skipping Windows system paths, ZeroHook, launchers, browsers, overlays, dev/office tools and crash reporters).
 
-# The games from the game list that have a program with a window open now, by their name in the list. None while the
-# game list hasn't loaded yet. Their programs stay in $Script:DpcGamePrograms (Game, File) for the frame times.
+$Script:DpcHotkeyFallbackTarget = $null
+$Script:DpcNonGameNameSet = $null
+
+function Get-DpcNonGameNameSet {
+    if ($null -ne $Script:DpcNonGameNameSet) { return ,$Script:DpcNonGameNameSet }
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($IgnoredForegroundProcesses) {
+        foreach ($n in @($IgnoredForegroundProcesses)) { if ($n) { [void]$set.Add([string]$n) } }
+    }
+    if ($LauncherProcesses) {
+        foreach ($n in @($LauncherProcesses)) { if ($n) { [void]$set.Add([string]$n) } }
+    }
+    foreach ($n in @(
+        "zerohook", "browser",
+        # Browsers & web shells
+        "chrome", "msedge", "msedgewebview2", "firefox", "brave", "opera", "opera_gx", "vivaldi",
+        "waterfox", "librewolf", "floorp", "zen", "thorium", "arc", "iexplore",
+        # Chat, mail, media
+        "vesktop", "slack", "teams", "ms-teams", "telegram", "whatsapp", "signal", "skype", "zoom",
+        "ts3client_win64", "ts5client", "mumble", "spotify", "vlc", "mpv", "mpc-hc64", "mpc-be64",
+        "potplayermini64", "foobar2000", "musicbee", "itunes", "applemusic", "thunderbird", "olk", "outlook",
+        # Launchers & storefronts
+        "battle.net", "riotclientservices", "riotclientux", "riotclientuxrender",
+        "playnite.desktopapp", "playnite.fullscreenapp", "gog galaxy", "xboxpcapp", "xbox", "winstore.app",
+        "itch", "heroic", "prismlauncher", "curseforge", "vortex", "modorganizer", "launcher", "hoyolauncher", "hyp", "wegame",
+        # Recording, overlays, monitoring, RGB & hardware tools
+        "xsplit.core", "medal", "medalencoder", "outplayed", "steelseriesgg", "steelseriesggclient",
+        "nvidia app", "nvidia share", "nvidia overlay", "nvcontainer", "geforceexperience",
+        "msiafterburner", "capframex", "presentmon", "presentmonui",
+        "hwinfo64", "hwinfo32", "hwmonitor", "cpuz", "gpu-z", "aida64", "occt", "latencymon",
+        "processhacker", "systeminformer", "procexp", "procexp64", "procmon", "procmon64",
+        "icue", "lghub", "lghub_agent", "armourycrate", "razerappengine", "synapse3", "openrgb", "fancontrol", "argusmonitor",
+        # Terminals, editors, IDEs, AI clients, remote desktop & VMs
+        "code", "code - insiders", "cursor", "windsurf", "antigravity", "devenv", "rider64", "idea64",
+        "pycharm64", "webstorm64", "clion64", "sublime_text", "notepad++", "notepad",
+        "wt", "alacritty", "wezterm-gui", "kitty", "mintty", "git-bash", "claude", "chatgpt", "lm studio",
+        "anydesk", "teamviewer", "parsec", "parsecd", "rustdesk", "mstsc", "vmconnect", "vmware", "virtualboxvm",
+        # Office, PDF, creative, screenshots, file managers & Windows UI shells
+        "winword", "excel", "powerpnt", "onenote", "msaccess", "mspub",
+        "acrobat", "acrord32", "foxitpdfreader", "sumatrapdf",
+        "photoshop", "illustrator", "premiere pro", "afterfx", "davinci resolve", "blender", "gimp-2.10", "paintdotnet",
+        "mspaint", "snippingtool", "sharex", "greenshot", "lightshot",
+        "everything", "7zfm", "winrar", "totalcmd64", "dopus", "files", "calculatorapp", "photos",
+        "screenclippinghost", "lockapp", "searchhost", "startmenuexperiencehost", "shellexperiencehost",
+        "textinputhost", "widgetservice", "widgets", "phoneexperiencehost",
+        "gamebar", "gamebarftserver", "xboxgamebarwidgets"
+    )) { [void]$set.Add($n) }
+    $Script:DpcNonGameNameSet = $set
+    return ,$set
+}
+
+function Test-DpcNonGameProcess {
+    param([string]$ExePath)
+    if ([string]::IsNullOrWhiteSpace($ExePath)) { return $true }
+    $p = $ExePath.Trim().Trim('"').Replace('/', '\')
+    while ($p.Contains('\\') -and -not $p.StartsWith('\\')) { $p = $p.Replace('\\', '\') }
+    $winDir = $env:SystemRoot
+    if (-not $winDir) { try { $winDir = [Environment]::GetFolderPath('Windows') } catch { $winDir = "" } }
+    if ($winDir) {
+        $winPrefix = $winDir.TrimEnd('\') + '\'
+        if ($p.StartsWith($winPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($p)
+    if ([string]::IsNullOrWhiteSpace($stem)) { return $true }
+    if ((Get-DpcNonGameNameSet).Contains($stem)) { return $true }
+    if ($Script:CrashReporterNamePattern -and $stem -match $Script:CrashReporterNamePattern) { return $true }
+    if ($AutoAttachSkipPattern -and $stem -match $AutoAttachSkipPattern) { return $true }
+    return $false
+}
+
+function Get-DpcCustomGameDisplayName {
+    param([string]$ExePath)
+    if ([string]::IsNullOrWhiteSpace($ExePath)) { return "" }
+    $file = [System.IO.Path]::GetFileName($ExePath.Trim().Trim('"'))
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($file)
+    if ([string]::IsNullOrWhiteSpace($stem)) { return "" }
+    $name = ""
+    if (Get-Command -Name 'Get-FriendlyProgramName' -ErrorAction SilentlyContinue) {
+        try {
+            $friendly = [string](Get-FriendlyProgramName -ExeName $file -ExePath $ExePath)
+            $friendly = $friendly.Trim()
+            if ($friendly -and $friendly -ine $stem -and $friendly -notmatch '(?i)^(application|launcher|game|client|unrealgame|unrealengine|ue4game|ue5game|bootstrappackagedgame|unityplayer|godot engine)$') {
+                $name = $friendly
+            }
+        } catch { }
+    }
+    if (-not $name) {
+        $clean = $stem -replace '(?i)(?:[-_](?:Win64|Win32|WinGDK|GDK|Steam|EOS|DX11|DX12|Vulkan|Retail|Shipping|Release))+$', ''
+        $clean = $clean -replace '(?i)(?:[-_](?:x64|x86|64|32)(?:_d3d11|_d3d12|_vk)?)$', ''
+        $clean = $clean.Trim(' ', '-', '_')
+        if ($clean.Length -ge 2 -and $clean -notmatch '(?i)^(game|client|main|app|bin|start|play|shipping|win64|win32)$') {
+            $name = $clean
+        } else {
+            $name = $stem
+        }
+    }
+    if (Get-Command -Name 'Hide-Username' -ErrorAction SilentlyContinue) {
+        try { $name = [string](Hide-Username $name) } catch { }
+    }
+    if ($name.Length -gt 60) { $name = $name.Substring(0, 60).Trim() }
+    return $name.Trim()
+}
+
+function Get-DpcHotkeyForegroundCandidate {
+    try {
+        if (-not ('ZeroHook.Win32Foreground' -as [type])) {
+            if (Get-Command -Name 'Ensure-LiveHookNative' -ErrorAction SilentlyContinue) {
+                try { Ensure-LiveHookNative } catch { }
+            }
+        }
+        if (-not ('ZeroHook.Win32Foreground' -as [type])) { return $null }
+        $fgPid = [int][ZeroHook.Win32Foreground]::GetForegroundPid()
+        if ($fgPid -le 4 -or $fgPid -eq $PID) { return $null }
+        $exePath = ""
+        $p = $null
+        try {
+            $p = Get-Process -Id $fgPid -ErrorAction Stop
+            try { $exePath = [string]$p.Path } catch { $exePath = "" }
+        } catch {
+            $exePath = ""
+        } finally {
+            if ($p) { try { $p.Dispose() } catch { } }
+        }
+        if ([string]::IsNullOrWhiteSpace($exePath) -and ('ZeroHook.DpcBench.ZhFrameCapture' -as [type])) {
+            try { $exePath = [string][ZeroHook.DpcBench.ZhFrameCapture]::GetProgramPath($fgPid) } catch { $exePath = "" }
+        }
+        if ([string]::IsNullOrWhiteSpace($exePath)) { return $null }
+        if (Test-DpcNonGameProcess -ExePath $exePath) { return $null }
+        $file = [System.IO.Path]::GetFileName($exePath)
+        $game = Get-DpcCustomGameDisplayName -ExePath $exePath
+        if (-not $file -or -not $game) { return $null }
+        return [PSCustomObject]@{
+            Pid  = $fgPid
+            Path = $exePath
+            File = $file
+            Game = $game
+        }
+    } catch {
+        return $null
+    }
+}
+
+# The games that have a program with a window open now: store games first, then non-store games on Windows' Game Mode
+# list, then (when started by the in-game hotkey and neither found a game) the foreground window captured on the hotkey
+# press. None while the game list hasn't loaded yet. Their programs stay in $Script:DpcGamePrograms (Game, File).
 $Script:DpcGamePrograms = @()
 function Get-DpcRunningGames {
     $Script:DpcGamePrograms = @()
@@ -54339,13 +55883,79 @@ function Get-DpcRunningGames {
     $names = [System.Collections.Generic.List[string]]::new()
     $programs = [System.Collections.Generic.List[object]]::new()
     try {
-        foreach ($r in @(Get-RunningWindowPrograms -AlsoProtected)) {
+        $running = @(Get-RunningWindowPrograms -AlsoProtected)
+        $unmatched = [System.Collections.Generic.List[string]]::new()
+        foreach ($r in $running) {
             if (-not $r -or [string]::IsNullOrWhiteSpace([string]$r.Path)) { continue }
-            $game = Get-DetectedGameForPath -FilePath ([string]$r.Path)
+            $path = [string]$r.Path
+            $game = Get-DetectedGameForPath -FilePath $path
             $name = if ($game -and $game.Name) { ([string]$game.Name).Trim() } else { "" }
-            if (-not $name) { continue }
-            if (-not $names.Contains($name)) { [void]$names.Add($name) }
-            [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName([string]$r.Path) })
+            if ($name) {
+                if (-not $names.Contains($name)) { [void]$names.Add($name) }
+                [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName($path) })
+            } else {
+                [void]$unmatched.Add($path)
+            }
+        }
+        $hasNonGameCheck = [bool](Get-Command -Name 'Test-DpcNonGameProcess' -ErrorAction SilentlyContinue)
+        $hasCustomName = [bool](Get-Command -Name 'Get-DpcCustomGameDisplayName' -ErrorAction SilentlyContinue)
+        # Tier 2: non-store games on Windows' Game Mode list (More > Game Mode list / GameConfigStore)
+        if ($unmatched.Count -gt 0 -and $hasNonGameCheck -and $hasCustomName -and (Get-Command -Name 'Get-WindowsGameListEntries' -ErrorAction SilentlyContinue)) {
+            $gmPaths = $null
+            try {
+                $entries = @(Get-WindowsGameListEntries)
+                if ($entries.Count -gt 0) {
+                    $gmPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                    foreach ($e in $entries) {
+                        if (-not $e -or [string]::IsNullOrWhiteSpace([string]$e.ExePath)) { continue }
+                        $ep = ([string]$e.ExePath).Trim().Trim('"').Replace('/', '\')
+                        while ($ep.Contains('\\') -and -not $ep.StartsWith('\\')) { $ep = $ep.Replace('\\', '\') }
+                        if ($ep) { [void]$gmPaths.Add($ep) }
+                    }
+                }
+            } catch { $gmPaths = $null }
+            if ($gmPaths -and $gmPaths.Count -gt 0) {
+                foreach ($uPath in $unmatched) {
+                    $np = $uPath.Trim().Trim('"').Replace('/', '\')
+                    while ($np.Contains('\\') -and -not $np.StartsWith('\\')) { $np = $np.Replace('\\', '\') }
+                    if (-not $gmPaths.Contains($np)) { continue }
+                    if (Test-DpcNonGameProcess -ExePath $np) { continue }
+                    $name = Get-DpcCustomGameDisplayName -ExePath $np
+                    if (-not $name) { continue }
+                    if (-not $names.Contains($name)) { [void]$names.Add($name) }
+                    [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName($np) })
+                }
+            }
+        }
+        # Tier 3: explicit hotkey foreground-window fallback when Tiers 1 + 2 found no open game
+        if ($names.Count -eq 0 -and $Script:DpcHotkeyFallbackTarget -and $hasNonGameCheck) {
+            $fb = $Script:DpcHotkeyFallbackTarget
+            $fbPath = if ($fb.PSObject.Properties['Path']) { ([string]$fb.Path).Trim().Trim('"').Replace('/', '\') } else { "" }
+            while ($fbPath.Contains('\\') -and -not $fbPath.StartsWith('\\')) { $fbPath = $fbPath.Replace('\\', '\') }
+            $fbFile = if ($fb.PSObject.Properties['File']) { [string]$fb.File } else { "" }
+            $fbGame = if ($fb.PSObject.Properties['Game']) { ([string]$fb.Game).Trim() } else { "" }
+            if ($fbPath -and $fbFile -and $fbGame -and -not (Test-DpcNonGameProcess -ExePath $fbPath)) {
+                $stillRunning = $false
+                foreach ($r in $running) {
+                    if (-not $r -or [string]::IsNullOrWhiteSpace([string]$r.Path)) { continue }
+                    $rp = ([string]$r.Path).Trim().Trim('"').Replace('/', '\')
+                    while ($rp.Contains('\\') -and -not $rp.StartsWith('\\')) { $rp = $rp.Replace('\\', '\') }
+                    if ($rp -ieq $fbPath -or ([System.IO.Path]::GetFileName($rp) -ieq $fbFile)) { $stillRunning = $true; break }
+                }
+                if (-not $stillRunning -and $fb.PSObject.Properties['Pid'] -and [int]$fb.Pid -gt 4) {
+                    $fp = $null
+                    try {
+                        $fp = @(Get-Process -Id ([int]$fb.Pid) -ErrorAction Stop | Where-Object { $_.Id -eq [int]$fb.Pid })[0]
+                        if ($fp -and $fp.ProcessName -ieq [System.IO.Path]::GetFileNameWithoutExtension($fbFile)) { $stillRunning = $true }
+                    } catch { } finally {
+                        if ($fp) { try { $fp.Dispose() } catch { } }
+                    }
+                }
+                if ($stillRunning) {
+                    [void]$names.Add($fbGame)
+                    [void]$programs.Add([PSCustomObject]@{ Game = $fbGame; File = $fbFile })
+                }
+            }
         }
         $Script:DpcGamePrograms = $programs.ToArray()
     } catch { Write-DiagnosticSkip -Source "DIAG" -Context "Look for games open during the DPC check" -Target "Get-DpcRunningGames" -ErrorRecord $_ }
@@ -54636,7 +56246,7 @@ function Get-PresentMonCopies {
     $tested = [version]$Script:PresentMonRelease.Version
     $oldest = [version]$Script:PresentMonRelease.Oldest
     $found = [System.Collections.Generic.List[object]]::new()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $order = 0
     foreach ($pl in @($Places)) {
         $order++
@@ -55037,7 +56647,7 @@ function New-DpcFrameRecord {
     $rec = [PSCustomObject]@{
         State = "Ok"; Problem = $Problem; Tool = $Tool; Game = ""; Program = ""; Apps = @($Apps)
         Runs = 1; RunRecords = @(); Seconds = 0.0; Frames = 0
-        AvgFps = 0.0; Low1Fps = 0.0; Low01Fps = 0.0; MedianMs = 0.0; WorstMs = 0.0
+        AvgFps = 0.0; Low1Fps = 0.0; Low01Fps = 0.0; P95Fps = 0.0; P1Fps = 0.0; P01Fps = 0.0; MedianMs = 0.0; WorstMs = 0.0
         Stutters = 0; StutterPct = 0.0; StuttersPerMin = 0.0; HasTrace = $HasTrace; Overlaps = 0; StutterRows = @()
         Limit = ""; GpuBusyPct = -1.0; GpuPct = 0.0; CpuPct = 0.0; CapPct = 0.0; CapFps = 0.0; CapFps2 = 0.0
         FrameGen = $false; RenderedFps = 0.0; InFront = $true; InFrontPct = -1.0; PcLatencyMs = -1.0
@@ -55064,6 +56674,7 @@ function New-DpcFrameRecord {
     foreach ($p in @($Programs)) { if ($p -and [string]$p.File -ieq $rec.Program -and $p.Game) { $rec.Game = [string]$p.Game; break } }
     $rec.Seconds = [double]$Result.Seconds; $rec.Frames = [int]$Result.Frames
     $rec.AvgFps = [double]$Result.AvgFps; $rec.Low1Fps = [double]$Result.Low1Fps; $rec.Low01Fps = [double]$Result.Low01Fps
+    if ($Result.PSObject.Properties['P95Fps']) { $rec.P95Fps = [double]$Result.P95Fps; $rec.P1Fps = [double]$Result.P1Fps; $rec.P01Fps = [double]$Result.P01Fps }
     $rec.MedianMs = [double]$Result.MedianMs; $rec.WorstMs = [double]$Result.WorstMs
     $rec.Stutters = [int]$Result.StutterCount; $rec.StutterPct = [double]$Result.StutterPct
     $rec.StuttersPerMin = if ($rec.Seconds -gt 0.0) { 60.0 * $rec.Stutters / $rec.Seconds } else { 0.0 }
@@ -55187,7 +56798,7 @@ function Merge-DpcFrameRecords {
     $m.State = "Ok"; $m.Tool = $first.Rec.Tool; $m.Game = $first.Rec.Game; $m.Program = $first.Rec.Program; $m.Apps = @($ok[$ok.Count - 1].Rec.Apps)
     $m.Runs = $ok.Count; $m.RunRecords = $runs
     $m.Seconds = & $sum "Seconds"; $m.Frames = [int](& $sum "Frames"); $m.EmptySec = & $sum "EmptySec"
-    foreach ($n in @("AvgFps", "Low1Fps", "Low01Fps", "MedianMs", "StutterPct", "StuttersPerMin", "GpuPct", "CpuPct", "CapPct", "RenderedFps")) { $m.$n = & $avg $n }
+    foreach ($n in @("AvgFps", "Low1Fps", "Low01Fps", "P95Fps", "P1Fps", "P01Fps", "MedianMs", "StutterPct", "StuttersPerMin", "GpuPct", "CpuPct", "CapPct", "RenderedFps")) { $m.$n = & $avg $n }
     $m.WorstMs = ($ok | ForEach-Object { [double]$_.Rec.WorstMs } | Measure-Object -Maximum).Maximum
     $m.Stutters = [int](& $sum "Stutters"); $m.Overlaps = [int](& $sum "Overlaps")
     $m.HasTrace = (@($ok | Where-Object { $_.Rec.HasTrace }).Count -gt 0)
@@ -55505,6 +57116,10 @@ function Get-DpcFrameSnapshot {
         AvgFps         = [math]::Round([double]$Record.AvgFps, 4)
         Low1Fps        = [math]::Round([double]$Record.Low1Fps, 4)
         Low01Fps       = [math]::Round([double]$Record.Low01Fps, 4)
+        P95Fps         = if ($Record.PSObject.Properties['P95Fps']) { [math]::Round([double]$Record.P95Fps, 4) } else { 0.0 }
+        P1Fps          = if ($Record.PSObject.Properties['P1Fps']) { [math]::Round([double]$Record.P1Fps, 4) } else { 0.0 }
+        P01Fps         = if ($Record.PSObject.Properties['P01Fps']) { [math]::Round([double]$Record.P01Fps, 4) } else { 0.0 }
+        RenderedFps    = if ($Record.PSObject.Properties['RenderedFps']) { [math]::Round([double]$Record.RenderedFps, 4) } else { 0.0 }
         MedianMs       = [math]::Round([double]$Record.MedianMs, 4)
         Stutters       = [int]$Record.Stutters
         StuttersPerMin = [math]::Round([double]$Record.StuttersPerMin, 4)
@@ -55769,13 +57384,22 @@ function Format-DpcFrameLogText {
 function Get-SavedDpcBaseline {
     param([switch]$InGame)
     $DpcBaselineFile = if ($InGame) { $DpcGameBaselineFile } else { $DpcBaselineFile }
-    if (-not $DpcBaselineFile -or -not (Test-Path -LiteralPath $DpcBaselineFile -PathType Leaf)) { return $null }
+    if (-not $DpcBaselineFile -or -not [System.IO.File]::Exists($DpcBaselineFile)) { return $null }
     try {
         if (Test-IsReparsePoint -Path $DpcBaselineFile) { return $null }
-        $raw = [System.IO.File]::ReadAllText($DpcBaselineFile, (New-Object System.Text.UTF8Encoding($false)))
+        $fi = [System.IO.FileInfo]::new($DpcBaselineFile)
+        $fiKey = "$($fi.FullName.ToLowerInvariant())|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+        if ($null -eq $Script:DpcBaselineCache) { $Script:DpcBaselineCache = @{} }
+        if ($Script:DpcBaselineCache.ContainsKey($DpcBaselineFile) -and $Script:DpcBaselineCache[$DpcBaselineFile].Key -ceq $fiKey) {
+            return $Script:DpcBaselineCache[$DpcBaselineFile].Obj
+        }
+        $raw = [System.IO.File]::ReadAllText($DpcBaselineFile, [System.Text.UTF8Encoding]::new($false))
         if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
         $obj = $raw | ConvertFrom-Json -ErrorAction Stop
-        if ($obj -and $obj.PSObject.Properties['Timestamp']) { return $obj }
+        if ($obj -and $obj.PSObject.Properties['Timestamp']) {
+            $Script:DpcBaselineCache[$DpcBaselineFile] = [PSCustomObject]@{ Key = $fiKey; Obj = $obj }
+            return $obj
+        }
     } catch { Write-DiagnosticSkip -Source "DIAG" -Context "Read saved DPC baseline" -Target $DpcBaselineFile -ErrorRecord $_ }
     return $null
 }
@@ -55784,13 +57408,14 @@ function Save-DpcBaseline {
     param($Snapshot, [switch]$InGame)
     $DpcBaselineFile = if ($InGame) { $DpcGameBaselineFile } else { $DpcBaselineFile }
     if (-not $Snapshot -or -not $DpcBaselineFile) { return $false }
+    if ($Script:DpcBaselineCache) { $Script:DpcBaselineCache.Remove($DpcBaselineFile) }
     try {
         $dir = Split-Path -Parent $DpcBaselineFile
         if (Test-PathHasReparsePoint -Path $dir) { return $false }
         if (-not (Test-Path -LiteralPath $dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
         if (Test-IsReparsePoint -Path $DpcBaselineFile) { return $false }
         $json = $Snapshot | ConvertTo-Json -Depth 5
-        Write-InterruptFileAtomic -Path $DpcBaselineFile -Content $json -Encoding (New-Object System.Text.UTF8Encoding($false))
+        Write-InterruptFileAtomic -Path $DpcBaselineFile -Content $json -Encoding ([System.Text.UTF8Encoding]::new($false))
         return $true
     } catch {
         Write-DiagnosticSkip -Source "DIAG" -Context "Save DPC baseline" -Target $DpcBaselineFile -ErrorRecord $_
@@ -55801,6 +57426,7 @@ function Save-DpcBaseline {
 function Remove-DpcBaseline {
     param([switch]$InGame)
     $DpcBaselineFile = if ($InGame) { $DpcGameBaselineFile } else { $DpcBaselineFile }
+    if ($Script:DpcBaselineCache -and $DpcBaselineFile) { $Script:DpcBaselineCache.Remove($DpcBaselineFile) }
     if (-not $DpcBaselineFile -or -not (Test-Path -LiteralPath $DpcBaselineFile -PathType Leaf)) { return $false }
     try {
         if (Test-IsReparsePoint -Path $DpcBaselineFile) { return $false }
@@ -55912,7 +57538,7 @@ function Get-DpcDriverHint {
         return [PSCustomObject]@{ Label = "System or third-party driver"; Tip = "Check the driver version or paste the full report into an AI." }
     }
     if ($d -eq "nvlddmkm.sys") {
-        return [PSCustomObject]@{ Label = "NVIDIA GPU driver"; Tip = "Try disabling MSI Afterburner Power % polling, checking PCIe ASPM, or testing a different driver."; Graphics = $true }
+        return [PSCustomObject]@{ Label = "NVIDIA GPU driver"; Tip = "If you use GPU monitoring tools (such as MSI Afterburner), try disabling Power % polling; otherwise check PCIe ASPM or test a different driver."; Graphics = $true }
     }
     if ($d -in @("amdkmdag.sys", "amdkmdap.sys", "amdkmpfd.sys", "atikmdag.sys", "amdfendr.sys", "amdfendrmgr.sys")) {
         return [PSCustomObject]@{ Label = "AMD Radeon GPU driver"; Tip = "Check overlay hooks, GPU sensor polling, or try a clean driver install."; Graphics = $true }
@@ -56320,7 +57946,7 @@ function Format-DpcSpikePreemptSuffix {
 }
 
 function Get-DpcTimerSeverity {
-    param($TimerResult, [int]$RunCount = 1)
+    param($TimerResult, [int]$RunCount = 1, [switch]$GameOpen)
     $hasCount = [bool]($TimerResult -and $TimerResult.PSObject.Properties['Count'] -and [int]$TimerResult.Count -gt 0)
     if (-not $hasCount) {
         return [PSCustomObject]@{
@@ -56355,14 +57981,23 @@ function Get-DpcTimerSeverity {
     $o500  = if ($TimerResult.PSObject.Properties['Over500'])      { [double]$TimerResult.Over500 }      else { 0.0 }
     $o1000 = if ($TimerResult.PSObject.Properties['Over1000'])     { [double]$TimerResult.Over1000 }     else { 0.0 }
 
+    # Reserve Red strictly for >= 1 ms timer stalls:
+    # - >= 5 stalls > 1000 us OR Worst >= 5 ms is always Red (idle or in-game).
+    # - Elevated P99 (>= 250 us) / P99.9 (>= 500 us) is Red on idle runs only when Worst >= 1 ms (or Over1000 > 0);
+    #   sub-1 ms elevated jitter (Worst < 1 ms, Over1000 = 0) and in-game load jitter without >= 5 stalls > 1 ms
+    #   demote to Amber ('P99' / 'P999') so users see calm 'Elevated jitter' instead of alarming red 'High spikes'.
     $redReason = ""
-    if ($p99 -ge 250.0)              { $redReason = "P99" }
-    elseif ($p999 -ge 500.0)         { $redReason = "P999" }
-    elseif ($o1000 -ge $redOver1000) { $redReason = "Over1000" }
-    elseif ($worst -ge 5000.0)       { $redReason = "Worst" }
-
     $amberReason = ""
-    if (-not $redReason) {
+    $has1ms = ($worst -ge 1000.0 -or $o1000 -gt 0.0)
+    if ($o1000 -ge $redOver1000)         { $redReason = "Over1000" }
+    elseif ($worst -ge 5000.0)           { $redReason = "Worst" }
+    elseif ($p99 -ge 250.0) {
+        if (-not $GameOpen -and $has1ms) { $redReason = "P99" } else { $amberReason = "P99" }
+    } elseif ($p999 -ge 500.0) {
+        if (-not $GameOpen -and $has1ms) { $redReason = "P999" } else { $amberReason = "P999" }
+    }
+
+    if (-not $redReason -and -not $amberReason) {
         if ($o500 -ge $amberOver500)        { $amberReason = "Over500" }
         elseif ($worst -ge 2000.0)          { $amberReason = "Worst" }
         elseif ($o1000 -ge $amberOver1000)  { $amberReason = "Over1000" }
@@ -56387,7 +58022,7 @@ function Get-DpcTimerSeverity {
 }
 
 function Format-DpcDiagnosisSummary {
-    param($EtlResult, $TimerResult, $CpuRows, $TimerTweakInfo = $null, [string]$KernelLoggerNote = "", [string[]]$RunningGames = @(), [string]$DriverNote = "", [int]$RunCount = 1, [string[]]$SeriesNotes = @(), $PowerStatus = $null, $VbsInfo = $null, [string[]]$FrameNotes = @(), [switch]$GameSmooth)
+    param($EtlResult, $TimerResult, $CpuRows, $TimerTweakInfo = $null, [string]$KernelLoggerNote = "", [string[]]$RunningGames = @(), [string]$DriverNote = "", [int]$RunCount = 1, [string[]]$SeriesNotes = @(), $PowerStatus = $null, $VbsInfo = $null, [string[]]$FrameNotes = @(), [switch]$GameSmooth, [string]$PinLostNote = "")
     $out = [System.Collections.Generic.List[string]]::new()
     [void]$out.Add("6. PLAIN-ENGLISH SUMMARY")
     $addWrapped = {
@@ -56507,15 +58142,16 @@ function Format-DpcDiagnosisSummary {
     }
 
     # Align timer jitter checks with the top TIMER JITTER card via Get-DpcTimerSeverity (GC samples excluded by ZhDpcTimer):
-    # Red: P99 >= 250 us OR P99.9 >= 500 us OR Over1000 >= 5 OR Worst >= 5000 us (5 ms)
-    # Amber: Over500 >= AmberOver500 (0.0125%, min 3) OR isolated Worst >= 2000 us (2 ms) OR Over1000 >= 3
+    # Red: Over1000 >= 5 OR Worst >= 5 ms OR (idle P99 >= 250 us / P99.9 >= 500 us with Worst >= 1 ms / Over1000 > 0)
+    # Amber: sub-1 ms P99/P99.9 elevated jitter, in-game P99/P99.9 jitter (< 5 >1000 us), Over500 >= AmberOver500, Worst >= 2 ms, or Over1000 >= 3
     # Several runs: their averages per run, so these keep their decimal
     $tOver500  = if ($TimerResult -and $TimerResult.PSObject.Properties['Over500'])  { [double]$TimerResult.Over500 }  else { 0 }
     $tOver1000 = if ($TimerResult -and $TimerResult.PSObject.Properties['Over1000']) { [double]$TimerResult.Over1000 } else { 0 }
     $tP999     = if ($TimerResult -and $TimerResult.PSObject.Properties['P999ExtraUs']) { [double]$TimerResult.P999ExtraUs } else { 0.0 }
-    $tSev      = Get-DpcTimerSeverity -TimerResult $TimerResult -RunCount $RunCount
+    $tSev      = Get-DpcTimerSeverity -TimerResult $TimerResult -RunCount $RunCount -GameOpen:([bool]$gamesText)
     $timerHigh  = $tSev.IsRed
     $timerMinor = $tSev.IsAmber
+    $timerElevated = $timerHigh -or ($timerMinor -and $tSev.AmberReason -in @("P99", "P999"))
 
     $appendTimerTweakNotes = {
         $tResMs = if ($TimerResult -and $TimerResult.Count -gt 0 -and $TimerResult.PSObject.Properties['TimerResMs']) { [double]$TimerResult.TimerResMs } else { 0.0 }
@@ -56649,6 +58285,7 @@ function Format-DpcDiagnosisSummary {
         & $appendTimerTweakNotes
         if ($KernelLoggerNote) { & $addWrapped "   " "     " $KernelLoggerNote }
         if ($DriverNote) { & $addWrapped "   " "     " $DriverNote }
+        if ($PinLostNote) { & $addWrapped "   " "     " $PinLostNote }
         return ($out -join "`r`n")
     }
 
@@ -56663,14 +58300,28 @@ function Format-DpcDiagnosisSummary {
         & $addWrapped "   " "     " "Drivers look healthy$($preApart): $drNote - well within normal gaming limits (< 250 us)."
     }
 
-    if ($timerHigh) {
+    if ($timerElevated) {
+        $vbsAvHere = [bool]($VbsInfo -and $VbsInfo.PSObject.Properties['Available'] -and [bool]$VbsInfo.Available)
+        $hvciOnHere = [bool]($vbsAvHere -and $VbsInfo.PSObject.Properties['HvciRunning'] -and [bool]$VbsInfo.HvciRunning)
+        $vbsOnHere  = [bool]($vbsAvHere -and ($hvciOnHere -or ($VbsInfo.PSObject.Properties['VbsRunning'] -and [bool]$VbsInfo.VbsRunning)))
+        $vbsTagHere = if ($hvciOnHere) { "VBS / Memory integrity (HVCI)" } else { "VBS" }
         # Without a parsed kernel trace there are no driver lines below, so do not point at them.
-        $tTail = if ($EtlResult -and $EtlResult.Ok) {
-            "close background apps or check power plan and any drivers below."
-        } elseif ($RunCount -gt 1) {
-            "close background apps and check your power plan. The per-driver kernel trace was unavailable on these runs (see section 3), so no driver can be named - run the check again once the trace works."
+        if (-not $timerHigh -and $gamesText) {
+            $vbsGamePart = if ($vbsOnHere) { " and $vbsTagHere on" } else { "" }
+            $tTail = if ($EtlResult -and $EtlResult.Ok) {
+                "normal under load with $gamesText open$vbsGamePart; check any drivers below or close $gThe for an idle reading."
+            } else {
+                "normal under load with $gamesText open$vbsGamePart; close $gThe for an idle reading (per-driver kernel trace was unavailable, see section 3)."
+            }
         } else {
-            "close background apps and check your power plan. The per-driver kernel trace was unavailable on this run (see section 3), so no driver can be named - run the check again once the trace works."
+            $vbsHint = if ($vbsOnHere) { " ($vbsTagHere is on, which can add wake-up and ISR jitter)" } else { "" }
+            $tTail = if ($EtlResult -and $EtlResult.Ok) {
+                "close background apps or check power plan and any drivers below$vbsHint."
+            } elseif ($RunCount -gt 1) {
+                "close background apps and check your power plan$vbsHint. The per-driver kernel trace was unavailable on these runs (see section 3), so no driver can be named - run the check again once the trace works."
+            } else {
+                "close background apps and check your power plan$vbsHint. The per-driver kernel trace was unavailable on this run (see section 3), so no driver can be named - run the check again once the trace works."
+            }
         }
         $tMsg = ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Timer jitter elevated (P99 = {0:0.0} us, Worst = {1:0.00} ms) - ", [object[]]@([double]$TimerResult.P99ExtraUs, ([double]$TimerResult.WorstExtraUs / 1000.0)))) + $tTail
         & $addWrapped "   " "     " $tMsg
@@ -56791,6 +58442,7 @@ function Format-DpcDiagnosisSummary {
     & $appendTimerTweakNotes
     if ($KernelLoggerNote) { & $addWrapped "   " "     " $KernelLoggerNote }
     if ($DriverNote) { & $addWrapped "   " "     " $DriverNote }
+    if ($PinLostNote) { & $addWrapped "   " "     " $PinLostNote }
     return ($out -join "`r`n")
 }
 
@@ -56884,7 +58536,7 @@ function Format-DpcBaselineComparison {
                else { "worse" }
         $sign = if ($diff -ge 0.0) { "+" } else { "" }
         $dNum = if ($IsInt) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0}{1:0}{2}", [object[]]@($sign, $diff, $Unit)) } else { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0}{1:0.0}{2}", [object[]]@($sign, $diff, $Unit)) }
-        if ($B -gt 0.0 -and $tag -notlike "~same*") {
+        if ($B -ge 1.0 -and $tag -notlike "~same*") {
             return ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1}{2:0}%, {3})", [object[]]@($dNum, $sign, $pct, $tag)))
         }
         return ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1})", [object[]]@($dNum, $tag)))
@@ -57068,6 +58720,7 @@ function Get-DpcSeriesRunRow {
     $snap = $Record.Snapshot
     $sp = if ($hasTrace -and $snap -and $snap.WorstSpike) { $snap.WorstSpike } else { $null }
     $bc = if ($snap -and $snap.BusiestCpu -and [string]$snap.BusiestCpu.By -eq "Time") { $snap.BusiestCpu } else { $null }
+    $recGames = @(@($Record.Games) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
     return [PSCustomObject]@{
         Index       = $Index
         HasTimer    = $hasTimer
@@ -57077,7 +58730,7 @@ function Get-DpcSeriesRunRow {
         Worst       = if ($hasTimer) { [double]$t.WorstExtraUs } else { $null }
         Over500     = if ($hasTimer) { [double]$t.Over500 } else { $null }
         # The timer crossed a red line on this run (the TIMER JITTER card's red lines)
-        TimerRed    = (Get-DpcTimerSeverity -TimerResult $t).IsRed
+        TimerRed    = (Get-DpcTimerSeverity -TimerResult $t -GameOpen:($recGames.Count -gt 0)).IsRed
         SpikeUs     = if ($sp) { [double]$sp.Us } else { $null }
         SpikeDriver = if ($sp) { [string]$sp.Driver } else { "" }
         SpikeKind   = if ($sp) { [string]$sp.Kind } else { "" }
@@ -57085,7 +58738,7 @@ function Get-DpcSeriesRunRow {
         # The CPU with the most DPC and interrupt time, and that time as a share of its own (Get-DpcBusiestCpu)
         Cpu         = if ($bc) { [int]$bc.Cpu } else { $null }
         CpuTime     = if ($bc) { [double]$bc.TimePct } else { $null }
-        Games       = @(@($Record.Games) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+        Games       = $recGames
         Unusual     = $false
     }
 }
@@ -57093,7 +58746,7 @@ function Get-DpcSeriesRunRow {
 # The runs table: a header, a line per run (marked unusual or game open), then Average and Range when Summary is given
 function Format-DpcSeriesTable {
     param($Rows, $Summary = $null)
-    $fmt = "   {0,-8}{1,9}{2,10}{3,11}{4,8}{5,10}  {6,-22}{7,-16}{8}"
+    $fmt = "   {0,-8}  {1,9}  {2,9}  {3,10}  {4,7}  {5,10}  {6,-22}{7,-16}{8}"
     $lines = [System.Collections.Generic.List[string]]::new()
     [void]$lines.Add(($fmt -f "Run", "99%", "99.9%", "Worst", ">500us", "Spike", "Spike driver", "Busiest CPU", "").TrimEnd())
     foreach ($r in @($Rows)) {
@@ -57203,7 +58856,8 @@ function Get-DpcSeriesData {
             GcOver500      = [int](& $sumOf "GcOver500")
         }
     }
-    $avgTimerSev = Get-DpcTimerSeverity -TimerResult $avgTimer -RunCount ([math]::Max(1, $tRecs.Count))
+    $seriesHasGame = (@($rows | Where-Object { @($_.Games).Count -gt 0 }).Count -gt 0)
+    $avgTimerSev = Get-DpcTimerSeverity -TimerResult $avgTimer -RunCount ([math]::Max(1, $tRecs.Count)) -GameOpen:$seriesHasGame
     $avgTimerRed = [bool]$avgTimerSev.IsRed
 
     # Each CPU's load averaged over the runs that have it, and the busiest CPU from those averages
@@ -57497,6 +59151,7 @@ function Get-DpcSeriesData {
         GamesLine        = $gamesLine
         KernelLoggerNote = $klNote
         DriverNote       = [string]$last.DriverNote
+        PinLostNote      = $(if ($last.PSObject.Properties['PinLostNote'] -and $last.PinLostNote) { [string]$last.PinLostNote } else { "" })
         PowerStatus      = $serPwr
         VbsInfo          = $serVbs
         OsLineFull       = $serOsLine
@@ -57634,7 +59289,8 @@ function Format-DpcSeriesReport {
     $serPwrArg = if ($d.PSObject.Properties['PowerStatus']) { $d.PowerStatus } else { $null }
     $serVbsArg = if ($d.PSObject.Properties['VbsInfo']) { $d.VbsInfo } else { $null }
     $serFrameNotes = @(if ($serFrames) { Get-DpcFrameNotes -Record $serFrames -VbsInfo $serVbsArg })
-    [void]$lines.Add((Format-DpcDiagnosisSummary -EtlResult $d.SummaryEtl -TimerResult $d.Timer -CpuRows $d.CpuRows -TimerTweakInfo $d.TimerTweak -KernelLoggerNote $d.KernelLoggerNote -RunningGames $d.Games -DriverNote $d.DriverNote -RunCount $d.Runs -SeriesNotes $d.Notes -PowerStatus $serPwrArg -VbsInfo $serVbsArg -FrameNotes $serFrameNotes -GameSmooth:([bool]$d.GameSmooth)))
+    $serPinLostNote = if ($d.PSObject.Properties['PinLostNote'] -and $d.PinLostNote) { [string]$d.PinLostNote } else { "" }
+    [void]$lines.Add((Format-DpcDiagnosisSummary -EtlResult $d.SummaryEtl -TimerResult $d.Timer -CpuRows $d.CpuRows -TimerTweakInfo $d.TimerTweak -KernelLoggerNote $d.KernelLoggerNote -RunningGames $d.Games -DriverNote $d.DriverNote -RunCount $d.Runs -SeriesNotes $d.Notes -PowerStatus $serPwrArg -VbsInfo $serVbsArg -FrameNotes $serFrameNotes -GameSmooth:([bool]$d.GameSmooth) -PinLostNote $serPinLostNote))
     return ($lines -join "`r`n")
 }
 
@@ -57973,6 +59629,18 @@ function ConvertFrom-DpcReportText {
 
     if ($noTraceParts.Count -gt 0) { $m.NoTraceText = ($noTraceParts -join " ") }
 
+    # Extract parsed timer Worst / Over1000 + in-game driver-stutter flag so Overview verdict & color align with Get-DpcTimerSeverity (including already-saved reports)
+    $parsedTimerWorstUs = -1.0
+    $parsedTimerOver1000 = -1.0
+    if ($m.TimerExtraLine -match 'Worst\s*=\s*([0-9.,]+)\s*us') { $parsedTimerWorstUs = (& $parseDbl $Matches[1]) }
+    elseif ($m.TimerExtraLine -match 'Worst\s*=\s*([0-9.,]+)\s*ms') { $parsedTimerWorstUs = (& $parseDbl $Matches[1]) * 1000.0 }
+    if ($m.TimerDelaysLine -match '>\s*1000\s*us:\s*([0-9.,]+)') { $parsedTimerOver1000 = (& $parseDbl $Matches[1]) }
+    $hasDriverStutterInFrames = ($null -ne $m.Frames -and @($m.Frames.Rows | Where-Object { $_.Cause -eq "A driver" }).Count -gt 0)
+    $hasGameOpenCtx = [bool]$m.GamesLine
+    foreach ($slPre in $sumRaw) {
+        if ($slPre -match '^\s*Note \(Game open\):') { $hasGameOpenCtx = $true; break }
+    }
+
     # Unwrap section 6 (Plain-English Summary) into clean paragraphs / culprit callouts / notes
     $hasDpcDriverHint = [bool](Get-Command -Name 'Get-DpcDriverHint' -ErrorAction SilentlyContinue)
     $sumBlocks = [System.Collections.Generic.List[object]]::new()
@@ -57993,16 +59661,28 @@ function ConvertFrom-DpcReportText {
                         $lblPart = $rest.Substring(0, $rest.Length - $h.Tip.Length).Trim()
                         $cHead = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0.0} us {2}, {3}): {4}", [object[]]@($cDrv, $cUs, $cKind, $cSev, $lblPart))
                         $cTip = $h.Tip
+                    } elseif ($h -and $h.Label -and $rest.StartsWith($h.Label + " ")) {
+                        $cHead = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0.0} us {2}, {3}): {4}", [object[]]@($cDrv, $cUs, $cKind, $cSev, $h.Label))
+                        $cTip = $rest.Substring($h.Label.Length).Trim()
                     }
                 }
             }
             [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Culprit"; Tag = $cDrv; Body = $cHead; Tip = $cTip; Severity = $(if ($cUs -ge 1000.0 -or $cSev -like "high*") { "Bad" } else { "Warn" }) })
         } elseif ($joined -match '^Note \(([^)]+)\):\s*(.+)$') {
             $nTag = $Matches[1]; $nBody = $Matches[2]
-            $nSev = if ($nTag -in @("Hidden cause", "Clock source", "Kernel logger", "Device drivers", "Trace drops", "Long freeze", "Nested ISR", "On battery", "Timer match", "Stutter match")) { "Warn" } elseif ($nTag -like "Run *") { "Warn" } else { "Info" }
+            $nSev = if ($nTag -in @("Hidden cause", "Clock source", "Kernel logger", "Device drivers", "Trace drops", "Long freeze", "Nested ISR", "On battery", "Timer match", "Stutter match", "Saved pin")) { "Warn" } elseif ($nTag -like "Run *") { "Warn" } else { "Info" }
             [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Note"; Tag = $nTag; Body = $nBody; Tip = ""; Severity = $nSev })
         } else {
-            $mSev = if ($joined.StartsWith("Timer jitter elevated")) { "Bad" } elseif ($joined.StartsWith("Minor timer jitter") -or $joined.Contains("were unavailable")) { "Warn" } else { "Good" }
+            $mSev = "Good"
+            if ($joined.StartsWith("Timer jitter elevated")) {
+                $lineWorstUs = $parsedTimerWorstUs
+                if ($lineWorstUs -lt 0.0 -and $joined -match 'Worst\s*=\s*([0-9.,]+)\s*ms') { $lineWorstUs = (& $parseDbl $Matches[1]) * 1000.0 }
+                $sub1msOnly = ($lineWorstUs -ge 0.0 -and $lineWorstUs -lt 1000.0 -and $parsedTimerOver1000 -le 0.0)
+                $inGameLoadOnly = ($hasGameOpenCtx -and -not $hasDriverStutterInFrames -and $parsedTimerOver1000 -lt 5.0 -and ($lineWorstUs -lt 0.0 -or $lineWorstUs -lt 5000.0))
+                $mSev = if ($sub1msOnly -or $inGameLoadOnly) { "Warn" } else { "Bad" }
+            } elseif ($joined.StartsWith("Minor timer jitter") -or $joined.Contains("were unavailable")) {
+                $mSev = "Warn"
+            }
             [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Main"; Tag = ""; Body = $joined; Tip = ""; Severity = $mSev })
         }
     }
@@ -58076,22 +59756,32 @@ function ConvertFrom-DpcReportText {
 
     # Overall verdict level and badge (aligned with KPI cards and summary)
     $hasBad = $false; $hasWarn = $false; $hasGameOpen = [bool]$m.GamesLine; $isSmooth = $false
+    $hasRealSpike = $false; $hasElevatedTimerWarn = $false
     foreach ($si in $m.SummaryItems) {
-        if ($si.Severity -eq "Bad") { $hasBad = $true }
-        elseif ($si.Severity -eq "Warn") { $hasWarn = $true }
+        if ($si.Severity -eq "Bad") {
+            $hasBad = $true
+            if ($si.Kind -eq "Culprit") { $hasRealSpike = $true }
+            elseif ($si.Kind -eq "Main" -and ($parsedTimerOver1000 -ge 5.0 -or $parsedTimerWorstUs -ge 1000.0 -or $parsedTimerWorstUs -lt 0.0)) { $hasRealSpike = $true }
+        } elseif ($si.Severity -eq "Warn") {
+            $hasWarn = $true
+            if ($si.Kind -eq "Main" -and $si.Body.StartsWith("Timer jitter elevated")) { $hasElevatedTimerWarn = $true }
+        }
         if ($si.Kind -eq "Note" -and $si.Tag -eq "Game open") { $hasGameOpen = $true }
-        if ($si.Kind -eq "Main" -and $si.Body -match '^Clean runs? with .+ and no stutters[:.]') { $isSmooth = $true }
+        if ($si.Kind -eq "Main" -and $si.Body -match '^Clean runs? with .+ and no stutters[:.]') { $isSmooth = $true; $m.GameSmooth = $true }
         if ($si.Kind -eq "Note" -and $si.Tag -eq "Graphics driver") { $m.GameSmooth = $true }
     }
     foreach ($sp in $m.Spikes) {
-        if ($sp.Us -ge 1000.0 -and -not $m.RunsTitle -and -not ($m.GameSmooth -and (Test-DpcSpikeCleared -Driver $sp.Driver -Us $sp.Us))) { $hasBad = $true }
+        if ($sp.Us -ge 1000.0 -and -not $m.RunsTitle -and -not ($m.GameSmooth -and (Test-DpcSpikeCleared -Driver $sp.Driver -Us $sp.Us))) {
+            $hasBad = $true
+            $hasRealSpike = $true
+        }
     }
     if ($hasBad) {
-        $m.VerdictLevel = "Bad"; $m.VerdictBadge = "High spikes"
+        $m.VerdictLevel = "Bad"; $m.VerdictBadge = if ($hasRealSpike) { "High spikes" } else { "Elevated jitter" }
     } elseif ($m.NoTraceText) {
         $m.VerdictLevel = "Warn"; $m.VerdictBadge = "No kernel trace"
     } elseif ($hasWarn) {
-        $m.VerdictLevel = "Warn"; $m.VerdictBadge = "Worth checking"
+        $m.VerdictLevel = "Warn"; $m.VerdictBadge = if ($hasElevatedTimerWarn) { "Elevated jitter" } else { "Worth checking" }
     } elseif ($isSmooth) {
         $m.VerdictLevel = "Good"; $m.VerdictBadge = "No stutters"
     } elseif ($hasGameOpen) {
@@ -58198,7 +59888,7 @@ function Add-PresentMonCard {
     $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     [void]$hdr.Children.Add($pill)
     [void]$left.Children.Add($hdr)
-    [void]$left.Children.Add((& $Make.Txt "With a game from your game list open, the check also measures its average FPS, 1% and 0.1% lows, stutters and, in games with NVIDIA Reflex, PC latency. It draws every frame on a graph, and shows which drivers ran inside each stutter, whether the CPU, the graphics card or an FPS cap sets the pace, and how Windows shows its frames." "#B4B4C2" 11.5 $false $true "0,4,0,0"))
+    [void]$left.Children.Add((& $Make.Txt "With a game open (from your store libraries, Windows' Game Mode list, or whichever game window is in front when you press the hotkey), the check also measures its average FPS, 1% and 0.1% lows, stutters and, in games with NVIDIA Reflex, PC latency. It draws every frame on a graph, and shows which drivers ran inside each stutter, whether the CPU, the graphics card or an FPS cap sets the pace, and how Windows shows its frames." "#B4B4C2" 11.5 $false $true "0,4,0,0"))
     $status = & $Make.Txt "" "#D4D4D8" 11.5 $false $true "0,4,0,0"
     [void]$left.Children.Add($status)
     $problem = & $Make.Txt "" "#FBBF24" 11.5 $false $true "0,4,0,0"
@@ -58476,6 +60166,7 @@ function Add-DpcGraphMouse {
     $cv.Add_SizeChanged({
         param($s, $e)
         if (-not $e.WidthChanged -and -not $s.Tag.Large) { return }
+        if ($s.Tag.Large -and $s.Tag.Window -and -not $s.Tag.Window.IsLoaded) { return }
         try {
             Update-DpcFrameGraph -View $s.Tag
             if ($s.Tag.Strip -and $e.WidthChanged) { Update-DpcGraphStrip -View $s.Tag }
@@ -59205,15 +60896,225 @@ function Update-ChartCanvas {
 
 # A card with a title, a line that says what the chart shows, the chart, and a line under it
 function New-DpcChartCard {
-    param($Make, [string]$Title, [string]$Say, $Chart, [string]$Foot = "")
+    param($Make, [string]$Title, [string]$Say, $Chart, [string]$Foot = "", $HeaderRight = $null)
     $card = & $Make.Card "#08080C" "#2D2D3A" "14,11" "0,0,0,0"
     $sp = New-Object System.Windows.Controls.StackPanel
-    [void]$sp.Children.Add((& $Make.Txt $Title "#FFFFFF" 13 $true $true "0,0,0,0"))
+    if ($HeaderRight) {
+        $hdr = New-Object System.Windows.Controls.DockPanel
+        $hdr.LastChildFill = $true
+        $HeaderRight.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $HeaderRight.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        [System.Windows.Controls.DockPanel]::SetDock($HeaderRight, [System.Windows.Controls.Dock]::Right)
+        [void]$hdr.Children.Add($HeaderRight)
+        $ttl = & $Make.Txt $Title "#FFFFFF" 13 $true $true "0,0,0,0"
+        $ttl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$hdr.Children.Add($ttl)
+        [void]$sp.Children.Add($hdr)
+    } else {
+        [void]$sp.Children.Add((& $Make.Txt $Title "#FFFFFF" 13 $true $true "0,0,0,0"))
+    }
     [void]$sp.Children.Add((& $Make.Txt $Say "#B4B4C2" 11 $false $true "0,2,0,8"))
     [void]$sp.Children.Add($Chart)
     if ($Foot) { [void]$sp.Children.Add((& $Make.Txt $Foot "#8E8E9C" 10.5 $false $true "0,6,0,0")) }
     $card.Child = $sp
     return $card
+}
+
+# CapFrameX-style horizontal FPS breakdown rows (P95, Average, P1, 1% low, P0.1, 0.1% low, plus Rendered when Frame Gen is on).
+# Reads Average / 1% / 0.1% lows from the parsed report (or record) and pulls P95 / P1 / P0.1 from the runs' saved frames so
+# even older Past Checks get all percentiles automatically.
+function Get-DpcChartFpsRows {
+    param($Frames, $Runs = $null)
+    if (-not $Frames) { return $null }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $readNum = {
+        param($Obj, [string[]]$Names)
+        foreach ($n in $Names) {
+            if (-not $Obj.PSObject.Properties[$n]) { continue }
+            $raw = [string]$Obj.$n
+            if (-not $raw -or $raw -eq "-") { continue }
+            $v = 0.0
+            if ([double]::TryParse(($raw -replace ',', '.'), [System.Globalization.NumberStyles]::Float, $inv, [ref]$v) -and $v -gt 0.0) { return $v }
+        }
+        return 0.0
+    }
+    $avg   = & $readNum $Frames @("Average", "AvgFps")
+    $low1  = & $readNum $Frames @("Low1", "Low1Fps")
+    $low01 = & $readNum $Frames @("Low01", "Low01Fps")
+    if ($avg -le 0.0) { return $null }
+
+    $rendered = 0.0
+    if ($Frames.PSObject.Properties['FrameGen'] -and $Frames.FrameGen -and $Frames.PSObject.Properties['RenderedFps']) {
+        $rendered = & $readNum $Frames @("RenderedFps")
+    }
+    if ($rendered -le 0.0 -and $Frames.PSObject.Properties['Lines']) {
+        foreach ($ln in @($Frames.Lines)) {
+            if ([string]$ln -match '^Frame generation: .+ rendered ([0-9.]+)$') {
+                $v = 0.0
+                if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Float, $inv, [ref]$v) -and $v -gt 0.0) { $rendered = $v; break }
+            }
+        }
+    }
+
+    $p95Sum = 0.0; $p1Sum = 0.0; $p01Sum = 0.0; $renSum = 0.0
+    $p95N = 0; $p1N = 0; $p01N = 0; $renN = 0
+    foreach ($r in @($Runs)) {
+        if (-not $r) { continue }
+        $d = $null
+        try { $d = Get-DpcFrameDetail -Run $r } catch { }
+        if (-not $d) { continue }
+        if ($d.PSObject.Properties['P95Fps'] -and [double]$d.P95Fps -gt 0.0) { $p95Sum += [double]$d.P95Fps; $p95N++ }
+        if ($d.PSObject.Properties['P1Fps']  -and [double]$d.P1Fps  -gt 0.0) { $p1Sum  += [double]$d.P1Fps;  $p1N++ }
+        if ($d.PSObject.Properties['P01Fps'] -and [double]$d.P01Fps -gt 0.0) { $p01Sum += [double]$d.P01Fps; $p01N++ }
+        if ($d.PSObject.Properties['FrameGen'] -and $d.FrameGen -and $d.PSObject.Properties['RenderedFps'] -and [double]$d.RenderedFps -gt 0.0) { $renSum += [double]$d.RenderedFps; $renN++ }
+    }
+    $p95 = if ($p95N -gt 0) { $p95Sum / $p95N } else { & $readNum $Frames @("P95Fps") }
+    $p1  = if ($p1N  -gt 0) { $p1Sum  / $p1N  } else { & $readNum $Frames @("P1Fps") }
+    $p01 = if ($p01N -gt 0) { $p01Sum / $p01N } else { & $readNum $Frames @("P01Fps") }
+    if ($rendered -le 0.0 -and $renN -gt 0) { $rendered = $renSum / $renN }
+
+    $mkRow = {
+        param([string]$Key, [string]$Label, [double]$Fps, [string]$Color, [string]$Desc, [bool]$ShowPct = $false)
+        $ms = if ($Fps -gt 0.0) { 1000.0 / $Fps } else { 0.0 }
+        $pctBit = if ($ShowPct -and $avg -gt 0.0) { [string]::Format($inv, " ({0:0}% of average)", [object[]]@(100.0 * $Fps / $avg)) } else { "" }
+        $tip = [string]::Format($inv, "{0}: {1:0.0} FPS ({2:0.00} ms){3}`n{4}", [object[]]@($Label, $Fps, $ms, $pctBit, $Desc))
+        [PSCustomObject]@{ Key = $Key; Label = $Label; Fps = $Fps; Ms = $ms; Color = $Color; Tip = $tip; Rendered = ($Key -eq "Rendered") }
+    }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    if ($p95   -gt 0.0) { $rows.Add((& $mkRow "P95"      "P95"      $p95      "#38BDF8" "95th percentile FPS: only the fastest 5% of frames ran above this rate." $false)) }
+    $rows.Add((& $mkRow "Avg" "Average" $avg "#0EA5E9" "Average frame rate across all counted frames." $false))
+    if ($p1    -gt 0.0) { $rows.Add((& $mkRow "P1"       "P1"       $p1       "#A78BFA" "1st percentile FPS: 99% of frames ran faster than this rate." $true)) }
+    if ($low1  -gt 0.0) { $rows.Add((& $mkRow "Low1"     "1% low"   $low1     "#8B5CF6" "Average frame rate of the slowest 1% of frames (CapFrameX method)." $true)) }
+    if ($p01   -gt 0.0) { $rows.Add((& $mkRow "P01"      "P0.1"     $p01      "#FBBF24" "0.1st percentile FPS: 99.9% of frames ran faster than this rate." $true)) }
+    if ($low01 -gt 0.0) { $rows.Add((& $mkRow "Low01"    "0.1% low" $low01    "#F59E0B" "Average frame rate of the slowest 0.1% of frames (CapFrameX method)." $true)) }
+    if ($rendered -gt 0.0) { $rows.Add((& $mkRow "Rendered" "Rendered" $rendered "#64748B" "Underlying FPS rendered by the game before Frame Generation." $false)) }
+    return [PSCustomObject]@{ Mode = "FPS"; Rows = $rows.ToArray(); HasPercentiles = ($p95 -gt 0.0 -or $p1 -gt 0.0 -or $p01 -gt 0.0); HasFrameGen = ($rendered -gt 0.0) }
+}
+
+# Draws the horizontal FPS / ms breakdown bar chart on a shared 0..max axis.
+function Update-DpcChartFps {
+    param($On, [double]$Width, $Data)
+    if (-not $Data -or -not $Data.PSObject.Properties['Rows']) { return }
+    $rows = @($Data.Rows)
+    if ($rows.Count -eq 0) { return }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $isMs = ([string]$Data.Mode -eq "ms")
+    $vals = @(foreach ($r in $rows) { if ($isMs) { [double]$r.Ms } else { [double]$r.Fps } })
+    $most = 0.0
+    foreach ($v in $vals) { if ($v -gt $most) { $most = $v } }
+    if ($most -le 0.0) { return }
+
+    $left = 60.0; $right = 52.0; $bw = $Width - $left - $right
+    if ($bw -lt 60.0) { return }
+    $yAxis = $On.Height - 20.0
+    $steps = if ($bw -lt 180.0) { 3 } else { 4 }
+    $ax = Get-ChartAxis -Want $most -Steps $steps
+    $top = [double]$ax.Top; $step = [double]$ax.Step
+
+    # Subtle vertical gridlines and shared bottom axis ticks
+    $lastRight = -1000.0
+    $ticks = [int][math]::Round($top / $step)
+    for ($ti = 0; $ti -le $ticks; $ti++) {
+        $tv = if ($ti -eq $ticks) { $top } else { $ti * $step }
+        $tx = $left + $bw * ($tv / $top)
+        [void](Add-ChartBox -On $On -X $tx -Y 2.0 -Width 1.0 -Height ($yAxis - 2.0) -Fill $(if ($ti -eq 0) { "#3A3A48" } else { "#1C1C26" }))
+        $lbl = [string]::Format($inv, "{0:0.#}", [object[]]@($tv))
+        $lblW = [math]::Max(10.0, 6.4 * $lbl.Length)
+        if ($ti -eq 0) {
+            [void](Add-ChartText -On $On -Text $lbl -X $left -Y ($yAxis + 4.0) -Color "#8E8E9C" -Size 10.5)
+            $lastRight = $left + $lblW + 6.0
+        } elseif ($ti -eq $ticks) {
+            if (($tx - $lblW) -ge $lastRight) {
+                [void](Add-ChartText -On $On -Text $lbl -X $tx -Y ($yAxis + 4.0) -Align Right -Color "#8E8E9C" -Size 10.5)
+            }
+        } else {
+            $half = 0.5 * $lblW
+            if (($tx - $half) -ge $lastRight -and ($tx + $half) -le ($left + $bw - 24.0)) {
+                [void](Add-ChartText -On $On -Text $lbl -X ($tx - 24.0) -Y ($yAxis + 4.0) -Room 48.0 -Align Center -Color "#8E8E9C" -Size 10.5)
+                $lastRight = $tx + $half + 6.0
+            }
+        }
+    }
+    [void](Add-ChartLine -On $On -X $left -Y $yAxis -Width $bw -Color "#3A3A48")
+    [void](Add-ChartText -On $On -Text $(if ($isMs) { "ms" } else { "FPS" }) -X $Width -Y ($yAxis + 4.0) -Align Right -Color "#8E8E9C" -Size 10.5)
+
+    # Horizontal bars
+    $rowArea = $yAxis - 4.0
+    $rowH = [math]::Min(28.0, $rowArea / [math]::Max(1, $rows.Count))
+    $barH = [math]::Max(9.0, [math]::Min(13.0, $rowH - 9.0))
+    $fontSz = if ($rowH -lt 25.0) { 10.5 } else { 11.0 }
+    $txtH = $fontSz * 1.35
+    $y0 = 2.0 + 0.5 * ($rowArea - $rowH * $rows.Count)
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $r = $rows[$i]; $v = $vals[$i]
+        $y = $y0 + $i * $rowH
+        $by = $y + 0.5 * ($rowH - $barH)
+        $ty = $y + [math]::Max(0.0, 0.5 * ($rowH - $txtH))
+        $hi = ($r.Key -in @("Avg", "Low1", "Low01"))
+        [void](Add-ChartText -On $On -Text $r.Label -X 0.0 -Y $ty -Room ($left - 6.0) -Color $(if ($r.Key -eq "Avg") { "#FFFFFF" } elseif ($r.Rendered) { "#A1A1AA" } else { "#E4E4E7" }) -Size $fontSz -Bold:$hi)
+        [void](Add-ChartBox -On $On -X $left -Y $by -Width $bw -Height $barH -Fill "#12121A" -Radius 3.0)
+        if ($v -gt 0.0) {
+            $vw = [math]::Max(3.0, [math]::Min($bw, $bw * $v / $top))
+            [void](Add-ChartBox -On $On -X $left -Y $by -Width $vw -Height $barH -Fill $r.Color -Radius 3.0)
+        }
+        $fmt = if ($isMs) { if ($v -ge 100.0) { "{0:0.0}" } else { "{0:0.00}" } } else { if ($v -ge 1000.0) { "{0:0}" } else { "{0:0.0}" } }
+        [void](Add-ChartText -On $On -Text ([string]::Format($inv, $fmt, [object[]]@($v))) -X $Width -Y $ty -Align Right -Color $(if ($r.Key -eq "Avg") { "#FFFFFF" } else { "#E4E4E7" }) -Size $fontSz -Bold:$hi)
+        $hit = [System.Windows.Controls.Border]::new()
+        $hit.Width = $Width; $hit.Height = $rowH; $hit.Background = [System.Windows.Media.Brushes]::Transparent
+        $hit.ToolTip = $r.Tip
+        [System.Windows.Controls.ToolTipService]::SetInitialShowDelay($hit, 120)
+        [System.Windows.Controls.Canvas]::SetLeft($hit, 0.0); [System.Windows.Controls.Canvas]::SetTop($hit, $y)
+        [void]$On.Children.Add($hit)
+    }
+}
+
+# Compact FPS | ms toggle pill for the FPS breakdown chart card header.
+function New-DpcChartFpsToggle {
+    param($Canvas)
+    $pill = New-Object System.Windows.Controls.Border
+    $pill.Background = Get-CachedBrush "#0B0B0F"
+    $pill.BorderBrush = Get-CachedBrush "#2D2D3A"
+    $pill.BorderThickness = [System.Windows.Thickness]::new(1)
+    $pill.CornerRadius = [System.Windows.CornerRadius]::new(6)
+    $pill.Padding = [System.Windows.Thickness]::new(2)
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+    $bFps = New-Object System.Windows.Controls.Button
+    $bFps.Content = "FPS"; $bFps.Height = 20; $bFps.Padding = [System.Windows.Thickness]::new(8, 0, 8, 0); $bFps.FontSize = 10.5
+    $bFps.Margin = [System.Windows.Thickness]::new(0, 0, 2, 0)
+    $bFps.ToolTip = "Show frame rates in frames per second (longer bar = higher FPS)"
+    $bMs = New-Object System.Windows.Controls.Button
+    $bMs.Content = "ms"; $bMs.Height = 20; $bMs.Padding = [System.Windows.Thickness]::new(8, 0, 8, 0); $bMs.FontSize = 10.5
+    $bMs.ToolTip = "Show frame times in milliseconds (1000 / FPS; longer bar = slower frame)"
+    $state = [PSCustomObject]@{ Canvas = $Canvas; Fps = $bFps; Ms = $bMs }
+    $paint = {
+        param($St)
+        $msOn = ([string]$St.Canvas.Tag.Data.Mode -eq "ms")
+        foreach ($pair in @(@($St.Fps, (-not $msOn)), @($St.Ms, $msOn))) {
+            $btn = $pair[0]; $on = [bool]$pair[1]
+            $btn.Background  = if ($on) { Get-CachedBrush "#17171F" } else { [System.Windows.Media.Brushes]::Transparent }
+            $btn.BorderBrush = if ($on) { Get-CachedBrush "#38BDF8" } else { [System.Windows.Media.Brushes]::Transparent }
+            $btn.Foreground  = if ($on) { Get-CachedBrush "#38BDF8" } else { Get-CachedBrush "#B4B4C2" }
+            $btn.FontWeight  = if ($on) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+        }
+    }
+    & $paint $state
+    $bFps.Tag = [PSCustomObject]@{ State = $state; Mode = "FPS"; Paint = $paint }
+    $bMs.Tag  = [PSCustomObject]@{ State = $state; Mode = "ms";  Paint = $paint }
+    $click = {
+        param($s, $e)
+        $t = $s.Tag
+        if ([string]$t.State.Canvas.Tag.Data.Mode -eq $t.Mode) { return }
+        $t.State.Canvas.Tag.Data.Mode = $t.Mode
+        & $t.Paint $t.State
+        Update-ChartCanvas -Canvas $t.State.Canvas -Width $t.State.Canvas.Tag.Width
+    }
+    $bFps.Add_Click($click)
+    $bMs.Add_Click($click)
+    [void]$sp.Children.Add($bFps)
+    [void]$sp.Children.Add($bMs)
+    $pill.Child = $sp
+    return $pill
 }
 
 # How much of the time ran at which FPS, in 5 to 7 equal ranges. They hold all but the fastest and slowest 1% of the
@@ -59410,12 +61311,57 @@ function Get-DpcTrendPoints {
     return $last
 }
 
-# Reads the past checks' summaries in the background and draws the chart then
+# Reads the past checks' summaries in the background (reusing cached summaries for unchanged files) and draws the chart
 function Start-DpcTrendRead {
     param($Canvas, $Snapshot)
-    Start-UiAsyncJob -Slot "DpcHistoryTrend" -TimeoutMs 30000 -ArgumentList @([string[]]@(Get-DpcHistoryFiles), '^summary\.json$', 60000) -State ([PSCustomObject]@{ Canvas = $Canvas; Snapshot = $Snapshot }) -Work $Script:DpcHistoryRead -OnComplete {
+    $allFiles = [string[]]@(Get-DpcHistoryFiles)
+    if ($null -eq $Script:DpcHistorySummaryCache) { $Script:DpcHistorySummaryCache = @{} }
+    $fileStamps = @{}
+    $missFiles = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in $allFiles) {
+        $stamp = ""
+        try {
+            $fi = [System.IO.FileInfo]::new($f)
+            if ($fi.Exists) {
+                $np = [System.IO.Path]::ChangeExtension($f, ".txt")
+                $ns = "0"
+                if ([System.IO.File]::Exists($np)) { $nfi = [System.IO.FileInfo]::new($np); $ns = "$($nfi.Length):$($nfi.LastWriteTimeUtc.Ticks)" }
+                $stamp = "$f|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|$ns"
+            }
+        } catch { }
+        $fileStamps[$f] = $stamp
+        if (-not $stamp -or -not $Script:DpcHistorySummaryCache.ContainsKey($stamp)) { [void]$missFiles.Add($f) }
+    }
+    $finishTrend = {
+        param($rows, $cv, $snap)
+        $pts = @(Get-DpcTrendPoints -Rows $rows -Snapshot $snap)
+        $cv.Tag.Data = if ($pts.Count -gt 1) { $pts } elseif (Get-DpcHistoryOn) { "This is the first check of this game that ZeroHook kept. From the next one on, you see here whether it got better." } else { "Your checks aren't kept now. 'Past checks' has the switch for it: with it on, you see here whether the game got better." }
+        Update-ChartCanvas -Canvas $cv -Width $cv.Tag.Width
+    }
+    if ($missFiles.Count -eq 0) {
+        $cachedRows = @(foreach ($f in $allFiles) {
+            $stKey = $fileStamps[$f]
+            if ($stKey -and $Script:DpcHistorySummaryCache.ContainsKey($stKey)) { $Script:DpcHistorySummaryCache[$stKey] }
+        })
+        & $finishTrend $cachedRows $Canvas $Snapshot
+        return
+    }
+    Start-UiAsyncJob -Slot "DpcHistoryTrend" -TimeoutMs 30000 -ArgumentList @([string[]]$missFiles.ToArray(), '^summary\.json$', 60000) -State ([PSCustomObject]@{ Canvas = $Canvas; Snapshot = $Snapshot; AllFiles = $allFiles; Stamps = $fileStamps }) -Work $Script:DpcHistoryRead -OnComplete {
         param($out, $st)
-        $pts = @(Get-DpcTrendPoints -Rows @(foreach ($r in $out) { if ($r) { ConvertTo-DpcHistoryRow -Read $r } }) -Snapshot $st.Snapshot)
+        if ($null -eq $Script:DpcHistorySummaryCache) { $Script:DpcHistorySummaryCache = @{} }
+        $freshByFile = @{}
+        foreach ($r in @($out)) {
+            if (-not $r) { continue }
+            $row = ConvertTo-DpcHistoryRow -Read $r
+            $freshByFile[$row.File] = $row
+            $sk = $st.Stamps[$row.File]
+            if ($sk -and -not $row.Problem) { $Script:DpcHistorySummaryCache[$sk] = $row }
+        }
+        $rows = @(foreach ($f in @($st.AllFiles)) {
+            if ($freshByFile.ContainsKey($f)) { $freshByFile[$f] }
+            elseif ($st.Stamps[$f] -and $Script:DpcHistorySummaryCache.ContainsKey($st.Stamps[$f])) { $Script:DpcHistorySummaryCache[$st.Stamps[$f]] }
+        })
+        $pts = @(Get-DpcTrendPoints -Rows $rows -Snapshot $st.Snapshot)
         $st.Canvas.Tag.Data = if ($pts.Count -gt 1) { $pts } elseif (Get-DpcHistoryOn) { "This is the first check of this game that ZeroHook kept. From the next one on, you see here whether it got better." } else { "Your checks aren't kept now. 'Past checks' has the switch for it: with it on, you see here whether the game got better." }
         Update-ChartCanvas -Canvas $st.Canvas -Width $st.Canvas.Tag.Width
     } -OnError {
@@ -59425,12 +61371,20 @@ function Start-DpcTrendRead {
     }
 }
 
-# The row of charts under the frame times: what was behind the stutters, the last checks of this game, and the time at
-# each frame rate. Those that there is nothing for are left out, and the others get their room.
+# The row of charts under the frame times: FPS breakdown, what was behind the stutters, the last checks of this game,
+# and the time at each frame rate. Those that there is nothing for are left out; 1-3 cards share one row, 4 cards form a 2x2 grid.
 function Add-DpcChartRow {
     param($Panel, $Make, $Frames, $Runs)
     $cards = [System.Collections.Generic.List[object]]::new()
     $high = 190.0
+    $fpsData = Get-DpcChartFpsRows -Frames $Frames -Runs $Runs
+    if ($fpsData) {
+        $fpsCv = New-ChartCanvas -Height $high -Data $fpsData -Draw "Update-DpcChartFps"
+        $fpsToggle = New-DpcChartFpsToggle -Canvas $fpsCv
+        $fpsSay = if ($fpsData.HasFrameGen) { "On-screen FPS vs. lows and rendered FPS" } else { "Average FPS vs. 1% and 0.1% lows" }
+        $fpsFoot = if ($fpsData.HasPercentiles) { "1% / 0.1% low: average of slowest frames. P95 / P1 / P0.1: percentiles." } else { "1% / 0.1% low: average of slowest frames (CapFrameX method)." }
+        [void]$cards.Add((New-DpcChartCard -Make $Make -Title "FPS breakdown" -Say $fpsSay -Chart $fpsCv -Foot $fpsFoot -HeaderRight $fpsToggle))
+    }
     $causes = @(if ($Frames.PSObject.Properties['Causes']) { $Frames.Causes })
     if ($causes.Count -gt 0) {
         [void]$cards.Add((New-DpcChartCard -Make $Make -Title "What was behind the stutters" -Say "Time lost, by what happened in them" -Chart (New-ChartCanvas -Height $high -Data $causes -Draw "Update-DpcCausesChart") -Foot "Time lost: what those frames took longer than usual."))
@@ -59446,13 +61400,25 @@ function Add-DpcChartRow {
         [void]$cards.Add((New-DpcChartCard -Make $Make -Title "Time spent at each frame rate" -Say "How much of the check ran in each range" -Chart (New-ChartCanvas -Height $high -Data $bins -Draw "Update-DpcRatesChart") -Foot "Measured every quarter of a second."))
     }
     if ($cards.Count -eq 0) { return }
+    $cols = if ($cards.Count -ge 4) { 2 } else { $cards.Count }
+    $rowsCount = [int][math]::Ceiling($cards.Count / $cols)
     $grid = New-Object System.Windows.Controls.Grid
     $grid.Margin = [System.Windows.Thickness]::new(0, 0, 0, 10)
-    for ($i = 0; $i -lt $cards.Count; $i++) {
-        if ($i -gt 0) { $gapCol = New-Object System.Windows.Controls.ColumnDefinition; $gapCol.Width = [System.Windows.GridLength]::new(10.0); [void]$grid.ColumnDefinitions.Add($gapCol) }
+    for ($c = 0; $c -lt $cols; $c++) {
+        if ($c -gt 0) { $gapCol = New-Object System.Windows.Controls.ColumnDefinition; $gapCol.Width = [System.Windows.GridLength]::new(10.0); [void]$grid.ColumnDefinitions.Add($gapCol) }
         $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = [System.Windows.GridLength]::new(1.0, [System.Windows.GridUnitType]::Star)
         [void]$grid.ColumnDefinitions.Add($cd)
-        [System.Windows.Controls.Grid]::SetColumn($cards[$i], 2 * $i)
+    }
+    for ($r = 0; $r -lt $rowsCount; $r++) {
+        if ($r -gt 0) { $gapRow = New-Object System.Windows.Controls.RowDefinition; $gapRow.Height = [System.Windows.GridLength]::new(10.0); [void]$grid.RowDefinitions.Add($gapRow) }
+        $rd = New-Object System.Windows.Controls.RowDefinition; $rd.Height = [System.Windows.GridLength]::Auto
+        [void]$grid.RowDefinitions.Add($rd)
+    }
+    for ($i = 0; $i -lt $cards.Count; $i++) {
+        $ri = [int][math]::Floor($i / $cols)
+        $ci = $i % $cols
+        [System.Windows.Controls.Grid]::SetRow($cards[$i], 2 * $ri)
+        [System.Windows.Controls.Grid]::SetColumn($cards[$i], 2 * $ci)
         [void]$grid.Children.Add($cards[$i])
     }
     [void]$Panel.Children.Add($grid)
@@ -59478,14 +61444,22 @@ function Add-ChartBend {
     [void](Add-ChartPath -On $On -Data ([string]::Format($inv, "M{0:0.#},{1:0.#} L{2:0.#},{3:0.#} L{0:0.#},{4:0.#} Z", [object[]]@(($X2 - 7.0), ($Y2 - 4.5), $X2, $Y2, ($Y2 + 4.5)))) -Fill $Color)
 }
 
-# How high a text gets in a place of this width
+# How high a text gets in a place of this width (cached per font/size/bold/width/text)
+$Script:ChartTextHeightCache = @{}
 function Get-ChartTextHeight {
     param($On, [string]$Text, [double]$Width, [double]$Size, [switch]$Bold)
+    $ff = [System.Windows.Documents.TextElement]::GetFontFamily($On)
+    $ck = "$(if ($ff) { $ff.Source })|$Size|$([bool]$Bold)|$([math]::Round($Width, 1))|$Text"
+    if ($null -eq $Script:ChartTextHeightCache) { $Script:ChartTextHeightCache = @{} }
+    if ($Script:ChartTextHeightCache.ContainsKey($ck)) { return $Script:ChartTextHeightCache[$ck] }
     $t = [System.Windows.Controls.TextBlock]::new()
-    $t.Text = $Text; $t.FontSize = $Size; $t.FontFamily = [System.Windows.Documents.TextElement]::GetFontFamily($On); $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.Width = $Width
+    $t.Text = $Text; $t.FontSize = $Size; $t.FontFamily = $ff; $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.Width = $Width
     if ($Bold) { $t.FontWeight = [System.Windows.FontWeights]::SemiBold }
     $t.Measure([System.Windows.Size]::new($Width, 1000.0))
-    return [math]::Ceiling($t.DesiredSize.Height)
+    $h = [math]::Ceiling($t.DesiredSize.Height)
+    if ($Script:ChartTextHeightCache.Count -ge 1024) { $Script:ChartTextHeightCache.Clear() }
+    $Script:ChartTextHeightCache[$ck] = $h
+    return $h
 }
 
 # A box of a diagram: a title and a text under it. Its height, so that both fit, comes from Get-ChartNodeHeight.
@@ -59733,28 +61707,35 @@ function Render-DpcOverviewPanel {
     $Panel.Children.Clear()
     if (-not $Model) { return }
 
+    if ($null -eq $Script:ConsolasFontFamily) { $Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas") }
+    $dpcTh1      = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $dpcCr8      = if ($null -ne $Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+    $dpcCr4      = if ($null -ne $Script:Cr4) { $Script:Cr4 } else { [System.Windows.CornerRadius]::new(4) }
+    $dpcThZero   = if ($null -ne $Script:ZeroThickness) { $Script:ZeroThickness } else { [System.Windows.Thickness]::new(0) }
+    $dpcPillPad  = [System.Windows.Thickness]::new(8, 2, 8, 2)
+
     $mkCard = {
         param([string]$Bg = "#08080C", [string]$Bd = "#2D2D3A", [string]$Pad = "12,10", [string]$Margin = "0,0,0,10")
-        $b = New-Object System.Windows.Controls.Border
+        $b = [System.Windows.Controls.Border]::new()
         $b.Background = Get-CachedBrush $Bg
         $b.BorderBrush = Get-CachedBrush $Bd
-        $b.BorderThickness = [System.Windows.Thickness]::new(1)
-        $b.CornerRadius = [System.Windows.CornerRadius]::new(8)
-        $p = @($Pad -split ',' | ForEach-Object { [double]$_ })
-        $b.Padding = [System.Windows.Thickness]::new($p[0], $p[1], $p[0], $p[1])
-        $mg = @($Margin -split ',' | ForEach-Object { [double]$_ })
-        $b.Margin = [System.Windows.Thickness]::new($mg[0], $mg[1], $mg[2], $mg[3])
+        $b.BorderThickness = $dpcTh1
+        $b.CornerRadius = $dpcCr8
+        $p = $Pad.Split(',')
+        $b.Padding = [System.Windows.Thickness]::new([double]$p[0], [double]$p[1], [double]$p[0], [double]$p[1])
+        $mg = $Margin.Split(',')
+        $b.Margin = [System.Windows.Thickness]::new([double]$mg[0], [double]$mg[1], [double]$mg[2], [double]$mg[3])
         return $b
     }
     $mkPill = {
         param([string]$Text, [string]$Bg, [string]$Bd, [string]$Fg, [double]$FontSize = 11)
-        $pb = New-Object System.Windows.Controls.Border
+        $pb = [System.Windows.Controls.Border]::new()
         $pb.Background = Get-CachedBrush $Bg
         $pb.BorderBrush = Get-CachedBrush $Bd
-        $pb.BorderThickness = [System.Windows.Thickness]::new(1)
-        $pb.CornerRadius = [System.Windows.CornerRadius]::new(4)
-        $pb.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
-        $pt = New-Object System.Windows.Controls.TextBlock
+        $pb.BorderThickness = $dpcTh1
+        $pb.CornerRadius = $dpcCr4
+        $pb.Padding = $dpcPillPad
+        $pt = [System.Windows.Controls.TextBlock]::new()
         $pt.Text = $Text; $pt.FontSize = $FontSize; $pt.FontWeight = [System.Windows.FontWeights]::SemiBold
         $pt.Foreground = Get-CachedBrush $Fg
         $pb.Child = $pt
@@ -59762,13 +61743,17 @@ function Render-DpcOverviewPanel {
     }
     $mkTxt = {
         param([string]$Text, [string]$Color = "#E4E4E7", [double]$Size = 12, [bool]$Bold = $false, [bool]$Wrap = $true, [string]$Margin = "0,0,0,0", [string]$Font = "")
-        $t = New-Object System.Windows.Controls.TextBlock
+        $t = [System.Windows.Controls.TextBlock]::new()
         $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = Get-CachedBrush $Color
         if ($Bold) { $t.FontWeight = [System.Windows.FontWeights]::SemiBold }
         if ($Wrap) { $t.TextWrapping = [System.Windows.TextWrapping]::Wrap } else { $t.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis }
-        if ($Font) { $t.FontFamily = New-Object System.Windows.Media.FontFamily($Font) }
-        $mg = @($Margin -split ',' | ForEach-Object { [double]$_ })
-        $t.Margin = [System.Windows.Thickness]::new($mg[0], $mg[1], $mg[2], $mg[3])
+        if ($Font) { $t.FontFamily = if ($Font -eq "Consolas") { $Script:ConsolasFontFamily } else { [System.Windows.Media.FontFamily]::new($Font) } }
+        if ($Margin -eq "0,0,0,0") {
+            $t.Margin = $dpcThZero
+        } else {
+            $mg = $Margin.Split(',')
+            $t.Margin = [System.Windows.Thickness]::new([double]$mg[0], [double]$mg[1], [double]$mg[2], [double]$mg[3])
+        }
         return $t
     }
     $makers = @{ Card = $mkCard; Pill = $mkPill; Txt = $mkTxt }
@@ -59846,81 +61831,6 @@ function Render-DpcOverviewPanel {
         [void]$g2.Children.Add($refCard)
         [void]$Panel.Children.Add($g2)
         if (Get-Command -Name 'Add-PresentMonCard' -ErrorAction SilentlyContinue) { Add-PresentMonCard -Panel $Panel -Make $makers }
-
-        $liveCard = New-Object System.Windows.Controls.Border
-        $liveCard.Background = Get-CachedBrush "#08080C"
-        $liveCard.BorderBrush = Get-CachedBrush "#1E4361"
-        $liveCard.BorderThickness = [System.Windows.Thickness]::new(1)
-        $liveCard.CornerRadius = [System.Windows.CornerRadius]::new(8)
-        $liveCard.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
-        $liveGrid = New-Object System.Windows.Controls.Grid
-        $lc0 = New-Object System.Windows.Controls.ColumnDefinition; $lc0.Width = New-Object System.Windows.GridLength(2)
-        $lc1 = New-Object System.Windows.Controls.ColumnDefinition; $lc1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-        [void]$liveGrid.ColumnDefinitions.Add($lc0); [void]$liveGrid.ColumnDefinitions.Add($lc1)
-        $liveStripe = New-Object System.Windows.Controls.Border
-        $liveStripe.Background = Get-CachedBrush "#38BDF8"
-        $liveStripe.CornerRadius = [System.Windows.CornerRadius]::new(7, 0, 0, 7)
-        [System.Windows.Controls.Grid]::SetColumn($liveStripe, 0)
-        [void]$liveGrid.Children.Add($liveStripe)
-        $liveDock = New-Object System.Windows.Controls.DockPanel
-        $liveDock.LastChildFill = $true
-        $liveDock.Margin = [System.Windows.Thickness]::new(13, 11, 14, 11)
-        $btnBannerLive = New-Object System.Windows.Controls.Button
-        $btnBannerLive.Name = "BtnDpcBannerLive"
-        $btnBannerLive.Content = "Open Live Interrupts"
-        $btnBannerLive.Height = 32
-        $btnBannerLive.Padding = [System.Windows.Thickness]::new(16, 0, 16, 0)
-        $btnBannerLive.Margin = [System.Windows.Thickness]::new(16, 0, 0, 0)
-        $btnBannerLive.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $btnBannerLive.Background = Get-CachedBrush "#0D1722"
-        $btnBannerLive.BorderBrush = Get-CachedBrush "#1E4361"
-        $btnBannerLive.Foreground = Get-CachedBrush "#BAE6FD"
-        $btnBannerLive.FontSize = 12
-        $btnBannerLive.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $btnBannerLive.ToolTip = "Read-only live monitor: watch per-CPU interrupts/s and DPCs/s update once a second while you move your mouse or test a game (same window as Interrupt Affinity)."
-        $btnBannerLive.Add_Click({ Invoke-OpenDpcLiveInterrupts })
-        [System.Windows.Controls.DockPanel]::SetDock($btnBannerLive, [System.Windows.Controls.Dock]::Right)
-        [void]$liveDock.Children.Add($btnBannerLive)
-        $liveLeft = New-Object System.Windows.Controls.StackPanel
-        $liveLeft.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $liveHdr = New-Object System.Windows.Controls.StackPanel
-        $liveHdr.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-        $liveHdr.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $liveDot = New-Object System.Windows.Shapes.Ellipse
-        $liveDot.Width = 8; $liveDot.Height = 8
-        $liveDot.Fill = Get-CachedBrush "#4ADE80"
-        $liveDot.Margin = [System.Windows.Thickness]::new(0, 0, 7, 0)
-        $liveDot.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        [void]$liveHdr.Children.Add($liveDot)
-        $liveTitle = New-Object System.Windows.Controls.TextBlock
-        $liveTitle.Text = "Live Interrupts & DPCs"
-        $liveTitle.FontSize = 13
-        $liveTitle.FontWeight = [System.Windows.FontWeights]::Bold
-        $liveTitle.Foreground = Get-CachedBrush "#FFFFFF"
-        $liveTitle.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        [void]$liveHdr.Children.Add($liveTitle)
-        $livePill = New-Object System.Windows.Controls.Border
-        $livePill.Background = Get-CachedBrush "#14351F"
-        $livePill.BorderBrush = Get-CachedBrush "#226B44"
-        $livePill.BorderThickness = [System.Windows.Thickness]::new(1)
-        $livePill.CornerRadius = [System.Windows.CornerRadius]::new(4)
-        $livePill.Padding = [System.Windows.Thickness]::new(6, 1, 6, 1)
-        $livePill.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
-        $livePill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $livePillTxt = New-Object System.Windows.Controls.TextBlock
-        $livePillTxt.Text = "LIVE MONITOR"
-        $livePillTxt.FontSize = 9.5
-        $livePillTxt.FontWeight = [System.Windows.FontWeights]::Bold
-        $livePillTxt.Foreground = Get-CachedBrush "#4ADE80"
-        $livePill.Child = $livePillTxt
-        [void]$liveHdr.Children.Add($livePill)
-        [void]$liveLeft.Children.Add($liveHdr)
-        [void]$liveLeft.Children.Add((& $mkTxt "Want to watch per-CPU interrupts and DPCs in real time instead of a 60s trace? Move your mouse or start a game to see which core spikes (read-only)." "#B4B4C2" 11.5 $false $true "0,4,0,0"))
-        [void]$liveDock.Children.Add($liveLeft)
-        [System.Windows.Controls.Grid]::SetColumn($liveDock, 1)
-        [void]$liveGrid.Children.Add($liveDock)
-        $liveCard.Child = $liveGrid
-        [void]$Panel.Children.Add($liveCard)
         return
     }
 
@@ -60495,58 +62405,79 @@ function Render-DpcOverviewPanel {
         $cpuChart.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
         [void]$cSp.Children.Add($cpuChart)
 
-        $cpuListPanel = New-Object System.Windows.Controls.StackPanel
+        $cpuListPanel = [System.Windows.Controls.StackPanel]::new()
         $cpuListPanel.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
         $cpuListPanel.Visibility = if ($autoExpand) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-        [void]$cpuListPanel.Children.Add((& $mkTxt "Each bar is the time the CPU spent in DPCs and interrupts, against the CPU that spent the most." "#B4B4C2" 10.8 $false $true "0,0,0,6"))
-        foreach ($cr in $Model.CpuRows) {
-            $cg = New-Object System.Windows.Controls.Grid
-            $cg.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
-            $cg.Background = [System.Windows.Media.Brushes]::Transparent
-            $cg.ToolTip = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "CPU {0} spent {1:0.00}% of its time in DPCs and {2:0.00}% in interrupts ({3:0} interrupts and {4:0} DPCs a second).", [object[]]@($cr.Cpu, [double]$cr.DpcPct, [double]$cr.IrqPct, [double]$cr.IntPerSec, [double]$cr.DpcPerSec))
-            [System.Windows.Controls.ToolTipService]::SetPlacement($cg, [System.Windows.Controls.Primitives.PlacementMode]::Mouse)
-            foreach ($cw in @(
-                (New-Object System.Windows.GridLength(58)),
-                (New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)),
-                (New-Object System.Windows.GridLength(72)),
-                (New-Object System.Windows.GridLength(72)),
-                (New-Object System.Windows.GridLength(176))
-            )) {
-                $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $cw
-                [void]$cg.ColumnDefinitions.Add($cd)
+        $populateCpuRows = {
+            param($TargetPanel, $CpuRows, $PinnedList, [double]$MaxVal)
+            if ($null -eq $Script:ConsolasFontFamily) { $Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas") }
+            $invLoc = [System.Globalization.CultureInfo]::InvariantCulture
+            $brTrack = Get-CachedBrush "#17171F"
+            $brGrn   = Get-CachedBrush "#4ADE80"; $brGrnBar = Get-CachedBrush "#22C55E"
+            $brYel   = Get-CachedBrush "#FBBF24"; $brCyn    = Get-CachedBrush "#38BDF8"
+            $brD4    = Get-CachedBrush "#D4D4D8"; $brA1     = Get-CachedBrush "#A1A1AA"; $brB4 = Get-CachedBrush "#B4B4C2"
+            $cr3     = [System.Windows.CornerRadius]::new(3)
+            $thRowM  = [System.Windows.Thickness]::new(0, 0, 0, 4)
+            $thLblM  = [System.Windows.Thickness]::new(0, 0, 6, 0)
+            $thTrkM  = [System.Windows.Thickness]::new(0, 0, 10, 0)
+            $thZeroL = if ($null -ne $Script:ZeroThickness) { $Script:ZeroThickness } else { [System.Windows.Thickness]::new(0) }
+            $gl58    = [System.Windows.GridLength]::new(58)
+            $glStar  = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+            $gl72    = [System.Windows.GridLength]::new(72)
+            $gl176   = [System.Windows.GridLength]::new(176)
+            $hdrT = [System.Windows.Controls.TextBlock]::new()
+            $hdrT.Text = "Each bar is the time the CPU spent in DPCs and interrupts, against the CPU that spent the most."
+            $hdrT.Foreground = $brB4; $hdrT.FontSize = 10.8; $hdrT.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $hdrT.Margin = [System.Windows.Thickness]::new(0, 0, 0, 6)
+            [void]$TargetPanel.Children.Add($hdrT)
+            foreach ($cr in @($CpuRows)) {
+                $cg = [System.Windows.Controls.Grid]::new()
+                $cg.Margin = $thRowM
+                $cg.Background = [System.Windows.Media.Brushes]::Transparent
+                $cg.ToolTip = [string]::Format($invLoc, "CPU {0} spent {1:0.00}% of its time in DPCs and {2:0.00}% in interrupts ({3:0} interrupts and {4:0} DPCs a second).", [object[]]@($cr.Cpu, [double]$cr.DpcPct, [double]$cr.IrqPct, [double]$cr.IntPerSec, [double]$cr.DpcPerSec))
+                [System.Windows.Controls.ToolTipService]::SetPlacement($cg, [System.Windows.Controls.Primitives.PlacementMode]::Mouse)
+                foreach ($cw in @($gl58, $glStar, $gl72, $gl72, $gl176)) {
+                    $cd = [System.Windows.Controls.ColumnDefinition]::new(); $cd.Width = $cw
+                    [void]$cg.ColumnDefinitions.Add($cd)
+                }
+                $isBusyCpu = (($cr.DpcPct + $cr.IrqPct) -ge 5.0)
+                $isPinnedCpu = (@($PinnedList) -contains $cr.Cpu)
+                $cLbl = [System.Windows.Controls.TextBlock]::new()
+                $cLbl.Text = ("CPU {0}" -f $cr.Cpu); $cLbl.FontSize = 11; $cLbl.FontFamily = $Script:ConsolasFontFamily
+                $cLbl.Foreground = if ($isPinnedCpu) { $brGrn } elseif ($isBusyCpu) { $brYel } else { $brD4 }
+                if ($isPinnedCpu -or $isBusyCpu) { $cLbl.FontWeight = [System.Windows.FontWeights]::SemiBold }
+                $cLbl.Margin = $thLblM
+                [System.Windows.Controls.Grid]::SetColumn($cLbl, 0)
+                [void]$cg.Children.Add($cLbl)
+
+                $cpPct = [math]::Max(2.0, [math]::Min(100.0, (([double]$cr.DpcPct + [double]$cr.IrqPct) / $MaxVal) * 100.0))
+                $cTrack = [System.Windows.Controls.Border]::new()
+                $cTrack.Background = $brTrack; $cTrack.CornerRadius = $cr3
+                $cTrack.Height = 8; $cTrack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $cTrack.Margin = $thTrkM
+                $cbG = [System.Windows.Controls.Grid]::new()
+                $cbc1 = [System.Windows.Controls.ColumnDefinition]::new(); $cbc1.Width = [System.Windows.GridLength]::new($cpPct, [System.Windows.GridUnitType]::Star)
+                $cbc2 = [System.Windows.Controls.ColumnDefinition]::new(); $cbc2.Width = [System.Windows.GridLength]::new([math]::Max(0.01, (100.0 - $cpPct)), [System.Windows.GridUnitType]::Star)
+                [void]$cbG.ColumnDefinitions.Add($cbc1); [void]$cbG.ColumnDefinitions.Add($cbc2)
+                $cFill = [System.Windows.Controls.Border]::new()
+                $cFill.Background = if ($isPinnedCpu) { $brGrnBar } elseif ($isBusyCpu) { $brYel } else { $brCyn }
+                $cFill.CornerRadius = $cr3
+                [System.Windows.Controls.Grid]::SetColumn($cFill, 0); [void]$cbG.Children.Add($cFill)
+                $cTrack.Child = $cbG
+                [System.Windows.Controls.Grid]::SetColumn($cTrack, 1); [void]$cg.Children.Add($cTrack)
+
+                $tDpc = [System.Windows.Controls.TextBlock]::new()
+                $tDpc.Text = ("DPC {0:0.00}%" -f $cr.DpcPct); $tDpc.Foreground = $brD4; $tDpc.FontSize = 10.8; $tDpc.FontFamily = $Script:ConsolasFontFamily; $tDpc.Margin = $thLblM; $tDpc.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+                $tIrq = [System.Windows.Controls.TextBlock]::new()
+                $tIrq.Text = ("IRQ {0:0.00}%" -f $cr.IrqPct); $tIrq.Foreground = $brA1; $tIrq.FontSize = 10.8; $tIrq.FontFamily = $Script:ConsolasFontFamily; $tIrq.Margin = $thLblM; $tIrq.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+                $tRates = [System.Windows.Controls.TextBlock]::new()
+                $tRates.Text = ("{0:0} int/s  |  {1:0} dpc/s" -f $cr.IntPerSec, $cr.DpcPerSec); $tRates.Foreground = $brB4; $tRates.FontSize = 10.5; $tRates.FontFamily = $Script:ConsolasFontFamily; $tRates.Margin = $thZeroL; $tRates.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+                [System.Windows.Controls.Grid]::SetColumn($tDpc, 2); [void]$cg.Children.Add($tDpc)
+                [System.Windows.Controls.Grid]::SetColumn($tIrq, 3); [void]$cg.Children.Add($tIrq)
+                [System.Windows.Controls.Grid]::SetColumn($tRates, 4); [void]$cg.Children.Add($tRates)
+                [void]$TargetPanel.Children.Add($cg)
             }
-            $isBusyCpu = (($cr.DpcPct + $cr.IrqPct) -ge 5.0)
-            $isPinnedCpu = ($pinnedCpus -contains $cr.Cpu)
-            $cLbl = & $mkTxt ("CPU {0}" -f $cr.Cpu) $(if ($isPinnedCpu) { "#4ADE80" } elseif ($isBusyCpu) { "#FBBF24" } else { "#D4D4D8" }) 11 ($isPinnedCpu -or $isBusyCpu) $false "0,0,6,0" "Consolas"
-            [System.Windows.Controls.Grid]::SetColumn($cLbl, 0)
-            [void]$cg.Children.Add($cLbl)
-
-            $cpPct = [math]::Max(2.0, [math]::Min(100.0, (([double]$cr.DpcPct + [double]$cr.IrqPct) / $maxBusy) * 100.0))
-            $cTrack = New-Object System.Windows.Controls.Border
-            $cTrack.Background = Get-CachedBrush "#17171F"; $cTrack.CornerRadius = [System.Windows.CornerRadius]::new(3)
-            $cTrack.Height = 8; $cTrack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $cTrack.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
-            $cbG = New-Object System.Windows.Controls.Grid
-            $cbc1 = New-Object System.Windows.Controls.ColumnDefinition; $cbc1.Width = New-Object System.Windows.GridLength($cpPct, [System.Windows.GridUnitType]::Star)
-            $cbc2 = New-Object System.Windows.Controls.ColumnDefinition; $cbc2.Width = New-Object System.Windows.GridLength([math]::Max(0.01, (100.0 - $cpPct)), [System.Windows.GridUnitType]::Star)
-            [void]$cbG.ColumnDefinitions.Add($cbc1); [void]$cbG.ColumnDefinitions.Add($cbc2)
-            $cFill = New-Object System.Windows.Controls.Border
-            $cFill.Background = Get-CachedBrush $(if ($isPinnedCpu) { "#22C55E" } elseif ($isBusyCpu) { "#FBBF24" } else { "#38BDF8" })
-            $cFill.CornerRadius = [System.Windows.CornerRadius]::new(3)
-            [System.Windows.Controls.Grid]::SetColumn($cFill, 0); [void]$cbG.Children.Add($cFill)
-            $cTrack.Child = $cbG
-            [System.Windows.Controls.Grid]::SetColumn($cTrack, 1); [void]$cg.Children.Add($cTrack)
-
-            $tDpc = & $mkTxt ("DPC {0:0.00}%" -f $cr.DpcPct) "#D4D4D8" 10.8 $false $false "0,0,6,0" "Consolas"
-            $tDpc.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
-            $tIrq = & $mkTxt ("IRQ {0:0.00}%" -f $cr.IrqPct) "#A1A1AA" 10.8 $false $false "0,0,6,0" "Consolas"
-            $tIrq.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
-            $tRates = & $mkTxt ("{0:0} int/s  |  {1:0} dpc/s" -f $cr.IntPerSec, $cr.DpcPerSec) "#B4B4C2" 10.5 $false $false "0,0,0,0" "Consolas"
-            $tRates.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
-            [System.Windows.Controls.Grid]::SetColumn($tDpc, 2); [void]$cg.Children.Add($tDpc)
-            [System.Windows.Controls.Grid]::SetColumn($tIrq, 3); [void]$cg.Children.Add($tIrq)
-            [System.Windows.Controls.Grid]::SetColumn($tRates, 4); [void]$cg.Children.Add($tRates)
-            [void]$cpuListPanel.Children.Add($cg)
         }
+        & $populateCpuRows $cpuListPanel $Model.CpuRows $pinnedCpus $maxBusy
         $btnCpuTog.Tag = [PSCustomObject]@{ Panel = $cpuListPanel; Count = $cpuCnt }
         $btnCpuTog.Add_Click({
             param($s, $e)
@@ -60702,7 +62633,7 @@ function Update-DpcDriversChart {
         $calm = ($Data.Smooth -and (Test-DpcSpikeCleared -Driver $r.Driver -Us $us))
         $color = if ($calm -and $us -ge 250.0) { "#38BDF8" } elseif ($us -ge 1000.0) { "#F87171" } elseif ($us -ge 250.0) { "#FBBF24" } elseif ($us -ge $Data.Guide) { "#38BDF8" } else { "#4ADE80" }
         [void](Add-ChartText -On $On -Text $r.Driver -X 0.0 -Y $y -Room $(if ($wide) { 146.0 } else { $left - 8.0 }) -Color "#E4E4E7" -Size 12 -Bold)
-        if ($wide) { [void](Add-ChartText -On $On -Text ([string](Get-DpcDriverHint -DriverName $r.Driver).Label) -X 152.0 -Y ($y + 0.5) -Room 212.0 -Color "#B4B4C2" -Size 11.5) }
+        if ($wide) { [void](Add-ChartText -On $On -Text ([string](Get-DpcDriverHint -DriverName $r.Driver).Label) -X 152.0 -Y ($y + 0.5) -Room 204.0 -Color "#B4B4C2" -Size 11.5) }
         [void](Add-ChartBox -On $On -X $left -Y ($y + 4.0) -Width $bw -Height 10.0 -Fill "#17171F" -Radius 4.0)
         [void](Add-ChartBox -On $On -X $left -Y ($y + 4.0) -Width ([math]::Max(3.0, $bw * $us / $most)) -Height 10.0 -Fill $color -Radius 4.0)
         [void](Add-ChartText -On $On -Text ([string]::Format($inv, $(if ($us -ge 1000.0) { "{0:0} us" } else { "{0:0.0} us" }), [object[]]@($us))) -X $Width -Y $y -Align Right -Color $color -Size 12 -Bold)
@@ -60892,12 +62823,33 @@ function New-DpcSharePage {
     }
     $causes = @(if ($Model.Frames -and $Model.Frames.PSObject.Properties['Causes']) { $Model.Frames.Causes })
     if ($causes.Count -gt 0) { & $add 1.0 "What was behind the stutters" "Time lost, by what happened in them" $causes "Update-DpcCausesChart" }
+    $fpsShare = if ($list.Count -gt 0 -and $Model.Frames) { Get-DpcChartFpsRows -Frames $Model.Frames -Runs $list } else { $null }
+    if ($fpsShare) { & $add 1.1 "FPS breakdown" $(if ($fpsShare.HasFrameGen) { "On-screen FPS, lows and rendered FPS" } else { "Average FPS vs. 1% and 0.1% lows" }) $fpsShare "Update-DpcChartFps" }
     if ($list.Count -gt 0) { & $add 1.05 "Top drivers by DPC time" "The longest single one of each" $dpc "Update-DpcDriversChart" }
-    $runLines = @(if ($Model.Frames -and $Model.Frames.Recorded) { $Model.Frames.TableLines } else { $Model.RunsTableLines })
-    $cells = @(foreach ($l in $runLines) { if ([string]$l -match '\S') { , @(([string]$l).Trim() -split '\s{2,}' | Select-Object -First 6) } })
+    $isFrameTbl = [bool]($Model.Frames -and $Model.Frames.Recorded)
+    $runLines = @(if ($isFrameTbl) { $Model.Frames.TableLines } else { $Model.RunsTableLines })
+    $cells = [System.Collections.Generic.List[object]]::new()
+    for ($ri = 0; $ri -lt $runLines.Count; $ri++) {
+        $tl = ([string]$runLines[$ri]).Trim()
+        if (-not $tl) { continue }
+        if ($isFrameTbl) {
+            if ($cells.Count -eq 0) {
+                [void]$cells.Add(@($tl -split '\s{2,}' | Select-Object -First 6))
+            } elseif ($tl -match '^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$') {
+                [void]$cells.Add(@($Matches[1], $Matches[2], $Matches[3], $Matches[4], $Matches[5], $(if ($Matches[6]) { $Matches[6].Trim() } else { "" })))
+            } else {
+                [void]$cells.Add(@($tl -split '\s{2,}' | Select-Object -First 6))
+            }
+        } else {
+            # DPC RunsTableLines columns 0..5 (Run, 99%, 99.9%, Worst, >500us, Spike) are single whitespace-free tokens;
+            # split on \s+ so wide Range values separated by 1 space (including saved v1.4.4 reports) never merge or shift columns.
+            [void]$cells.Add(@($tl -split '\s+' | Select-Object -First 6))
+        }
+    }
     if ($cells.Count -gt 2) {
         $count = @($cells | Where-Object { [string]$_[0] -match '^\d+$' }).Count
-        & $add 1.3 "The single runs" "$count runs in a row$(if ($list.Count -eq 0) { ', delays in us' })" ([PSCustomObject]@{ Rows = $cells; Wide = @(1.0, 1.15, 1.0, 1.05, 1.0, 1.15); Colors = $null; LastLeft = $false }) "Update-DpcTableChart"
+        $tblWide = if ($isFrameTbl) { @(0.75, 1.0, 1.0, 1.0, 0.85, 1.4) } else { @(0.85, 1.15, 1.15, 1.2, 0.8, 1.15) }
+        & $add 1.3 "The single runs" "$count runs in a row$(if (-not $isFrameTbl) { ', delays in us' })" ([PSCustomObject]@{ Rows = $cells.ToArray(); Wide = $tblWide; Colors = $null; LastLeft = $false }) "Update-DpcTableChart"
     }
     if ($list.Count -eq 0) {
         $spikes = @(foreach ($s in @($Model.Spikes | Select-Object -First 8)) { , @([string]$s.Driver, [string]$s.Kind, ([string]::Format($inv, "{0:0.0} us", [object[]]@([double]$s.Us))), "CPU $($s.Cpu)", ([string]$s.When -replace '\bat ', '')) })
@@ -61249,8 +63201,9 @@ $Script:DpcHistoryRead = {
     param([string[]]$Files, [string]$Names, [int]$MaxChars)
     Add-Type -AssemblyName System.IO.Compression
     $buf = New-Object char[] ($MaxChars + 1)
+    $readNotes = ($Names -eq '^summary\.json$')
     foreach ($file in $Files) {
-        $row = [PSCustomObject]@{ File = $file; Bytes = [long]0; Texts = @{}; Problem = "" }
+        $row = [PSCustomObject]@{ File = $file; Bytes = [long]0; Texts = @{}; Problem = ""; HasNote = $readNotes; NoteText = "" }
         $fs = $null; $zip = $null
         try {
             if (([System.IO.File]::GetAttributes($file) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "It is a link." }
@@ -61268,6 +63221,15 @@ $Script:DpcHistoryRead = {
             $ex = $_.Exception.GetBaseException()
             $row.Problem = if ($ex -is [System.Management.Automation.RuntimeException]) { $ex.Message } else { "The file is damaged or can't be read: $($ex.Message.Trim())" }
         } finally { if ($zip) { $zip.Dispose() }; if ($fs) { $fs.Dispose() } }
+        if ($readNotes) {
+            try {
+                $np = [System.IO.Path]::ChangeExtension($file, ".txt")
+                if ([System.IO.File]::Exists($np) -and (([System.IO.File]::GetAttributes($np) -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                    $nfi = [System.IO.FileInfo]::new($np)
+                    if ($nfi.Length -le 4KB) { $row.NoteText = [System.IO.File]::ReadAllText($np) }
+                }
+            } catch { }
+        }
         $row
     }
 }
@@ -61310,15 +63272,23 @@ function Get-DpcHistoryFrameRuns {
 # What the list shows of one past check, from its summary.json. Problem: why the file can't be used.
 function ConvertTo-DpcHistoryRow {
     param($Read)
+    $noteVal = if ($Read.PSObject.Properties['HasNote'] -and [bool]$Read.HasNote) {
+        Get-DpcHistoryText ([string]$Read.NoteText) $Script:DpcHistoryKeep.NoteLength
+    } else {
+        Get-DpcHistoryNote -File $Read.File
+    }
     $row = [PSCustomObject]@{
-        File = [string]$Read.File; Bytes = [long]$Read.Bytes; Problem = [string]$Read.Problem; Note = (Get-DpcHistoryNote -File $Read.File)
+        File = [string]$Read.File; Bytes = [long]$Read.Bytes; Problem = [string]$Read.Problem; Note = $noteVal
         Time = ""; Seconds = 0; Runs = 1; ZeroHook = ""; Driver = ""; GamesOpen = @(); Cards = $null; Frames = $null; FrameRuns = @()
         # The side it is on in a comparison: "Before", "After" or none (Set-DpcHistorySide)
-        Side = ""
+        Side = ""; SearchBlob = ""
     }
     # Until the summary says it: the time from the file's name
     if ([System.IO.Path]::GetFileName($row.File) -match '^(\d{4}-\d\d-\d\d)_(\d\d)-(\d\d)-(\d\d)') { $row.Time = "$($Matches[1]) $($Matches[2]):$($Matches[3]):$($Matches[4])" }
-    if ($row.Problem) { return $row }
+    if ($row.Problem) {
+        $row.SearchBlob = "A check that can't be read $($row.Time)".ToLowerInvariant()
+        return $row
+    }
     try {
         $j = ConvertFrom-Json -InputObject ([string]$Read.Texts["summary.json"]) -ErrorAction Stop
         if (-not $j -or -not $j.Time) { throw "It isn't one of ZeroHook's checks." }
@@ -61334,7 +63304,11 @@ function ConvertTo-DpcHistoryRow {
             }
             $row.FrameRuns = @(Get-DpcHistoryFrameRuns -File $row.File -List $j.FrameRuns)
         }
-    } catch { $row.Problem = $_.Exception.GetBaseException().Message }
+        $row.SearchBlob = "$(Get-DpcHistoryTitle -Row $row) $($row.Note) $($row.Time) $($row.Driver) $(if ($row.Frames) { $row.Frames.Game })".ToLowerInvariant()
+    } catch {
+        $row.Problem = $_.Exception.GetBaseException().Message
+        $row.SearchBlob = "A check that can't be read $($row.Time)".ToLowerInvariant()
+    }
     return $row
 }
 
@@ -61354,6 +63328,12 @@ function Set-DpcHistoryNote {
     $note = Get-DpcHistoryText $Text $Script:DpcHistoryKeep.NoteLength
     if ($note) { Write-ZeroHookFileAtomic -Path $path -Content $note }
     elseif ([System.IO.File]::Exists($path)) { [System.IO.File]::Delete($path) }
+    if ($Script:DpcHistorySummaryCache -and $Script:DpcHistorySummaryCache.Count -gt 0) {
+        $pref = "$File|"
+        foreach ($ck in @($Script:DpcHistorySummaryCache.Keys)) {
+            if ($ck.StartsWith($pref, [System.StringComparison]::OrdinalIgnoreCase)) { $Script:DpcHistorySummaryCache.Remove($ck) }
+        }
+    }
     return $note
 }
 
@@ -61373,6 +63353,7 @@ function Remove-DpcHistoryChecks {
         } catch { Write-DiagnosticSkip -Source "DIAG" -Context "Delete a past check" -Target $f -ErrorRecord $_ }
     }
     if ($gone -gt 0) {
+        if ($Script:DpcHistorySummaryCache) { $Script:DpcHistorySummaryCache.Clear() }
         $shown = (@($names | Select-Object -First 10) -join ", ") + $(if ($names.Count -gt 10) { ", and $($names.Count - 10) more" } else { "" })
         Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: deleted $gone past check$(if ($gone -ne 1) { 's' }): $shown"
     }
@@ -61497,45 +63478,49 @@ function Get-DpcHistoryTitle {
     return "Idle check"
 }
 
-# One past check in the list
+# One past check in the list (reused across searches via $View.CardCache; button clicks handled by a single routed handler on $View.Panel)
 function Add-DpcHistoryCard {
     param($View, $Row)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $th1H   = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $cr8H   = if ($null -ne $Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+    $thZeroH = if ($null -ne $Script:ZeroThickness) { $Script:ZeroThickness } else { [System.Windows.Thickness]::new(0) }
+    $thBtnPad = [System.Windows.Thickness]::new(12, 0, 12, 0)
+    $thBtnM   = [System.Windows.Thickness]::new(8, 0, 0, 0)
     $mkText = {
         param([string]$Color, [double]$Size, [string]$Margin)
-        $t = New-Object System.Windows.Controls.TextBlock
+        $t = [System.Windows.Controls.TextBlock]::new()
         $t.FontSize = $Size; $t.Foreground = Get-CachedBrush $Color; $t.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-        $mg = @($Margin -split ',' | ForEach-Object { [double]$_ })
-        $t.Margin = [System.Windows.Thickness]::new($mg[0], $mg[1], $mg[2], $mg[3])
+        if ($Margin -eq "0,0,0,0") { $t.Margin = $thZeroH }
+        else { $mg = $Margin.Split(','); $t.Margin = [System.Windows.Thickness]::new([double]$mg[0], [double]$mg[1], [double]$mg[2], [double]$mg[3]) }
         return $t
     }
     $addRun = {
         param($Block, [string]$Say, [string]$Color)
-        $r = New-Object System.Windows.Documents.Run($Say)
+        $r = [System.Windows.Documents.Run]::new($Say)
         if ($Color) { $r.Foreground = Get-CachedBrush $Color }
         [void]$Block.Inlines.Add($r)
     }
     $mkButton = {
-        param([string]$Label, [string]$Tip, [scriptblock]$OnClick)
-        $b = New-Object System.Windows.Controls.Button
+        param([string]$Label, [string]$Tip, [string]$Action, [string]$Side = "")
+        $b = [System.Windows.Controls.Button]::new()
         $b.Content = $Label; $b.Height = 26; $b.FontSize = 11.5; $b.ToolTip = $Tip
-        $b.Padding = [System.Windows.Thickness]::new(12, 0, 12, 0); $b.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
-        $b.Tag = [PSCustomObject]@{ View = $View; Row = $Row }
-        $b.Add_Click($OnClick)
+        $b.Padding = $thBtnPad; $b.Margin = $thBtnM
+        $b.Tag = [PSCustomObject]@{ View = $View; Row = $Row; Action = $Action; Side = $Side }
         return $b
     }
-    $card = New-Object System.Windows.Controls.Border
-    $card.Background = Get-CachedBrush "#08080C"; $card.BorderBrush = Get-CachedBrush "#2D2D3A"; $card.BorderThickness = [System.Windows.Thickness]::new(1)
-    $card.CornerRadius = [System.Windows.CornerRadius]::new(8); $card.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10); $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
-    $dock = New-Object System.Windows.Controls.DockPanel
-    $buttons = New-Object System.Windows.Controls.StackPanel
+    $card = [System.Windows.Controls.Border]::new()
+    $card.Background = Get-CachedBrush "#08080C"; $card.BorderBrush = Get-CachedBrush "#2D2D3A"; $card.BorderThickness = $th1H
+    $card.CornerRadius = $cr8H; $card.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10); $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
+    $dock = [System.Windows.Controls.DockPanel]::new()
+    $buttons = [System.Windows.Controls.StackPanel]::new()
     $buttons.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $buttons.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
-    $rightSide = New-Object System.Windows.Controls.StackPanel
+    $rightSide = [System.Windows.Controls.StackPanel]::new()
     $rightSide.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
     [void]$rightSide.Children.Add($buttons)
     [System.Windows.Controls.DockPanel]::SetDock($rightSide, [System.Windows.Controls.Dock]::Right)
     [void]$dock.Children.Add($rightSide)
-    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp = [System.Windows.Controls.StackPanel]::new()
     [void]$dock.Children.Add($sp)
 
     $f = $Row.Frames
@@ -61548,6 +63533,7 @@ function Add-DpcHistoryCard {
         @($Row.Time, $(if ($Row.Runs -gt 1) { "$($Row.Runs) runs of $($Row.Seconds) s" } else { "$($Row.Seconds) s" }), $(if ($Row.Driver -and $Row.Driver -ne "unknown") { "driver $($Row.Driver)" }), $(if ($Row.ZeroHook) { "ZeroHook $($Row.ZeroHook)" }) | Where-Object { $_ }) -join "  |  "
     }
     [void]$sp.Children.Add($meta)
+    $edit = $null; $pair = $null; $sides = $null; $sideBtns = [System.Collections.Generic.List[object]]::new()
     if ($Row.Problem) {
         $why = & $mkText "#FBBF24" 11.5 "0,5,0,0"
         $why.Text = $Row.Problem; $why.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -61569,11 +63555,11 @@ function Add-DpcHistoryCard {
         & $addRun $lat $Row.Cards.Timer $Row.Cards.TimerBrush
         [void]$sp.Children.Add($lat)
 
-        $box = New-Object System.Windows.Controls.Grid
+        $box = [System.Windows.Controls.Grid]::new()
         $box.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
-        $col = New-Object System.Windows.Controls.ColumnDefinition; $col.MaxWidth = 520
+        $col = [System.Windows.Controls.ColumnDefinition]::new(); $col.MaxWidth = 520
         [void]$box.ColumnDefinitions.Add($col)
-        $edit = New-Object System.Windows.Controls.TextBox
+        $edit = [System.Windows.Controls.TextBox]::new()
         $edit.Height = 26; $edit.FontSize = 11.5; $edit.MaxLength = $Script:DpcHistoryKeep.NoteLength; $edit.Text = $Row.Note
         $edit.ToolTip = "Your note for this check. A check with a note is kept until you delete it."
         $hint = & $mkText "#8E8E9C" 11.5 "19,0,10,0"
@@ -61587,44 +63573,33 @@ function Add-DpcHistoryCard {
         [void]$sp.Children.Add($box)
         [void]$View.NoteBoxes.Add($edit)
 
-        $open = & $mkButton "Open" "Show this check's whole report again" { param($s, $e) $s.Tag.View.Open = $s.Tag.Row.File; $s.Tag.View.Window.Close() }
+        $open = & $mkButton "Open" "Show this check's whole report again" "Open"
         $open.Background = Get-CachedBrush "#0D1722"; $open.BorderBrush = Get-CachedBrush "#1E4361"; $open.Foreground = Get-CachedBrush "#BAE6FD"
         [void]$buttons.Children.Add($open)
-        $pair = & $mkButton "Compare" "Click this on two checks: the tab then shows the later one against the earlier one" { param($s, $e) Set-DpcHistoryPair -View $s.Tag.View -Row $s.Tag.Row }
+        $pair = & $mkButton "Compare" "Click this on two checks: the tab then shows the later one against the earlier one" "Compare"
         [void]$buttons.Children.Add($pair); [void]$View.PairButtons.Add($pair)
         if ($Row.FrameRuns.Count -gt 0) {
-            [void]$buttons.Children.Add((& $mkButton "Export" "Save the frame times as a CSV file that CapFrameX opens$(if ($Row.FrameRuns.Count -gt 1) { ', one file per run' })" {
-                param($s, $e)
-                $said = Export-DpcFrames -Runs $s.Tag.Row.FrameRuns
-                if ($said) { Set-DpcHistoryStatus -View $s.Tag.View -Text $said.Text -Failed:(-not $said.Ok) }
-            }))
-            $sides = New-Object System.Windows.Controls.StackPanel
+            [void]$buttons.Children.Add((& $mkButton "Export" "Save the frame times as a CSV file that CapFrameX opens$(if ($Row.FrameRuns.Count -gt 1) { ', one file per run' })" "Export"))
+            $sides = [System.Windows.Controls.StackPanel]::new()
             $sides.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $sides.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right; $sides.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
             $lead = & $mkText "#8E8E9C" 11.5 "0,0,0,0"
             $lead.Text = "Compare as"; $lead.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$sides.Children.Add($lead); [void]$View.SidePanels.Add($sides)
             foreach ($sd in @("Before", "After")) {
-                $b = & $mkButton $sd "Put this check on the '$sd' side of a comparison. Each side can have more than one check." { param($s, $e) Set-DpcHistorySide -View $s.Tag.View -Row $s.Tag.Row -Side $s.Tag.Side }
-                $b.Tag | Add-Member -NotePropertyName Side -NotePropertyValue $sd
-                [void]$sides.Children.Add($b); [void]$View.SideButtons.Add($b)
+                $b = & $mkButton $sd "Put this check on the '$sd' side of a comparison. Each side can have more than one check." "Side" $sd
+                [void]$sides.Children.Add($b); [void]$View.SideButtons.Add($b); [void]$sideBtns.Add($b)
             }
             [void]$rightSide.Children.Add($sides)
         }
     }
-    $del = & $mkButton "Delete" "Delete this check from the list" {
-        param($s, $e)
-        $v = $s.Tag.View; $r = $s.Tag.Row
-        if (-not (Show-ZeroHookMessage -Title "Past checks" -Kind Danger -Heading "Delete this check?" -Text "$($r.Time)$(if ($r.Frames) { ", $($r.Frames.Game)" })$(if ($r.Note) { "`n$($r.Note)" })`n`nIts report$(if ($r.Frames) { ' and its frame times go' } else { ' goes' }). A baseline you saved from it stays." -OkText "Delete" -CancelText "Keep it")) { return }
-        if ((Remove-DpcHistoryChecks -Files @($r.File)) -gt 0) {
-            $v.Rows = @($v.Rows | Where-Object { $_.File -ne $r.File })
-            Update-DpcHistoryCards -View $v
-            Set-DpcHistoryStatus -View $v -Text "Deleted the check from $($r.Time)."
-        } else { Set-DpcHistoryStatus -View $v -Text "The check couldn't be deleted." -Failed }
-    }
+    $del = & $mkButton "Delete" "Delete this check from the list" "Delete"
     $del.Foreground = Get-CachedBrush "#FCA5A5"
     [void]$buttons.Children.Add($del)
     $card.Child = $dock
     [void]$View.Panel.Children.Add($card)
+    if ($View.PSObject.Properties['CardCache'] -and $null -ne $View.CardCache -and $Row.File) {
+        $View.CardCache[$Row.File] = [PSCustomObject]@{ Card = $card; NoteBox = $edit; PairBtn = $pair; SidePanel = $sides; SideBtns = $sideBtns.ToArray() }
+    }
 }
 
 function Set-DpcHistoryStatus {
@@ -61640,38 +63615,83 @@ function Save-DpcHistoryNoteBox {
     if ((Get-DpcHistoryText $Box.Text $Script:DpcHistoryKeep.NoteLength) -ceq $row.Note) { return }
     try {
         $row.Note = Set-DpcHistoryNote -File $row.File -Text $Box.Text
+        if ($row.PSObject.Properties['SearchBlob']) {
+            $row.SearchBlob = "$(Get-DpcHistoryTitle -Row $row) $($row.Note) $($row.Time) $($row.Driver) $(if ($row.Frames) { $row.Frames.Game })".ToLowerInvariant()
+        }
         Set-DpcHistoryStatus -View $Box.Tag.View -Text $(if ($row.Note) { "Note saved: this check is kept until you delete it." } else { "Note removed." })
     } catch { Set-DpcHistoryStatus -View $Box.Tag.View -Text "The note couldn't be saved: $($_.Exception.GetBaseException().Message)" -Failed }
 }
 
-# The list itself: the first Limit checks, with "Show more" under them
+# The list itself: the first Limit checks, with "Show more" under them (reuses cached cards across searches and Show more)
 function Update-DpcHistoryCards {
     param($View)
-    foreach ($b in $View.NoteBoxes.ToArray()) { if (@($View.Rows | Where-Object { $_.File -eq $b.Tag.Row.File }).Count -gt 0) { Save-DpcHistoryNoteBox -Box $b } }
+    $rowFileSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $bytes = [long]0
+    foreach ($r in @($View.Rows)) {
+        if ($r -and $r.File) { [void]$rowFileSet.Add([string]$r.File) }
+        if ($r) { $bytes += [long]$r.Bytes }
+    }
+    foreach ($b in $View.NoteBoxes.ToArray()) { if ($b.Tag.Row.File -and $rowFileSet.Contains([string]$b.Tag.Row.File)) { Save-DpcHistoryNoteBox -Box $b } }
     $View.NoteBoxes.Clear()
     $View.SideButtons.Clear(); $View.SidePanels.Clear(); $View.PairButtons.Clear()
     # The check chosen first may have been deleted
-    if ($View.Pair -and @($View.Rows | Where-Object { $_.File -eq $View.Pair.File }).Count -eq 0) { $View.Pair = $null }
+    if ($View.Pair -and -not $rowFileSet.Contains([string]$View.Pair.File)) { $View.Pair = $null }
+    if ($View.PSObject.Properties['CardCache'] -and $null -ne $View.CardCache -and $View.CardCache.Count -gt 0) {
+        foreach ($ck in @($View.CardCache.Keys)) { if (-not $rowFileSet.Contains([string]$ck)) { $View.CardCache.Remove($ck) } }
+    }
     $View.Panel.Children.Clear()
     $n = $View.Rows.Count
-    $bytes = [long]0
-    foreach ($r in $View.Rows) { $bytes += $r.Bytes }
-    $View.Count.Text = if ($n -eq 0) { "" } else { "$n $(if ($n -eq 1) { 'check' } else { 'checks' }), $([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.0}', [object[]]@([math]::Max(0.1, $bytes / 1MB)))) MB" }
+    $q = if ($View.PSObject.Properties['Search'] -and $View.Search) { $View.Search.Text.Trim() } else { "" }
+    $qLow = $q.ToLowerInvariant()
+    $shownList = [System.Collections.Generic.List[object]]::new()
+    if ($qLow) {
+        foreach ($r in @($View.Rows)) {
+            $blob = if ($r.PSObject.Properties['SearchBlob'] -and $r.SearchBlob) { [string]$r.SearchBlob }
+                    else { "$(Get-DpcHistoryTitle -Row $r) $($r.Note) $($r.Time) $($r.Driver) $(if ($r.Frames) { $r.Frames.Game })".ToLowerInvariant() }
+            if ($blob.Contains($qLow)) { [void]$shownList.Add($r) }
+        }
+    } else {
+        foreach ($r in @($View.Rows)) { [void]$shownList.Add($r) }
+    }
+    $sn = $shownList.Count
+    $mbStr = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.0}', [object[]]@([math]::Max(0.1, $bytes / 1MB)))
+    $View.Count.Text = if ($n -eq 0) { "" } elseif ($q) { "$sn of $n $(if ($n -eq 1) { 'check' } else { 'checks' }), $mbStr MB" } else { "$n $(if ($n -eq 1) { 'check' } else { 'checks' }), $mbStr MB" }
     $View.Clear.IsEnabled = ($n -gt 0)
     if ($n -eq 0) {
         Update-DpcHistorySides -View $View
-        $t = New-Object System.Windows.Controls.TextBlock
+        $t = [System.Windows.Controls.TextBlock]::new()
         $t.Text = "No past checks yet. Each FPS & Latency Check you finish will be listed here."
         $t.FontSize = 12.5; $t.Foreground = Get-CachedBrush "#B4B4C2"; $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.Margin = [System.Windows.Thickness]::new(6, 4, 6, 4)
         [void]$View.Panel.Children.Add($t)
         return
     }
-    foreach ($r in @($View.Rows | Select-Object -First $View.Limit)) { Add-DpcHistoryCard -View $View -Row $r }
-    if ($n -gt $View.Limit) {
-        $b = New-Object System.Windows.Controls.Button
-        $b.Content = "Show more (+$([math]::Min(30, $n - $View.Limit)))"; $b.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center; $b.Margin = [System.Windows.Thickness]::new(0, 2, 0, 4)
-        $b.Tag = $View
-        $b.Add_Click({ param($s, $e) $s.Tag.Limit += 30; Update-DpcHistoryCards -View $s.Tag })
+    if ($sn -eq 0) {
+        Update-DpcHistorySides -View $View
+        $t = [System.Windows.Controls.TextBlock]::new()
+        $t.Text = "No past checks match '$q'."
+        $t.FontSize = 12.5; $t.Foreground = Get-CachedBrush "#B4B4C2"; $t.TextWrapping = [System.Windows.TextWrapping]::Wrap; $t.Margin = [System.Windows.Thickness]::new(6, 4, 6, 4)
+        [void]$View.Panel.Children.Add($t)
+        return
+    }
+    $hasCache = ($View.PSObject.Properties['CardCache'] -and $null -ne $View.CardCache)
+    $lim = [math]::Min($sn, [int]$View.Limit)
+    for ($i = 0; $i -lt $lim; $i++) {
+        $r = $shownList[$i]
+        if ($hasCache -and $r.File -and $View.CardCache.ContainsKey($r.File)) {
+            $ce = $View.CardCache[$r.File]
+            [void]$View.Panel.Children.Add($ce.Card)
+            if ($ce.NoteBox)   { [void]$View.NoteBoxes.Add($ce.NoteBox) }
+            if ($ce.PairBtn)   { [void]$View.PairButtons.Add($ce.PairBtn) }
+            if ($ce.SidePanel) { [void]$View.SidePanels.Add($ce.SidePanel) }
+            foreach ($sb in @($ce.SideBtns)) { [void]$View.SideButtons.Add($sb) }
+        } else {
+            Add-DpcHistoryCard -View $View -Row $r
+        }
+    }
+    if ($sn -gt $View.Limit) {
+        $b = [System.Windows.Controls.Button]::new()
+        $b.Content = "Show more (+$([math]::Min(30, $sn - $View.Limit)))"; $b.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center; $b.Margin = [System.Windows.Thickness]::new(0, 2, 0, 4)
+        $b.Tag = [PSCustomObject]@{ View = $View; Action = "ShowMore" }
         [void]$View.Panel.Children.Add($b)
     }
     Update-DpcHistorySides -View $View
@@ -61990,24 +64010,31 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     <Grid Margin="20,16,20,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+        <DockPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock x:Name="TxtHistCount" DockPanel.Dock="Right" FontSize="12" Foreground="#B4B4C2" VerticalAlignment="Bottom" Margin="16,0,0,0"/>
             <StackPanel>
                 <TextBlock Text="Past checks" FontSize="18" FontWeight="Bold" Foreground="#FFFFFF"/>
                 <TextBlock Text="The FPS &amp; Latency Checks you finished, kept on this PC only. 'Open' shows a check's whole report again, compared with your baseline. Click 'Compare' on two of them to see the later one against the earlier one."
-                           FontSize="12" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                           FontSize="12" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,4,0,0"/>
             </StackPanel>
         </DockPanel>
-        <Border Grid.Row="1" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="10,10,6,2">
+        <Grid Grid.Row="1" Margin="0,0,0,10">
+            <TextBox x:Name="TxtHistSearch" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
+                     ToolTip="Filter past checks by game name, note, date or driver version (Ctrl+F)"/>
+            <TextBlock x:Name="TxtHistSearchHint" Text="Filter by game, note, date or driver..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
+            <Button x:Name="BtnHistSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear filter"/>
+        </Grid>
+        <Border Grid.Row="2" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="10,10,6,2">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel x:Name="PnlHist" Margin="0,0,4,0"/>
             </ScrollViewer>
         </Border>
-        <Border x:Name="BarHistSides" Grid.Row="2" Visibility="Collapsed" Background="#0D1722" BorderBrush="#1E4361" BorderThickness="1" CornerRadius="8" Padding="14,8" Margin="0,10,0,0">
+        <Border x:Name="BarHistSides" Grid.Row="3" Visibility="Collapsed" Background="#0D1722" BorderBrush="#1E4361" BorderThickness="1" CornerRadius="8" Padding="14,8" Margin="0,10,0,0">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
                     <Button x:Name="BtnHistSidesGo" Content="Compare" Height="28" Padding="14,0" Background="#12344C" BorderBrush="#38BDF8" Foreground="#FFFFFF"
@@ -62019,7 +64046,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 <TextBlock x:Name="TxtHistSides" FontSize="12" Foreground="#BAE6FD" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             </DockPanel>
         </Border>
-        <DockPanel Grid.Row="3" Margin="0,12,0,0" LastChildFill="True">
+        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
                 <Button x:Name="BtnHistFolder" Content="Open folder" Height="32" Padding="12,0" Margin="0,0,8,0"/>
                 <Button x:Name="BtnHistClear" Content="Delete all" Height="32" Padding="12,0" Margin="0,0,8,0" Foreground="#FCA5A5" IsEnabled="False"/>
@@ -62039,7 +64066,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $view = [PSCustomObject]@{
         Window = $win; Panel = $win.FindName("PnlHist"); Count = $win.FindName("TxtHistCount"); Status = $win.FindName("TxtHistStatus"); Clear = $win.FindName("BtnHistClear")
+        Search = $win.FindName("TxtHistSearch"); SearchHint = $win.FindName("TxtHistSearchHint"); SearchClear = $win.FindName("BtnHistSearchClear")
         Rows = @(); Limit = 30; NoteBoxes = [System.Collections.Generic.List[object]]::new(); Open = ""
+        CardCache = @{}; SearchTimer = $null
         # Two checks against each other: the one chosen first (Pair), and what to open the second one with (With)
         Pair = $null; With = ""; PairButtons = [System.Collections.Generic.List[object]]::new()
         # Several on each side
@@ -62047,6 +64076,101 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         CompareBar = $win.FindName("BarHistSides"); CompareText = $win.FindName("TxtHistSides"); CompareGo = $win.FindName("BtnHistSidesGo"); CompareMany = $win.FindName("BtnHistSidesMany")
     }
     $win.Tag = $view
+    $view.Panel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        $btn = $e.OriginalSource
+        while ($btn -and -not ($btn -is [System.Windows.Controls.Button])) {
+            $btn = [System.Windows.Media.VisualTreeHelper]::GetParent($btn)
+        }
+        if (-not $btn -or -not $btn.Tag -or -not $btn.Tag.PSObject.Properties['Action']) { return }
+        $tg = $btn.Tag
+        $v = $tg.View; $r = $tg.Row
+        switch ($tg.Action) {
+            "Open" {
+                $e.Handled = $true
+                $v.Open = $r.File; $v.Window.Close()
+            }
+            "Compare" {
+                $e.Handled = $true
+                Set-DpcHistoryPair -View $v -Row $r
+            }
+            "Export" {
+                $e.Handled = $true
+                $said = Export-DpcFrames -Runs $r.FrameRuns
+                if ($said) { Set-DpcHistoryStatus -View $v -Text $said.Text -Failed:(-not $said.Ok) }
+            }
+            "Side" {
+                $e.Handled = $true
+                Set-DpcHistorySide -View $v -Row $r -Side $tg.Side
+            }
+            "Delete" {
+                $e.Handled = $true
+                if (-not (Show-ZeroHookMessage -Title "Past checks" -Kind Danger -Heading "Delete this check?" -Text "$($r.Time)$(if ($r.Frames) { ", $($r.Frames.Game)" })$(if ($r.Note) { "`n$($r.Note)" })`n`nIts report$(if ($r.Frames) { ' and its frame times go' } else { ' goes' }). A baseline you saved from it stays." -OkText "Delete" -CancelText "Keep it")) { return }
+                if ((Remove-DpcHistoryChecks -Files @($r.File)) -gt 0) {
+                    $v.Rows = @($v.Rows | Where-Object { $_.File -ne $r.File })
+                    Update-DpcHistoryCards -View $v
+                    Set-DpcHistoryStatus -View $v -Text "Deleted the check from $($r.Time)."
+                } else { Set-DpcHistoryStatus -View $v -Text "The check couldn't be deleted." -Failed }
+            }
+            "ShowMore" {
+                $e.Handled = $true
+                $v.Limit += 30
+                Update-DpcHistoryCards -View $v
+            }
+        }
+    })
+    $histSearchTimer = [System.Windows.Threading.DispatcherTimer]::new()
+    $histSearchTimer.Interval = [TimeSpan]::FromMilliseconds(25)
+    $histSearchTimer.Tag = $view
+    $histSearchTimer.Add_Tick({
+        param($s, $e)
+        $s.Stop()
+        $v = $s.Tag
+        if (-not $v -or -not $v.Window.IsLoaded) { return }
+        $v.Limit = 30
+        Update-DpcHistoryCards -View $v
+    })
+    $view.SearchTimer = $histSearchTimer
+    if ($view.Search) {
+        $view.Search.Tag = $view
+        $view.Search.Add_TextChanged({
+            param($s)
+            $v = $s.Tag
+            $emp = [string]::IsNullOrEmpty($s.Text)
+            if ($v.SearchHint)  { $v.SearchHint.Visibility  = if ($emp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            if ($v.SearchClear) { $v.SearchClear.Visibility = if ($emp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+            if ($v.SearchTimer) { $v.SearchTimer.Stop() }
+            if ($v.Rows.Count -gt 0 -or -not $emp) {
+                if ($v.Rows.Count -le 20 -or $emp) {
+                    $v.Limit = 30
+                    Update-DpcHistoryCards -View $v
+                } else {
+                    $v.SearchTimer.Start()
+                }
+            }
+        })
+    }
+    if ($view.SearchClear) {
+        $view.SearchClear.Tag = $view
+        $view.SearchClear.Add_Click({
+            param($s)
+            $v = $s.Tag
+            if ($v.SearchTimer) { $v.SearchTimer.Stop() }
+            if ($v.Search) { $v.Search.Text = ""; [void]$v.Search.Focus() }
+        })
+    }
+    $win.Add_PreviewKeyDown({
+        param($s, $ev)
+        $v = $s.Tag
+        if (-not $v -or -not $v.Search) { return }
+        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control) {
+            [void]$v.Search.Focus(); $v.Search.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and -not [string]::IsNullOrEmpty($v.Search.Text)) {
+            if ($v.SearchTimer) { $v.SearchTimer.Stop() }
+            $v.Search.Text = ""
+            $ev.Handled = $true
+        }
+    })
     $view.CompareGo.Tag = $view
     $view.CompareGo.Add_Click({ param($s, $e) Start-DpcSidesComparison -View $s.Tag })
     $sidesOff = $win.FindName("BtnHistSidesClear")
@@ -62080,18 +64204,65 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         Update-DpcHistoryCards -View $v
         Set-DpcHistoryStatus -View $v -Text "Deleted $gone $(if ($gone -eq 1) { 'check' } else { 'checks' })$(if ($v.Rows.Count -gt 0) { ", $($v.Rows.Count) couldn't be deleted" })." -Failed:($v.Rows.Count -gt 0)
     })
-    $win.Add_Closing({ param($s, $e) foreach ($b in $s.Tag.NoteBoxes.ToArray()) { Save-DpcHistoryNoteBox -Box $b } })
+    $win.Add_Closing({
+        param($s, $e)
+        if ($s.Tag.SearchTimer) { try { $s.Tag.SearchTimer.Stop() } catch { } }
+        foreach ($b in $s.Tag.NoteBoxes.ToArray()) { Save-DpcHistoryNoteBox -Box $b }
+    })
     $view.Count.Text = "Loading..."
     Register-ModalDeferredLoad -ModalWindow $win -Context "Load past checks" -Action {
-        Start-UiAsyncJob -Slot "DpcHistoryList" -TimeoutMs 60000 -ArgumentList @([string[]]@(Get-DpcHistoryFiles), '^summary\.json$', 60000) -State $view -Work $Script:DpcHistoryRead -OnComplete {
+        $allFiles = [string[]]@(Get-DpcHistoryFiles)
+        if ($null -eq $Script:DpcHistorySummaryCache) { $Script:DpcHistorySummaryCache = @{} }
+        $fileStamps = @{}
+        $missFiles = [System.Collections.Generic.List[string]]::new()
+        foreach ($f in $allFiles) {
+            $stamp = ""
+            try {
+                $fi = [System.IO.FileInfo]::new($f)
+                if ($fi.Exists) {
+                    $np = [System.IO.Path]::ChangeExtension($f, ".txt")
+                    $ns = "0"
+                    if ([System.IO.File]::Exists($np)) { $nfi = [System.IO.FileInfo]::new($np); $ns = "$($nfi.Length):$($nfi.LastWriteTimeUtc.Ticks)" }
+                    $stamp = "$f|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|$ns"
+                }
+            } catch { }
+            $fileStamps[$f] = $stamp
+            if (-not $stamp -or -not $Script:DpcHistorySummaryCache.ContainsKey($stamp)) { [void]$missFiles.Add($f) }
+        }
+        if ($missFiles.Count -eq 0) {
+            if (-not $view.Window.IsLoaded) { return }
+            $view.Rows = @(foreach ($f in $allFiles) {
+                $sk = $fileStamps[$f]
+                if ($sk -and $Script:DpcHistorySummaryCache.ContainsKey($sk)) {
+                    $cp = $Script:DpcHistorySummaryCache[$sk].PSObject.Copy(); $cp.Side = ""; $cp
+                }
+            })
+            Update-DpcHistoryCards -View $view
+            return
+        }
+        Start-UiAsyncJob -Slot "DpcHistoryList" -TimeoutMs 60000 -ArgumentList @([string[]]$missFiles.ToArray(), '^summary\.json$', 60000) -State ([PSCustomObject]@{ View = $view; AllFiles = $allFiles; Stamps = $fileStamps }) -Work $Script:DpcHistoryRead -OnComplete {
             param($out, $st)
-            if (-not $st.Window.IsLoaded) { return }
-            $st.Rows = @(foreach ($r in $out) { if ($r) { ConvertTo-DpcHistoryRow -Read $r } })
-            Update-DpcHistoryCards -View $st
+            if (-not $st.View.Window.IsLoaded) { return }
+            if ($null -eq $Script:DpcHistorySummaryCache) { $Script:DpcHistorySummaryCache = @{} }
+            $freshByFile = @{}
+            foreach ($r in @($out)) {
+                if (-not $r) { continue }
+                $row = ConvertTo-DpcHistoryRow -Read $r
+                $freshByFile[$row.File] = $row
+                $sk = $st.Stamps[$row.File]
+                if ($sk -and -not $row.Problem) { $Script:DpcHistorySummaryCache[$sk] = $row }
+            }
+            $st.View.Rows = @(foreach ($f in @($st.AllFiles)) {
+                if ($freshByFile.ContainsKey($f)) { $freshByFile[$f] }
+                elseif ($st.Stamps[$f] -and $Script:DpcHistorySummaryCache.ContainsKey($st.Stamps[$f])) {
+                    $cp = $Script:DpcHistorySummaryCache[$st.Stamps[$f]].PSObject.Copy(); $cp.Side = ""; $cp
+                }
+            })
+            Update-DpcHistoryCards -View $st.View
         } -OnError {
             param($err, $st)
-            $st.Count.Text = ""
-            Set-DpcHistoryStatus -View $st -Text "The past checks couldn't be read: $err" -Failed
+            $st.View.Count.Text = ""
+            Set-DpcHistoryStatus -View $st.View -Text "The past checks couldn't be read: $err" -Failed
         }
     }
     [void]$win.ShowDialog()
@@ -62711,7 +64882,7 @@ function Complete-DpcLatencyCapture {
 
             if ($tRes -and $tRes.Count -gt 0) {
                 $TxtDpcCardTimer.Text = ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:0} us / {1:0.00} ms", [object[]]@($tRes.P99ExtraUs, ($tRes.WorstExtraUs / 1000.0))))
-                $TxtDpcCardTimer.Foreground = (Get-CachedBrush (Get-DpcTimerSeverity -TimerResult $tRes).Brush)
+                $TxtDpcCardTimer.Foreground = (Get-CachedBrush (Get-DpcTimerSeverity -TimerResult $tRes -GameOpen:($gamesOpen.Count -gt 0)).Brush)
                 [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1.25 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
                 $resPart = if ($tRes.TimerResMs -gt 0) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "  |  System timer res: {0:0.000} ms", [object[]]@($tRes.TimerResMs)) } else { "" }
                 if ($timerTweak -and $timerTweak.GlobalOverride) { $resPart += "  |  GlobalTimerResolutionRequests: 1" }
@@ -62835,8 +65006,13 @@ function Complete-DpcLatencyCapture {
                 try { $drvNote = [string](Get-DeviceDriverHealthSummary -Devices @($res.ProblemDevices) -Available ([bool]$res.ProblemDevicesOk) -AmdState $amdDpcSt).DpcNote } catch { }
             }
 
+            $pinLostNote = ""
+            if ($res.PSObject.Properties['PinSnapshot'] -and $res.PinSnapshot -and (Get-Command -Name 'Get-DpcLostPinsNote' -ErrorAction SilentlyContinue)) {
+                try { $pinLostNote = [string](Get-DpcLostPinsNote -Snapshot $res.PinSnapshot) } catch { $pinLostNote = "" }
+            }
+
             [void]$lines.Add("")
-            [void]$lines.Add((Format-DpcDiagnosisSummary -EtlResult $etlRes -TimerResult $tRes -CpuRows $cpuRows -TimerTweakInfo $timerTweak -KernelLoggerNote $klNote -RunningGames $gamesOpen -DriverNote $drvNote -PowerStatus $pwrStatus -VbsInfo $vbsInfo -FrameNotes $frameNotes -GameSmooth:$gameSmooth))
+            [void]$lines.Add((Format-DpcDiagnosisSummary -EtlResult $etlRes -TimerResult $tRes -CpuRows $cpuRows -TimerTweakInfo $timerTweak -KernelLoggerNote $klNote -RunningGames $gamesOpen -DriverNote $drvNote -PowerStatus $pwrStatus -VbsInfo $vbsInfo -FrameNotes $frameNotes -GameSmooth:$gameSmooth -PinLostNote $pinLostNote))
 
             $ctx.BaseReportText = ($lines -join "`r`n")
             $ctx.PastCheck = ""; $ctx.Versus = $null
@@ -62867,16 +65043,18 @@ function Complete-DpcLatencyCapture {
             if ($BtnDpcSaveBaseline) { $BtnDpcSaveBaseline.IsEnabled = $true }
             $TxtDpcStatus.Text = "Done. Click 'Save as baseline' before changing drivers, or 'Share' for a picture of it."
             $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
-            # The hotkey was probably pressed in a game that ZeroHook doesn't know
+            if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = $null }
+            # The hotkey was probably pressed on the desktop or inside a non-game window
             if ($ctx.UserStarted -and $ctx.ByHotkey -and @($gamesOpen).Count -eq 0) {
-                $TxtDpcStatus.Text = "Done, but without frame times: no game from your game list was open."
+                $TxtDpcStatus.Text = "Done, but without frame times: no game was open."
                 $TxtDpcStatus.Foreground = (Get-CachedBrush "#FBBF24")
+                if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = "Press the hotkey while your game is the window in front, or add a non-store game under More > Game Mode list so Start check detects it too." }
             }
             Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check completed: duration=$($st.Seconds)s | gpu=$($gpuInfo.Summary) | trace=$(if ($traceUsed) { $traceUsed } else { 'none' })$(if ($etlRes -and $etlRes.PSObject.Properties['Windowed'] -and $etlRes.Windowed) { " (counted {0:0.0} s of {1:0.0} s traced)" -f $etlRes.SpanSeconds, $etlRes.TraceSpanSeconds })$(if ($etlRes -and $etlRes.PSObject.Properties['EventsLost'] -and ($etlRes.EventsLost -gt 0 -or $etlRes.BuffersLost -gt 0)) { " | lost=$($etlRes.EventsLost)ev/$($etlRes.BuffersLost)buf" })$(if ($etlRes -and $etlRes.PSObject.Properties['SkippedOver1s'] -and $etlRes.SkippedOver1s -gt 0) { " | over1s=$($etlRes.SkippedOver1s)" }) | timer=$($TxtDpcCardTimer.Text) | worstDriver=$($TxtDpcCardDriver.Text) | busiestCpu=$($TxtDpcCardCpu.Text)$(if ($gamesOpen.Count -gt 0) { " | games open=$($gamesOpen.Count)" })$(if ($frameRec) { " | $(Format-DpcFrameLogText -Record $frameRec)" })$(if ([int]$ctx.SeriesRuns -gt 1) { " | run $([int]$ctx.SeriesIndex) of $([int]$ctx.SeriesRuns)" })"
             # This run's results: a series of runs keeps them for its report (Step-DpcLatencySeries)
             $ctx.LastRunData = [PSCustomObject]@{
                 Stamp = $runStamp; Seconds = [int]$st.Seconds; TimerResult = $tRes; CpuRows = $cpuRows; EtlResult = $etlRes
-                HadTrace = $hadTrace; TraceUsed = $traceUsed; Games = @($gamesOpen); KernelLoggerNote = $klNote; DriverNote = $drvNote
+                HadTrace = $hadTrace; TraceUsed = $traceUsed; Games = @($gamesOpen); KernelLoggerNote = $klNote; DriverNote = $drvNote; PinLostNote = $pinLostNote
                 PowerStatus = $pwrStatus; VbsInfo = $vbsInfo; OsLineFull = $osLineFull
                 GpuInfo = $gpuInfo; SysInfo = $sysInfo; BaseReportText = $ctx.BaseReportText; Snapshot = $ctx.LastSnapshot; Cards = (Get-DpcCardState); NetRssLines = @($rssLines)
                 Frames = $frameRec; FrameRun = $frameRun; Pins = $pins; TimerHolders = $timerHolders; Cost = $runCost
@@ -62906,7 +65084,10 @@ function Complete-DpcLatencyCapture {
             $BtnDpcStart.IsEnabled = $true
             $CmbDpcSeconds.IsEnabled = $true
             # A series of runs keeps the screen on until it ends (Complete-DpcLatencySeries)
-            if ([int]$ctx.SeriesRuns -le 1) { Set-DpcKeepAwake -On $false }
+            if ([int]$ctx.SeriesRuns -le 1) {
+                $Script:DpcHotkeyFallbackTarget = $null
+                Set-DpcKeepAwake -On $false
+            }
             Update-DpcStartButton
             if (-not $baselineUiUpdated) { try { Update-DpcBaselineUi } catch { } }
         }
@@ -62940,6 +65121,7 @@ function Complete-DpcLatencyCapture {
         }
         $ctx.TraceTool = ""; $ctx.EtlPath = ""; $ctx.WprpPath = ""; $ctx.Phase = ""; $ctx.Running = $false
         $ctx.Frames = $null; $ctx.FramesOn = $false
+        if ([int]$ctx.SeriesRuns -le 1) { $Script:DpcHotkeyFallbackTarget = $null }
         Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "Async FPS & Latency Check completion failed: $err"
         if (-not $Script:WindowClosed) {
             $TxtDpcStatus.Text = "Failed: $err"
@@ -62964,6 +65146,7 @@ function Complete-DpcLatencyCapture {
         if ($dpcState.StopWatch) { try { $dpcState.StopWatch.Stop() } catch { } }
         if ($snapA) { try { $snapA.Dispose() } catch { } }
         Stop-ActiveDpcTrace -SaveEtl $false
+        if ([int]$ctx.SeriesRuns -le 1) { $Script:DpcHotkeyFallbackTarget = $null }
         Invoke-DpcCue -Cue End
         [void](Write-DiagnosticError -Source "DIAG" -Context "Queue FPS & Latency Check completion" -Target "DpcLatency" -ErrorRecord $_)
         if (-not $Script:WindowClosed) {
@@ -62996,6 +65179,7 @@ function Start-DpcLatencyMeasurement {
         $Script:DpcGuidedCallback = $null
         Stop-ActiveDpcTrace -SaveEtl $false
         if ($dpcCtx) { $dpcCtx.Running = $false }
+        if ($dpcCtx -and [int]$dpcCtx.SeriesRuns -le 1) { $Script:DpcHotkeyFallbackTarget = $null }
         Invoke-DpcCue -Cue End
         if (-not $Script:WindowClosed) {
             if ($dpcCtx -and $dpcCtx.CardsBefore) { Set-DpcCardState -State $dpcCtx.CardsBefore; $dpcCtx.CardsBefore = $null }
@@ -63399,16 +65583,16 @@ function New-DpcCueSound {
 $Script:DpcCuePlayers = $null
 function Initialize-DpcCues {
     if ($Script:DpcCuePlayers) { return }
-    try { $Script:DpcCuePlayers = @{ Start = (New-DpcCueSound -Tones @(784.0, 1174.7)); End = (New-DpcCueSound -Tones @(1174.7, 784.0)); No = (New-DpcCueSound -Tones @(392.0) -PerTone 6174) } } catch { }
+    try { $Script:DpcCuePlayers = @{ Start = (New-DpcCueSound -Tones @(784.0, 1174.7)); End = (New-DpcCueSound -Tones @(1174.7, 784.0)); No = (New-DpcCueSound -Tones @(392.0) -PerTone 6174); Key = (New-DpcCueSound -Tones @(587.3) -PerTone 2205) } } catch { }
 }
 
 # Now: played whether or not it is still to play (the hotkey's answer)
 function Invoke-DpcCue {
-    param([ValidateSet("Start", "End", "No")][string]$Cue, [switch]$Now)
+    param([ValidateSet("Start", "End", "No", "Key")][string]$Cue, [switch]$Now)
     $ctx = $Script:DpcCtx
     $flag = "${Cue}Cue"
     if (-not $Now -and (-not $ctx -or -not $ctx.$flag)) { return }
-    if ($ctx -and $Cue -ne "No") { $ctx.$flag = $false }
+    if ($ctx -and $Cue -notin @("No", "Key")) { $ctx.$flag = $false }
     if ($Script:WindowClosed -or -not $Script:DpcCuePlayers) { return }
     try { $Script:DpcCuePlayers[$Cue].Play() } catch { }
 }
@@ -63436,7 +65620,7 @@ function Update-DpcStartButton {
         $BtnDpcStart.ClearValue([System.Windows.FrameworkElement]::ToolTipProperty)
         $BtnDpcStart.IsEnabled = -not ($ctx -and $ctx.Running)
     }
-    foreach ($b in @($BtnDpcHistory, $BtnDpcHotkey)) { if ($b) { $b.IsEnabled = -not ($ctx -and $ctx.Running) } }
+    foreach ($b in @($BtnDpcHistory, $BtnDpcHotkey, $BtnDpcHowItWorks)) { if ($b) { $b.IsEnabled = -not ($ctx -and $ctx.Running) } }
     # "Get PresentMon" on the overview waits while a check runs
     if ($Script:PresentMonCard) { Update-PresentMonCard }
 }
@@ -63559,6 +65743,7 @@ function Start-DpcLatencySeries {
     $ctx = $Script:DpcCtx
     if (-not $ctx -or $ctx.Running) { return }
     if ($Runs -lt 1) { $Runs = 1 }
+    if (-not $Hotkey) { $Script:DpcHotkeyFallbackTarget = $null }
     $ctx.ByHotkey = [bool]$Hotkey
     $ctx.CardsBefore = Get-DpcCardState
     if ($Runs -eq 1) {
@@ -63574,6 +65759,7 @@ function Start-DpcLatencySeries {
     $okFirst = Start-DpcLatencyCheckRun -Seconds $Seconds -OnComplete $Script:DpcSeriesStep -UserStarted -SeriesRun
     if (-not $okFirst) {
         # Not started (the status line says why): nothing of the series stays
+        $Script:DpcHotkeyFallbackTarget = $null
         $ctx.SeriesRuns = 1; $ctx.SeriesIndex = 1; $ctx.SeriesRecords = $null; $ctx.SeriesStop = $false
         $TxtDpcOutput.Text = $prevOutput
         if (Get-Command -Name 'Update-DpcOverviewDisplay' -ErrorAction SilentlyContinue) { Update-DpcOverviewDisplay -Text $prevOutput }
@@ -63712,8 +65898,11 @@ function Complete-DpcLatencySeries {
                 $TxtDpcStatus.Text = "Done: $($recs.Count) runs of $secs s. Click 'Save as baseline' before changing drivers."
             }
             $noGame = (-not $Problem -and -not $isStopped -and $ctx.ByHotkey -and @($recs | Where-Object { @($_.Games).Count -gt 0 }).Count -eq 0)
-            if ($noGame) { $TxtDpcStatus.Text = "Done: $($recs.Count) runs of $secs s, but without frame times: no game from your game list was open." }
-            elseif ($ctx.SeriesFor -and -not $Problem -and -not $isStopped) { $TxtDpcStatus.Text = "Done: $($recs.Count) runs of $secs s. The test's next step is on the Interrupt Affinity tab." }
+            if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = $null }
+            if ($noGame) {
+                $TxtDpcStatus.Text = "Done: $($recs.Count) runs of $secs s, but without frame times: no game was open."
+                if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = "Press the hotkey while your game is the window in front, or add a non-store game under More > Game Mode list so Start check detects it too." }
+            } elseif ($ctx.SeriesFor -and -not $Problem -and -not $isStopped) { $TxtDpcStatus.Text = "Done: $($recs.Count) runs of $secs s. The test's next step is on the Interrupt Affinity tab." }
             $TxtDpcStatus.Foreground = Get-CachedBrush $(if ($Problem -or $isStopped -or $noGame) { "#FBBF24" } else { "#4ADE80" })
             Save-DpcHistoryCheck
             Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check runs completed: runs=$($recs.Count) of $wanted x ${secs}s | timer=$($TxtDpcCardTimer.Text) | worstDriver=$($TxtDpcCardDriver.Text) | busiestCpu=$($TxtDpcCardCpu.Text)$(if ($isStopped) { ' | stopped' })$(if ($Problem) { ' | ended early' })"
@@ -63756,6 +65945,7 @@ function Complete-DpcLatencySeries {
             $TxtDpcStatus.Foreground = Get-CachedBrush "#F87171"
         }
     } finally {
+        $Script:DpcHotkeyFallbackTarget = $null
         $ctx.SeriesRuns = 1; $ctx.SeriesIndex = 1; $ctx.SeriesRecords = $null; $ctx.SeriesStop = $false
         $ctx.CardsBefore = $null; $ctx.LastRunData = $null
         $testPart = [string]$ctx.SeriesFor; $ctx.SeriesFor = ""
@@ -63843,6 +66033,14 @@ function Get-DpcHotkeyText {
     return $(if ($hk) { $hk.Text } else { $Script:DpcHotkeyDefault })
 }
 
+# Seconds to wait after the hotkey before recording starts: 0 (instant, default) or 3 (time to return hands to mouse/keyboard)
+function Get-DpcHotkeyDelaySeconds {
+    $s = Read-ZeroHookSettings
+    if (-not $s -or -not $s.PSObject.Properties['DpcHotkeyDelaySec']) { return 0 }
+    try { if ([int]$s.DpcHotkeyDelaySec -eq 3) { return 3 } } catch { }
+    return 0
+}
+
 # The hotkey for the tab's texts: "" when it is switched off or doesn't work. Word joiners (U+2060) around each "+" keep
 # it on one line.
 function Get-DpcHotkeyName {
@@ -63875,11 +66073,13 @@ function Set-DpcHotkey {
 function Update-DpcHotkeyButton {
     if (-not $BtnDpcHotkey) { return }
     $text = Get-DpcHotkeyText
+    $delay = Get-DpcHotkeyDelaySeconds
     $bad = ($text -and $Script:DpcHotkeyState -notin @("", "on", "off"))
     $BtnDpcHotkey.Content = if ($text) { "Hotkey: $text" } else { "Hotkey: off" }
     $BtnDpcHotkey.ToolTip = if (-not $text) { "Choose keys that start a check from inside a game" }
         elseif ($Script:DpcHotkeyState -eq "used") { "Another program already uses $text, so these keys don't work here. Click to choose others." }
         elseif ($bad) { "$text doesn't work ($Script:DpcHotkeyState). Click to choose other keys." }
+        elseif ($delay -gt 0) { "$text starts a check from inside a game after a ${delay}-second delay, and ends it early when you press it again. Click to change it." }
         else { "$text starts a check from inside a game, and ends it early when you press it again. Click to change it." }
     if ($bad) { $BtnDpcHotkey.Foreground = Get-CachedBrush "#FBBF24" } else { $BtnDpcHotkey.ClearValue([System.Windows.Controls.Control]::ForegroundProperty) }
 }
@@ -63925,6 +66125,7 @@ function Invoke-DpcHotkey {
         $TxtDpcStatus.Text = "The hotkey didn't start a check: $why."
         $TxtDpcStatus.Foreground = Get-CachedBrush "#FBBF24"
     } else {
+        $Script:DpcHotkeyFallbackTarget = if (Get-Command -Name 'Get-DpcHotkeyForegroundCandidate' -ErrorAction SilentlyContinue) { Get-DpcHotkeyForegroundCandidate } else { $null }
         # The tab comes to the front after the start, so that what it loads the first time waits for the check's end
         Start-DpcCheckFromTab -Hotkey
         $MainTabs.SelectedItem = $TabDpcLatency
@@ -63932,6 +66133,7 @@ function Invoke-DpcHotkey {
             Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check started with the hotkey."
             return
         }
+        $Script:DpcHotkeyFallbackTarget = $null
     }
     Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "The hotkey didn't start an FPS & Latency Check: $($TxtDpcStatus.Text)"
     Invoke-DpcCue -Cue No -Now
@@ -64040,20 +66242,34 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             </StackPanel>
         </Border>
         <Border Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,10,0,0">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Start delay" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" VerticalAlignment="Center"/>
+                    <RadioButton x:Name="RadHotkeyDelay0" GroupName="DpcHotkeyDelay" Content="Instant (default)" Margin="14,0,0,0" VerticalAlignment="Center"
+                                 ToolTip="Starts recording right away when you press the hotkey - best when hunting a live stutter."/>
+                    <RadioButton x:Name="RadHotkeyDelay3" GroupName="DpcHotkeyDelay" Content="3 seconds" Margin="14,0,0,0" VerticalAlignment="Center"
+                                 ToolTip="Plays a short tick right away, waits 3 seconds so your hands can return to your mouse and keyboard, then plays the rising beep as recording begins."/>
+                </StackPanel>
+                <TextBlock Text="3 seconds gives you time to put your hands back on your mouse and keyboard before recording begins." FontSize="11.5" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+        </Border>
+        <Border Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,10,0,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition/><RowDefinition/><RowDefinition/>
+                    <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="A rising beep" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,4"/>
-                <TextBlock Grid.Row="0" Grid.Column="1" Text="The check starts to record." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap"/>
-                <TextBlock Grid.Row="1" Text="A falling beep" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,4"/>
-                <TextBlock Grid.Row="1" Grid.Column="1" Text="It has ended, and its report is on its way." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap"/>
-                <TextBlock Grid.Row="2" Text="A low beep" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,0"/>
-                <TextBlock Grid.Row="2" Grid.Column="1" Text="Nothing was measured, or a check can't start right now." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap"/>
+                <TextBlock Grid.Row="0" Text="A short tick" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,4"/>
+                <TextBlock Grid.Row="0" Grid.Column="1" Text="With the 3-second delay: the hotkey was heard, recording starts in 3 seconds." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                <TextBlock Grid.Row="1" Text="A rising beep" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,4"/>
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="The check starts to record." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                <TextBlock Grid.Row="2" Text="A falling beep" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,4"/>
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="It has ended, and its report is on its way." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                <TextBlock Grid.Row="3" Text="A low beep" FontSize="12" FontWeight="SemiBold" Foreground="#E4E4E7" Margin="0,0,14,0"/>
+                <TextBlock Grid.Row="3" Grid.Column="1" Text="Nothing was measured, or a check can't start right now." FontSize="12" Foreground="#B4B4C2" TextWrapping="Wrap"/>
             </Grid>
         </Border>
         <Border Height="1" Background="#1F1F2B" Margin="0,14,0,12"/>
@@ -64062,7 +66278,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 <Button x:Name="BtnHotkeySave" Content="Save" Height="32" MinWidth="92" Padding="16,0" FontWeight="SemiBold" IsDefault="True" Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD"/>
                 <Button x:Name="BtnHotkeyCancel" Content="Cancel" Height="32" MinWidth="92" Padding="16,0" Margin="8,0,0,0" FontWeight="SemiBold" IsCancel="True"/>
             </StackPanel>
-            <Button x:Name="BtnHotkeyDefault" DockPanel.Dock="Left" Content="Default" Height="32" Padding="12,0" ToolTip="Back to $Script:DpcHotkeyDefault"/>
+            <Button x:Name="BtnHotkeyDefault" DockPanel.Dock="Left" Content="Default" Height="32" Padding="12,0" ToolTip="Back to $Script:DpcHotkeyDefault (instant start)"/>
             <Button x:Name="BtnHotkeyOff" DockPanel.Dock="Left" Content="Switch off" Height="32" Padding="12,0" Margin="8,0,0,0" ToolTip="No hotkey"/>
         </DockPanel>
     </StackPanel>
@@ -64075,21 +66291,29 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $view = [PSCustomObject]@{
         Window = $win; Keys = $win.FindName("TxtHotkeyKeys"); Note = $win.FindName("TxtHotkeyNote"); Save = $win.FindName("BtnHotkeySave")
-        Text = ""; Half = $false; Saved = $false
+        Delay0 = $win.FindName("RadHotkeyDelay0"); Delay3 = $win.FindName("RadHotkeyDelay3")
+        Text = ""; DelaySec = (Get-DpcHotkeyDelaySeconds); Half = $false; Saved = $false
     }
+    $view.Delay0.IsChecked = ($view.DelaySec -eq 0)
+    $view.Delay3.IsChecked = ($view.DelaySec -eq 3)
     $win.Tag = $view
     $view.Save.Tag = $view
     $view.Save.Add_Click({
         param($s, $e)
         $was = Get-DpcHotkeyText
+        $wasDelay = Get-DpcHotkeyDelaySeconds
+        $newDelay = if ($s.Tag.Delay3 -and [bool]$s.Tag.Delay3.IsChecked) { 3 } else { 0 }
+        $s.Tag.DelaySec = $newDelay
         Save-ZeroHookSetting -Name "DpcHotkey" -Value ([string]$s.Tag.Text)
+        Save-ZeroHookSetting -Name "DpcHotkeyDelaySec" -Value $newDelay
         # Set-DpcHotkey logs it when the hotkey is switched on or off; other keys only get this line
         if ($was -and $s.Tag.Text -and $was -ne $s.Tag.Text) { Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check hotkey changed from $was to $($s.Tag.Text)." }
+        if ($wasDelay -ne $newDelay) { Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check hotkey start delay changed from ${wasDelay}s to ${newDelay}s." }
         $s.Tag.Saved = $true
         $s.Tag.Window.Close()
     })
     foreach ($bn in @("BtnHotkeyDefault", "BtnHotkeyOff")) { $win.FindName($bn).Tag = $view }
-    $win.FindName("BtnHotkeyDefault").Add_Click({ param($s, $e) Set-DpcHotkeyChoice -View $s.Tag -Hotkey (ConvertTo-DpcHotkey $Script:DpcHotkeyDefault) })
+    $win.FindName("BtnHotkeyDefault").Add_Click({ param($s, $e) Set-DpcHotkeyChoice -View $s.Tag -Hotkey (ConvertTo-DpcHotkey $Script:DpcHotkeyDefault); if ($s.Tag.Delay0) { $s.Tag.Delay0.IsChecked = $true } })
     $win.FindName("BtnHotkeyOff").Add_Click({ param($s, $e) Set-DpcHotkeyChoice -View $s.Tag })
     $win.Add_PreviewKeyDown({
         param($s, $e)
@@ -64111,8 +66335,145 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         [void]$win.ShowDialog()
     } finally { Set-DpcHotkey }
     if (-not $view.Saved) { return }
-    $TxtDpcStatus.Text = if ($view.Text) { "$($view.Text) now starts a check from inside a game, and ends it early when you press it again." } else { "The hotkey is switched off." }
+    $TxtDpcStatus.Text = if ($view.Text -and $view.DelaySec -gt 0) { "$($view.Text) now starts a check from inside a game after a $($view.DelaySec)-second delay, and ends it early when you press it again." }
+        elseif ($view.Text) { "$($view.Text) now starts a check from inside a game, and ends it early when you press it again." }
+        else { "The hotkey is switched off." }
     $TxtDpcStatus.Foreground = Get-CachedBrush "#4ADE80"
+}
+
+# Read-only modal explaining FPS & Latency Check in plain English and under the hood (Present vs. Display, Flip Metering,
+# sensor-free low overhead, percentiles, kernel ETW, stutter cause matching, and Welch's t-test comparisons).
+function Show-DpcHowItWorksWindow {
+    [xml]$dpcHiwXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="How FPS &amp; Latency Check Works - ZeroHook"
+        Width="820" Height="670" MinWidth="640" MinHeight="440"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="#000000" Foreground="#E4E4E7" FontFamily="Segoe UI" UseLayoutRounding="True">
+    <Window.Resources>
+$(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
+    </Window.Resources>
+    <Grid Margin="20,16,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="How FPS &amp; Latency Check Works" FontSize="18" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock Text="Plain-English overview followed by the technical details: Present vs. Display timing, NVIDIA Flip Metering, sensor-free overhead, percentiles, kernel tracing, and statistical comparisons."
+                       FontSize="12" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="DpcHiwContentPanel" Margin="0,0,6,0"/>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="True">
+            <Button x:Name="BtnDpcHiwClose" DockPanel.Dock="Right" Content="Close" Height="32" Padding="18,0" IsCancel="True" IsDefault="True"/>
+            <TextBlock Text="Read-only info window - nothing on your PC is modified here." FontSize="11.5" Foreground="#A1A1B0" VerticalAlignment="Center"/>
+        </DockPanel>
+    </Grid>
+</Window>
+"@
+    $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $dpcHiwXaml))
+    try {
+        $wa = [System.Windows.SystemParameters]::WorkArea
+        if ($wa.Width -gt 0 -and $wa.Height -gt 0) {
+            $w.Width  = [Math]::Min(820.0, [Math]::Max(640.0, $wa.Width - 40.0))
+            $w.Height = [Math]::Min(670.0, [Math]::Max(440.0, $wa.Height - 40.0))
+        }
+    } catch { }
+    if ($Window) { $w.Owner = $Window }
+    Enable-DarkTitleBar $w
+    if ($ZeroHookLogo) { $w.Icon = $ZeroHookLogo }
+    $panel = $w.FindName("DpcHiwContentPanel")
+
+    $addCard = {
+        param([string]$Title, [string]$AccentHex, [string]$Subtitle)
+        $bd = New-Object System.Windows.Controls.Border
+        $bd.Background = Get-CachedBrush "#0F0F14"
+        $bd.BorderBrush = Get-CachedBrush "#2D2D3A"
+        $bd.BorderThickness = [System.Windows.Thickness]::new(1)
+        $bd.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $bd.Padding = [System.Windows.Thickness]::new(16, 12, 16, 12)
+        $bd.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
+        $sp = New-Object System.Windows.Controls.StackPanel
+        $h = New-Object System.Windows.Controls.TextBlock
+        $h.Text = $Title; $h.FontSize = 13.5; $h.FontWeight = [System.Windows.FontWeights]::Bold
+        $h.Foreground = Get-CachedBrush $AccentHex
+        [void]$sp.Children.Add($h)
+        if ($Subtitle) {
+            $sub = New-Object System.Windows.Controls.TextBlock
+            $sub.Text = $Subtitle; $sub.FontSize = 11.5; $sub.Foreground = Get-CachedBrush "#A1A1AA"
+            $sub.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $sub.Margin = [System.Windows.Thickness]::new(0, 3, 0, 8)
+            [void]$sp.Children.Add($sub)
+        }
+        $bd.Child = $sp
+        [void]$panel.Children.Add($bd)
+        return $sp
+    }
+
+    $addBullet = {
+        param($ParentSp, [string]$Lead, [string]$Body, [string]$LeadColor = "#F4F4F5")
+        $tb = New-Object System.Windows.Controls.TextBlock
+        $tb.FontSize = 12; $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $tb.Margin = [System.Windows.Thickness]::new(0, 0, 0, 5)
+        $r0 = New-Object System.Windows.Documents.Run("- ")
+        $r0.Foreground = Get-CachedBrush "#A1A1B0"
+        [void]$tb.Inlines.Add($r0)
+        if ($Lead) {
+            $r1 = New-Object System.Windows.Documents.Run($Lead)
+            $r1.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $r1.Foreground = Get-CachedBrush $LeadColor
+            [void]$tb.Inlines.Add($r1)
+        }
+        $r2 = New-Object System.Windows.Documents.Run($Body)
+        $r2.Foreground = Get-CachedBrush "#D4D4D8"
+        [void]$tb.Inlines.Add($r2)
+        [void]$ParentSp.Children.Add($tb)
+    }
+
+    # --- CARD 1: PLAIN-ENGLISH OVERVIEW ---
+    $c1 = & $addCard "1. Quick Overview (Plain English)" "#4ADE80" "Two modes depending on whether a game is open (store library, Windows' Game Mode list, or foreground window via hotkey) - always read-only."
+    & $addBullet $c1 "Idle desktop check: " "Leave your hands off mouse and keyboard to check Windows' timer jitter, per-CPU interrupt load, and kernel driver DPC/ISR spikes (Microsoft guidelines: DPC < 100 us, ISR < 25 us)." "#4ADE80"
+    & $addBullet $c1 "In-game check: " "Run with a game open (click Start check or press your hotkey inside the game, default $Script:DpcHotkeyDefault, with an optional 3-second start delay in Hotkey). ZeroHook measures FPS, lows, stutters, likely stutter causes, PC latency, and driver spikes together."
+    & $addBullet $c1 "Before & after comparisons: " "Save a baseline (idle and in-game baselines are stored separately) or pick two checks under Past checks > Compare to see side-by-side differences and overlaid frame-time graphs."
+
+    # --- CARD 2: PRESENT VS DISPLAY, FRAME GEN & FLIP METERING ---
+    $c2 = & $addCard "2. Frame Timing: Present vs. Display, Frame Gen & Flip Metering" "#38BDF8" "Under the hood: how ZeroHook captures frame times with Intel PresentMon."
+    & $addBullet $c2 "Captures both Present and Display levels: " "ZeroHook records with Intel's PresentMon (>= 2.4.1), which reads Windows' own ETW graphics events so every frame carries both its present time (MsBetweenPresents) and the time it reached the screen (MsBetweenDisplayChange / MsUntilDisplayed)." "#38BDF8"
+    & $addBullet $c2 "Frame Generation OFF (Present level): " "Average FPS, 1% / 0.1% lows, percentiles (P95, P1, P0.1), and the frame-time graph use present times (MsBetweenPresents), matching CapFrameX's default so results compare directly."
+    & $addBullet $c2 "Frame Generation ON (Display level): " "ZeroHook detects Frame Generation automatically from alternating sub-2 ms present gaps and switches FPS, lows, percentiles, and the graph to display times (MsBetweenDisplayChange) so generated frames count with their true on-screen pacing. The underlying Rendered FPS is shown alongside."
+    & $addBullet $c2 "NVIDIA Hardware Flip Metering: " "PresentMon >= 2.4.1 reads NVIDIA driver flip-metering data and adds it to each frame's display time - the same mechanism used by CapFrameX and NVIDIA FrameView. That is why ZeroHook requires PresentMon 2.4.1 or newer (older versions can misreport on-screen pacing with DLSS Multi Frame Generation on RTX 50 cards)."
+    & $addBullet $c2 "PC Latency (NVIDIA Reflex): " "Averages PresentMon's MsPCLatency when at least 40% of frames report Reflex markers (matching CapFrameX) and splits total latency into game, GPU, and display-pipeline parts (MsRenderPresentLatency / MsUntilDisplayed). The graph filters out random test-click phase noise using MsBetweenSimulationStart."
+
+    # --- CARD 3: LIGHTWEIGHT BY DEFAULT ---
+    $c3 = & $addCard "3. Why It Stays Lightweight (< 1% Overhead)" "#4ADE80" "Designed to measure without adding stutter or polluting your 1% lows."
+    & $addBullet $c3 "Zero hardware sensor polling during recording: " "Unlike CapFrameX's default setup (which polls GPU/CPU temperatures, clocks, power, and fan sensors in the background unless turned off), ZeroHook polls no hardware sensors while a check records and asks PresentMon for none." "#4ADE80"
+    & $addBullet $c3 "Zero DLL injection & zero kernel drivers: " "Nothing hooks DirectX or Vulkan inside your game process and no third-party kernel driver is installed, keeping anti-cheats untouched."
+    & $addBullet $c3 "Measured FPS cost: " "In a CPU-bound workload saturating every core, a check cost at most 1% average FPS (0.4% observed mean, within 0.6% chance noise) with no statistically significant impact on 1% or 0.1% lows. Every report prints its own CPU time and temporary trace size (capped at 1 GB idle / 2 GB in-game and deleted right after analysis)."
+
+    # --- CARD 4: PERCENTILES, LOWS & STUTTER MATH ---
+    $c4 = & $addCard "4. Percentiles, Lows & Stutter Math (Under the Hood)" "#A78BFA" "Exact definitions used in the FPS breakdown chart and summary."
+    & $addBullet $c4 "1% low & 0.1% low averages (CapFrameX method): " "Calculated as 1000 / mean(slowest 1% or 0.1% of frames) using MathNet R-8 quantile cutoffs - matching CapFrameX's 1% Low Average and 0.1% Low Average." "#A78BFA"
+    & $addBullet $c4 "P95, P1 & P0.1 percentiles: " "Single-frame percentile cutoffs (1000 / Quantile(frameMs, 0.05 / 0.99 / 0.999)) shown in the FPS breakdown chart alongside the low averages. Toggle FPS / ms on that card to inspect either frame rate or frame time."
+    & $addBullet $c4 "Stutter detection: " "Uses CapFrameX's moving-average formula (window = round(sqrt(meanFrameMs) * 10) frames, clamping sudden spikes at 3x the previous frame) and flags any rendered frame exceeding 2.5x that running average."
+    & $addBullet $c4 "Bottleneck (limit) detection: " "Evaluates 1-second slices (0.5 s on short runs) against GPU busy time (>= 90%, adjusting ~0.5 ms per frame when HAGS is active), CPU wait, steady FPS cap detection, and VSync / monitor refresh rate."
+
+    # --- CARD 5: KERNEL TRACE, TIMER PROBE & STUTTER CAUSES ---
+    $c5 = & $addCard "5. Kernel Trace, Timer Probe & Stutter Attribution" "#38BDF8" "How Windows' built-in ETW events tie driver spikes and background work to stutters."
+    & $addBullet $c5 "Built-in Windows Kernel Trace: " "Uses logman (falling back to wpr if the NT Kernel Logger is occupied, e.g. by GlobalLogger) recording dpc,isr,img when idle, plus process,thread,cswitch,hf,disk during in-game checks alongside a Direct3D 12 shader-compile ETW trace (ZhShaderTrace). All streams align on the same hardware QPC clock (Stopwatch.Frequency) and slice strictly to the measured window."
+    & $addBullet $c5 "Timer wake-up probe: " "Runs a 1.25 ms time-critical high-resolution timer probe (immune to 0.500 ms custom timer aliasing), opts out of Windows 11 EcoQoS background throttling with a 5-tick warm-up, and uses .NET SustainedLowLatency GC mode while excluding any ZeroHook GC pause from reported jitter."
+    & $addBullet $c5 "Nested ISR subtraction: " "When a hardware ISR preempts a long DPC on the same CPU, ZeroHook separates inclusive and exclusive driver time so a preempted driver isn't wrongly blamed."
+    & $addBullet $c5 "Stutter cause matching: " "Matches each stutter window against DX12 shader compiles (Windows does not expose DX11/Vulkan compiles to ETW), disk reads / hard page faults, other programs preempting the game, driver DPC/ISR spikes, and GPU time. A cause counts when it explains >= 30% of the frame's extra time and >= 2x its usual share outside stutters; the strongest match wins. Treat it as best fit rather than proof - re-run to confirm."
+
+    # --- CARD 6: REAL OR CHANCE COMPARISONS & PRIVACY ---
+    $c6 = & $addCard "6. Statistical Comparisons ('Real or Chance') & Privacy" "#FBBF24" "Separating real improvements from normal run-to-run variance."
+    & $addBullet $c6 "Welch's t-test + restart noise floors: " "With at least 2 runs on each side (Runs = 3 or 5, or Past checks > Several on each side), ZeroHook runs a two-sided Welch's t-test at 95% confidence AND requires the shift to beat natural game-restart variance floors: 2% average FPS, 5% 1% low and PC latency, and 10% 0.1% low and stutters." "#FBBF24"
+    & $addBullet $c6 "Binary verification & local privacy: " "PresentMon downloaded through ZeroHook is verified by SHA-256 hash and Intel Authenticode signature before running. Past Checks and baselines stay strictly on your PC, and Share PNGs omit your Windows account name, PC name, and other running program names."
+
+    [void]$w.ShowDialog()
 }
 
 function Start-DpcLatencyCheckRun {
@@ -64146,6 +66507,8 @@ function Start-DpcLatencyCheckRun {
     $ctx.LastRunData = $null
     $ctx.EndedByKey = $false
     $byKey = [bool]($UserStarted -and $ctx.ByHotkey)
+    if (-not $byKey) { $Script:DpcHotkeyFallbackTarget = $null }
+    if ($TxtDpcStatus -and $TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = $null }
     # Loaded first, because it also sees the games that only give their name (a problem with it shows further down).
     # ZeroHook.exe has it built in: only the script on its own compiles it, which takes a moment the first time.
     if ($UserStarted -and -not ('ZeroHook.DpcBench.ZhFrameCapture' -as [type])) {
@@ -64199,8 +66562,10 @@ function Start-DpcLatencyCheckRun {
         }
         $ctx.Phase = "Countdown"
         # 3 seconds, or 10 before the first run with a game open: time to switch to the game. The hotkey is pressed in the
-        # game already: only the sound comes before the trace.
-        $cdSec = if ([int]$ctx.SeriesIndex -gt 1) { 3 } elseif ($byKey) { 0.8 } elseif ($ctx.Playing) { 10 } else { 3 }
+        # game already: instant (0.8 s for the sound) by default, or 3 s when configured so hands can return to mouse/keyboard.
+        $hkDelay = if ($byKey) { Get-DpcHotkeyDelaySeconds } else { 0 }
+        $cdSec = if ([int]$ctx.SeriesIndex -gt 1) { 3 } elseif ($byKey) { if ($hkDelay -gt 0) { [double]$hkDelay } else { 0.8 } } elseif ($ctx.Playing) { 10 } else { 3 }
+        if ($byKey -and [int]$ctx.SeriesIndex -le 1 -and $hkDelay -gt 0) { Invoke-DpcCue -Cue Key -Now }
         $ctx.CountdownSec = [double]$cdSec
         $ctx.CountdownEndUtc = [DateTime]::UtcNow.AddSeconds($cdSec)
         $ctx['CountdownSw'] = [System.Diagnostics.Stopwatch]::StartNew()
@@ -64220,6 +66585,7 @@ function Start-DpcLatencyCheckRun {
     } catch {
         $ctx.Running = $false
         $Script:DpcGuidedCallback = $null
+        $Script:DpcHotkeyFallbackTarget = $null
         [void](Write-DiagnosticError -Source "DIAG" -Context "Prepare FPS & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
         if ($ctx.CardsBefore) { Set-DpcCardState -State $ctx.CardsBefore; $ctx.CardsBefore = $null }
         $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)"
@@ -64286,7 +66652,14 @@ function Initialize-DpcLatencyTab {
     if ($TxtDpcStatus) {
         $TxtDpcStatus.Add_ToolTipOpening({
             param($s, $e)
-            try { if (Test-TextBlockTextFits -TextBlock $s) { $e.Handled = $true } } catch { }
+            try {
+                if (-not [string]::IsNullOrEmpty([string]$s.Tag)) {
+                    $s.ToolTip = "$($s.Text)`r`n$($s.Tag)"
+                    return
+                }
+                if ($s.ToolTip -is [string] -and $s.ToolTip -cne [string]$s.Text) { $s.ToolTip = [string]$s.Text }
+                if (Test-TextBlockTextFits -TextBlock $s) { $e.Handled = $true }
+            } catch { }
         })
     }
 
@@ -64375,6 +66748,8 @@ function Initialize-DpcLatencyTab {
             $BtnDpcClear.IsEnabled = $false
             if ($BtnDpcSaveBaseline) { $BtnDpcSaveBaseline.IsEnabled = $false }
             Update-DpcBaselineUi
+            $Script:DpcHotkeyFallbackTarget = $null
+            if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = $null }
             $TxtDpcStatus.Text = $Script:DpcDefaultStatusText
             $TxtDpcStatus.Foreground = (Get-CachedBrush "#38BDF8")
         })
@@ -64439,6 +66814,9 @@ function Initialize-DpcLatencyTab {
     if ($BtnDpcHotkey) {
         Update-DpcHotkeyButton
         $BtnDpcHotkey.Add_Click({ Invoke-UiAction "DPC Check: Hotkey" { if (-not $Script:DpcCtx.Running) { Show-DpcHotkeyWindow } } })
+    }
+    if ($BtnDpcHowItWorks) {
+        $BtnDpcHowItWorks.Add_Click({ Invoke-UiAction "DPC Check: How it works" { if (-not $Script:DpcCtx.Running) { Show-DpcHowItWorksWindow } } })
     }
 
     $BtnDpcSave.Add_Click({
@@ -66874,15 +69252,29 @@ function Refresh-MsiAffinityTab {
         $Script:MsiTabLoaded = $true
         try { Ensure-DisplayRefreshNative } catch { }
         $msiState = [PSCustomObject]@{ Sw = [System.Diagnostics.Stopwatch]::StartNew() }
-        Start-UiAsyncJob -Slot "Msi" -State $msiState -TimeoutMs 20000 -Work {
+        Start-UiAsyncJob -Slot "Msi" -State $msiState -TimeoutMs 20000 -ArgumentList @($Script:MsiCpuTopology) -Work {
+            param($CachedTopo)
             $ids = @()
-            $topo = $null
+            $topo = if ($null -ne $CachedTopo -and $CachedTopo.Ok) { $CachedTopo } else { $null }
             $intCaps = $null
             $usbMap = $null
             $usbPaths = $null
             $pciSnap = $null
-            if ("ZeroHook.DisplayRefreshNative" -as [type]) {
-                try { $pciSnap = [ZeroHook.DisplayRefreshNative]::GetPciInterruptSnapshot() } catch { $pciSnap = $null }
+            $drType = "ZeroHook.DisplayRefreshNative" -as [type]
+            if ($drType) {
+                $startTask = {
+                    param([type]$T, [string]$M)
+                    try {
+                        $mi = $T.GetMethod($M, [Type]::EmptyTypes)
+                        if (-not $mi) { return $null }
+                        return [System.Threading.Tasks.Task[object]]::Run([System.Delegate]::CreateDelegate([System.Func[object]], $mi))
+                    } catch { return $null }
+                }
+                $tSnap = & $startTask $drType 'GetPciInterruptSnapshot'
+                $tUsb  = & $startTask $drType 'GetUsbPeripheralMap'
+                $tTopo = if ($null -eq $topo) { & $startTask $drType 'GetCpuTopology' } else { $null }
+                if ($tSnap) { try { $pciSnap = $tSnap.GetAwaiter().GetResult() } catch { $pciSnap = $null } }
+                if ($null -eq $pciSnap) { try { $pciSnap = [ZeroHook.DisplayRefreshNative]::GetPciInterruptSnapshot() } catch { $pciSnap = $null } }
                 if ($pciSnap) {
                     $ids = @($pciSnap.PresentIds | Where-Object { $_ })
                     $intCaps = @($pciSnap.Support | Where-Object { $_ })
@@ -66892,8 +69284,10 @@ function Refresh-MsiAffinityTab {
                     try { $intCaps = @([ZeroHook.DisplayRefreshNative]::GetPciInterruptSupport()) } catch { }
                     try { $usbPaths = @([ZeroHook.DisplayRefreshNative]::GetPciUsbPaths()) } catch { }
                 }
-                try { $topo = [ZeroHook.DisplayRefreshNative]::GetCpuTopology() } catch { }
-                try { $usbMap = @([ZeroHook.DisplayRefreshNative]::GetUsbPeripheralMap()) } catch { }
+                if ($tTopo) { try { $topo = $tTopo.GetAwaiter().GetResult() } catch { } }
+                elseif ($null -eq $topo) { try { $topo = [ZeroHook.DisplayRefreshNative]::GetCpuTopology() } catch { } }
+                if ($tUsb) { try { $usbMap = @($tUsb.GetAwaiter().GetResult()) } catch { } }
+                if ($null -eq $usbMap) { try { $usbMap = @([ZeroHook.DisplayRefreshNative]::GetUsbPeripheralMap()) } catch { } }
             }
             if ($ids.Count -eq 0) {
                 try {
@@ -66949,6 +69343,7 @@ function Refresh-MsiAffinityTab {
     $msiSw.Stop()
     $totalMs = if ($PreloadMs -ge 0) { $PreloadMs + [int]$msiSw.ElapsedMilliseconds } else { [int]$msiSw.ElapsedMilliseconds }
     $Script:MsiDevices = $devs
+    if (-not $hasPreloadedDevs) { $Script:MsiDevicesAt = [DateTime]::UtcNow }
     $Script:MsiTabLoaded = $true
     $msiOnCnt = @($devs | Where-Object { $_.MsiOn }).Count
     $irqCnt = $devs.Count - $msiOnCnt
@@ -67069,51 +69464,63 @@ function Refresh-MsiAffinityTab {
     [void]$MsiPanel.Children.Add($hdrGrid)
 
     $hasDedicatedMouse = (@($devs | Where-Object { $_.Category -eq "USB" -and $_.HasMouse -and -not $_.SharedWithHighBandwidth -and (-not $_.PSObject.Properties['HasWiredMouse'] -or [bool]$_.HasWiredMouse) -and -not (Test-IsKeyboardOnlyVirtualMouseUsb -Device $_) }).Count -gt 0)
+    $mCardBg = Get-CachedBrush "#0F0F14"; $mWarnBr = Get-CachedBrush "#4A3412"; $mBkBr = Get-CachedBrush "#1E4361"; $mNormBr = Get-CachedBrush "#2D2D3A"
+    $mCatStoFg = Get-CachedBrush "#B4B4C2"; $mCatDefFg = Get-CachedBrush "#38BDF8"; $mOffFg = Get-CachedBrush "#FBBF24"; $mNameFg = Get-CachedBrush "#F4F4F5"
+    $mPolFg = Get-CachedBrush "#D4D4D8"
+    $mOnBg = Get-CachedBrush "#102A1E"; $mOnBr = Get-CachedBrush "#166534"; $mOnFg = Get-CachedBrush "#4ADE80"
+    $mIrqBg = Get-CachedBrush "#2A2410"; $mIrqBr = Get-CachedBrush "#854D0E"
+    $mTh1 = if ($Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $mCr6 = [System.Windows.CornerRadius]::new(6); $mCr4 = if ($Script:Cr4) { $Script:Cr4 } else { [System.Windows.CornerRadius]::new(4) }
+    $mCardPad = [System.Windows.Thickness]::new(12, 8, 12, 8); $mCardMgn = [System.Windows.Thickness]::new(0, 0, 0, 6)
+    $mCatMgn = [System.Windows.Thickness]::new(0, 0, 12, 0); $mDevMgn = [System.Windows.Thickness]::new(0, 0, 28, 0)
+    $mSubMgn = [System.Windows.Thickness]::new(0, 2, 0, 0); $mZeroMgn = [System.Windows.Thickness]::new(0)
+    $mPillPad = [System.Windows.Thickness]::new(7, 2, 7, 2); $mPillMgn = [System.Windows.Thickness]::new(0, 0, 20, 0)
+    $mStar = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
     foreach ($d in $devs) {
         $isOffMsi  = [bool]($d.PSObject.Properties['IsOfflineOrProblem'] -and $d.IsOfflineOrProblem)
         $isVirtMsi = [bool]($d.PSObject.Properties['IsVirtualGpu'] -and $d.IsVirtualGpu)
         $isLeg12Msi = [bool]($d.PSObject.Properties['IsLegacyUsb12'] -and $d.IsLegacyUsb12)
         $isWarnLineIrq = (-not $d.MsiOn) -and ($d.MsiSupportedByHw -eq $true) -and (-not $isLeg12Msi) -and (-not $isVirtMsi) -and ($d.Category -ne "Storage") -and (-not (Test-IsUsbMsiBlockedController -Device $d))
-        $card = New-Object System.Windows.Controls.Border
-        $card.Background = Get-CachedBrush "#0F0F14"
-        $card.BorderBrush = Get-CachedBrush $(if ($isOffMsi -or $isWarnLineIrq) { "#4A3412" } elseif ($d.HasBackup) { "#1E4361" } else { "#2D2D3A" })
-        $card.BorderThickness = [System.Windows.Thickness]::new(1)
-        $card.CornerRadius = [System.Windows.CornerRadius]::new(6)
-        $card.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
-        $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 6)
+        $card = [System.Windows.Controls.Border]::new()
+        $card.Background = $mCardBg
+        $card.BorderBrush = if ($isOffMsi -or $isWarnLineIrq) { $mWarnBr } elseif ($d.HasBackup) { $mBkBr } else { $mNormBr }
+        $card.BorderThickness = $mTh1
+        $card.CornerRadius = $mCr6
+        $card.Padding = $mCardPad
+        $card.Margin = $mCardMgn
 
-        $g = New-Object System.Windows.Controls.Grid
-        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto; $c0.SharedSizeGroup = "MsiCat"
-        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto; $c1.SharedSizeGroup = "MsiDev"
-        $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto; $c2.SharedSizeGroup = "MsiBadge"
-        $c3 = New-Object System.Windows.Controls.ColumnDefinition; $c3.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $g = [System.Windows.Controls.Grid]::new()
+        $c0 = [System.Windows.Controls.ColumnDefinition]::new(); $c0.Width = [System.Windows.GridLength]::Auto; $c0.SharedSizeGroup = "MsiCat"
+        $c1 = [System.Windows.Controls.ColumnDefinition]::new(); $c1.Width = [System.Windows.GridLength]::Auto; $c1.SharedSizeGroup = "MsiDev"
+        $c2 = [System.Windows.Controls.ColumnDefinition]::new(); $c2.Width = [System.Windows.GridLength]::Auto; $c2.SharedSizeGroup = "MsiBadge"
+        $c3 = [System.Windows.Controls.ColumnDefinition]::new(); $c3.Width = $mStar
         [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1); [void]$g.ColumnDefinitions.Add($c2); [void]$g.ColumnDefinitions.Add($c3)
 
-        $catTxt = New-Object System.Windows.Controls.TextBlock
+        $catTxt = [System.Windows.Controls.TextBlock]::new()
         $catTxt.Text = $d.Category
         $catTxt.FontSize = 11.5; $catTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $catTxt.Foreground = Get-CachedBrush $(if ($d.Category -eq "Storage") { "#B4B4C2" } else { "#38BDF8" })
+        $catTxt.Foreground = if ($d.Category -eq "Storage") { $mCatStoFg } else { $mCatDefFg }
         $catTxt.MinWidth = 72
-        $catTxt.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
+        $catTxt.Margin = $mCatMgn
         $catTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [System.Windows.Controls.Grid]::SetColumn($catTxt, 0)
         [void]$g.Children.Add($catTxt)
 
-        $devStack = New-Object System.Windows.Controls.StackPanel
-        $devStack.Margin = [System.Windows.Thickness]::new(0, 0, 28, 0)
+        $devStack = [System.Windows.Controls.StackPanel]::new()
+        $devStack.Margin = $mDevMgn
         $devStack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $nameTxt = New-Object System.Windows.Controls.TextBlock
+        $nameTxt = [System.Windows.Controls.TextBlock]::new()
         $bkMsiSuffix = if ($isOffMsi -and $isVirtMsi -and $d.HasBackup) { "  [ZeroHook backed up - Basic Display / Safe Mode]" } elseif ($isOffMsi -and $d.HasBackup) { "  [ZeroHook backed up - Not running / Code 10]" } elseif ($d.HasBackup) { "  [ZeroHook backed up]" } else { "" }
         $nameTxt.Text = $d.Name + $bkMsiSuffix
         $nameTxt.FontSize = 12.5; $nameTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $nameTxt.Foreground = Get-CachedBrush $(if ($isOffMsi) { "#FBBF24" } else { "#F4F4F5" })
+        $nameTxt.Foreground = if ($isOffMsi) { $mOffFg } else { $mNameFg }
         $nameTxt.MaxWidth = 520
         $nameTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         [void]$devStack.Children.Add($nameTxt)
         if ($d.Category -eq "USB") {
-            $subTxt = New-Object System.Windows.Controls.TextBlock
+            $subTxt = [System.Windows.Controls.TextBlock]::new()
             $subTxt.FontSize = 11; $subTxt.MaxWidth = 520; $subTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
-            $subTxt.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+            $subTxt.Margin = $mSubMgn
             if ($d.UsbPeripherals) {
                 $subTxt.Text = "Attached: $($d.UsbPeripherals)"
                 $isKbdVirtMsi = Test-IsKeyboardOnlyVirtualMouseUsb -Device $d
@@ -67126,7 +69533,7 @@ function Refresh-MsiAffinityTab {
                         if ([string]::IsNullOrWhiteSpace($mn) -or ([string]$d.UsbPeripherals).IndexOf("$mn (Keyboard)", [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { $isKbdCombo = $false; break }
                     }
                 }
-                $subTxt.Foreground = Get-CachedBrush $(if ($isRealInputMsi -and -not $d.SharedWithHighBandwidth) { "#38BDF8" } elseif ($isRealInputMsi -and $d.SharedWithHighBandwidth -and -not $isKbdCombo) { "#FBBF24" } else { "#B4B4C2" })
+                $subTxt.Foreground = if ($isRealInputMsi -and -not $d.SharedWithHighBandwidth) { $mCatDefFg } elseif ($isRealInputMsi -and $d.SharedWithHighBandwidth -and -not $isKbdCombo) { $mOffFg } else { $mCatStoFg }
             } elseif ($d.PSObject.Properties['UsbPeripheralsUnknown'] -and [bool]$d.UsbPeripheralsUnknown) {
                 $subTxt.Text = "ZeroHook couldn't read which devices are connected to this USB controller"
                 $subTxt.Foreground = Get-CachedBrush "#B4B4C2"
@@ -67136,11 +69543,11 @@ function Refresh-MsiAffinityTab {
             }
             $msiPathPill = if ($d.PSObject.Properties['UsbPathLabel'] -and $d.UsbPathLabel) { New-UsbBusPathBadge -Kind ([string]$d.UsbPathKind) -Label ([string]$d.UsbPathLabel) -Tip ([string]$d.UsbPathTip) } else { $null }
             if ($msiPathPill) {
-                $subRow = New-Object System.Windows.Controls.DockPanel
+                $subRow = [System.Windows.Controls.DockPanel]::new()
                 $subRow.LastChildFill = $true
                 $subRow.MaxWidth = 520
-                $subRow.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
-                $subTxt.Margin = [System.Windows.Thickness]::new(0)
+                $subRow.Margin = $mSubMgn
+                $subTxt.Margin = $mZeroMgn
                 [System.Windows.Controls.DockPanel]::SetDock($msiPathPill, [System.Windows.Controls.Dock]::Left)
                 [void]$subRow.Children.Add($msiPathPill)
                 [void]$subRow.Children.Add($subTxt)
@@ -67152,25 +69559,25 @@ function Refresh-MsiAffinityTab {
         [System.Windows.Controls.Grid]::SetColumn($devStack, 1)
         [void]$g.Children.Add($devStack)
 
-        $msiPill = New-Object System.Windows.Controls.Border
-        $msiPill.Background = Get-CachedBrush $(if ($d.MsiOn) { "#102A1E" } else { "#2A2410" })
-        $msiPill.BorderBrush = Get-CachedBrush $(if ($d.MsiOn) { "#166534" } else { "#854D0E" })
-        $msiPill.BorderThickness = [System.Windows.Thickness]::new(1)
-        $msiPill.CornerRadius = [System.Windows.CornerRadius]::new(4)
-        $msiPill.Padding = [System.Windows.Thickness]::new(7, 2, 7, 2)
-        $msiPill.Margin = [System.Windows.Thickness]::new(0, 0, 20, 0)
+        $msiPill = [System.Windows.Controls.Border]::new()
+        $msiPill.Background = if ($d.MsiOn) { $mOnBg } else { $mIrqBg }
+        $msiPill.BorderBrush = if ($d.MsiOn) { $mOnBr } else { $mIrqBr }
+        $msiPill.BorderThickness = $mTh1
+        $msiPill.CornerRadius = $mCr4
+        $msiPill.Padding = $mPillPad
+        $msiPill.Margin = $mPillMgn
         $msiPill.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
         $msiPill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $msiTxt = New-Object System.Windows.Controls.TextBlock
+        $msiTxt = [System.Windows.Controls.TextBlock]::new()
         $msiTxt.Text = $d.MsiText; $msiTxt.FontSize = 11; $msiTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $msiTxt.Foreground = Get-CachedBrush $(if ($d.MsiOn) { "#4ADE80" } else { "#FBBF24" })
+        $msiTxt.Foreground = if ($d.MsiOn) { $mOnFg } else { $mOffFg }
         $msiPill.Child = $msiTxt
         [System.Windows.Controls.Grid]::SetColumn($msiPill, 2)
         [void]$g.Children.Add($msiPill)
 
-        $polTxt = New-Object System.Windows.Controls.TextBlock
+        $polTxt = [System.Windows.Controls.TextBlock]::new()
         $polTxt.Text = $d.PolicyText
-        $polTxt.FontSize = 11.5; $polTxt.Foreground = Get-CachedBrush "#D4D4D8"
+        $polTxt.FontSize = 11.5; $polTxt.Foreground = $mPolFg
         $polTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $polTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [System.Windows.Controls.Grid]::SetColumn($polTxt, 3)
@@ -67759,8 +70166,15 @@ function Read-InterruptGameTest {
     $path = Join-Path $BackupDir "interrupt-game-test.json"
     try {
         if (-not [System.IO.File]::Exists($path) -or (Test-PathHasReparsePoint -Path $BackupDir) -or (Test-IsReparsePoint -Path $path)) { return $null }
+        $fi = [System.IO.FileInfo]::new($path)
+        $fiKey = "$($fi.FullName.ToLowerInvariant())|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+        $c = $Script:InterruptGameTestCache
+        if ($c -and $c.Key -ceq $fiKey) { return $c.Obj }
         $t = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)) -ErrorAction Stop
-        if ($t -and [int]$t.Format -eq 1 -and $t.Before -and @($t.Before.RunSnapshots).Count -gt 0) { return $t }
+        if ($t -and [int]$t.Format -eq 1 -and $t.Before -and @($t.Before.RunSnapshots).Count -gt 0) {
+            $Script:InterruptGameTestCache = [PSCustomObject]@{ Key = $fiKey; Obj = $t }
+            return $t
+        }
     } catch { Write-DiagnosticSkip -Source "INTERRUPT" -Context "Read the test in a game" -Target "interrupt-game-test.json" -ErrorRecord $_ }
     return $null
 }
@@ -67768,6 +70182,7 @@ function Read-InterruptGameTest {
 # Keeps the test, or deletes it when Test is nothing
 function Save-InterruptGameTest {
     param($Test, [string]$BackupDir = "")
+    $Script:InterruptGameTestCache = $null
     if (-not $BackupDir) { $BackupDir = Get-InterruptBackupDir }
     if (Test-PathHasReparsePoint -Path $BackupDir) { throw "ZeroHook's folder for it is a symbolic link or junction." }
     $path = Join-Path $BackupDir "interrupt-game-test.json"
@@ -68433,6 +70848,31 @@ function Update-IntGuideBanner {
                 return
             }
         }
+        # A kept or verified layout whose saved pin or MSI setting is no longer in place on a present device (often reset by a GPU/chipset driver update)
+        if ($st -and $bkMap.Count -gt 0 -and $stHasActive -and $stStatus -in @("Verified", "Kept") -and $Script:IntEditState -and $Script:IntEditState.PSObject.Properties['AllDevices'] -and @($Script:IntEditState.AllDevices).Count -gt 0) {
+            $presIdsBn = @($Script:IntEditState.AllDevices | Where-Object { $_ -and -not [bool]$_.IsOfflineOrProblem -and $_.PnpId } | ForEach-Object { [string]$_.PnpId })
+            if ($presIdsBn.Count -gt 0) {
+                $lostBn = @()
+                try { $lostBn = @(Get-InterruptLayoutDevicesNotInPlace -StateObj $st -PresentOnly -PresentPnpIds $presIdsBn) } catch { $lostBn = @() }
+                if ($lostBn.Count -gt 0) {
+                    $IntGuideBanner.Visibility = [System.Windows.Visibility]::Visible
+                    $IntGuideBanner.Background = Get-CachedBrush "#0B0B0F"
+                    $IntGuideBanner.BorderBrush = Get-CachedBrush "#4A3412"
+                    if ($IntGuideBannerBar) { $IntGuideBannerBar.Background = Get-CachedBrush "#D97706" }
+                    $TxtIntGuideBanner.Foreground = Get-CachedBrush "#E4E4E7"
+                    $reappTail = if ([bool]$st.ReapplyAfterDriverUpdate) {
+                        "Apply it again and restart, or sign out and back in if Auto-Run is on so automatic reapply can restore it."
+                    } else {
+                        "Apply it again and restart, then click Keep with 'Reapply after driver updates' ticked so Auto-Run restores it after future driver updates."
+                    }
+                    $TxtIntGuideBanner.Text = "Your saved interrupt layout is no longer in place for $($lostBn -join ', ') (usually reset by a driver update). $reappTail"
+                    $BtnIntVerifyNow.Visibility = [System.Windows.Visibility]::Collapsed
+                    $BtnIntKeep.Visibility = [System.Windows.Visibility]::Collapsed
+                    $BtnIntRevertBanner.Visibility = [System.Windows.Visibility]::Collapsed
+                    return
+                }
+            }
+        }
         $IntGuideBanner.Visibility = [System.Windows.Visibility]::Collapsed
         return
     }
@@ -68570,6 +71010,16 @@ function Populate-InterruptCoreChartPanel {
         $wCol0 = if ($Compact) { if ($Topology.IsHybrid -or $Topology.IsMultiCcd) { 98 } else { 78 } } else { 118 }
         $wCol2 = if ($Compact) { 48 } else { 74 }
         $wCol3 = if ($Compact) { 142 } else { 258 }
+        $gl0 = [System.Windows.GridLength]::new($wCol0)
+        $gl1 = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $gl2 = [System.Windows.GridLength]::new($wCol2)
+        $gl3 = [System.Windows.GridLength]::new($wCol3)
+        $ccRowMgn = [System.Windows.Thickness]::new(0, 2, 0, 2)
+        $ccTrkMgn = [System.Windows.Thickness]::new(4, 0, 8, 0)
+        $ccTh1 = if ($Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+        $ccCr3 = [System.Windows.CornerRadius]::new(3); $ccCr2 = [System.Windows.CornerRadius]::new(2)
+        $ccTrkBg = Get-CachedBrush "#08080C"; $ccTrkBr = Get-CachedBrush "#2D2D3A"; $ccRkFg = Get-CachedBrush "#D4D4D8"
+        $ccTrkH = if ($Compact) { 12 } else { 13 }; $ccLblSz = if ($Compact) { 11 } else { 11.5 }; $ccSubSz = if ($Compact) { 10.5 } else { 11 }
 
         foreach ($c in $sortedCores) {
             $isGpuPick   = ($c.PrimaryCpu -eq $gpuPickCpu)
@@ -68634,60 +71084,60 @@ function Populate-InterruptCoreChartPanel {
             }
             $remPct = [Math]::Max(0.0, 100.0 - $pct)
 
-            $row = New-Object System.Windows.Controls.Grid
-            $row.Margin = [System.Windows.Thickness]::new(0, 2, 0, 2)
+            $row = [System.Windows.Controls.Grid]::new()
+            $row.Margin = $ccRowMgn
             $row.Background = [System.Windows.Media.Brushes]::Transparent
-            $rc0 = New-Object System.Windows.Controls.ColumnDefinition; $rc0.Width = [System.Windows.GridLength]::new($wCol0)
-            $rc1 = New-Object System.Windows.Controls.ColumnDefinition; $rc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-            $rc2 = New-Object System.Windows.Controls.ColumnDefinition; $rc2.Width = [System.Windows.GridLength]::new($wCol2)
-            $rc3 = New-Object System.Windows.Controls.ColumnDefinition; $rc3.Width = [System.Windows.GridLength]::new($wCol3)
+            $rc0 = [System.Windows.Controls.ColumnDefinition]::new(); $rc0.Width = $gl0
+            $rc1 = [System.Windows.Controls.ColumnDefinition]::new(); $rc1.Width = $gl1
+            $rc2 = [System.Windows.Controls.ColumnDefinition]::new(); $rc2.Width = $gl2
+            $rc3 = [System.Windows.Controls.ColumnDefinition]::new(); $rc3.Width = $gl3
             [void]$row.ColumnDefinitions.Add($rc0); [void]$row.ColumnDefinitions.Add($rc1); [void]$row.ColumnDefinitions.Add($rc2); [void]$row.ColumnDefinitions.Add($rc3)
 
             $tagStr = ""
             if ($Topology.IsHybrid) { $tagStr += $(if ($c.IsPCore) { " P" } else { " E" }) }
             if ($Topology.IsMultiCcd) { $tagStr += $(if ($isVCacheChart) { " CCD$($c.CcdIndex)" } else { " L3-$($c.CcdIndex)" }) }
-            $coreLbl = New-Object System.Windows.Controls.TextBlock
+            $coreLbl = [System.Windows.Controls.TextBlock]::new()
             $coreLbl.Text = if ($Compact) { "C$($c.CoreIndex) ($($c.PrimaryCpu))$tagStr" } else { "C$($c.CoreIndex) (CPU $($c.PrimaryCpu))$tagStr" }
-            $coreLbl.FontSize = if ($Compact) { 11 } else { 11.5 }; $coreLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $coreLbl.FontSize = $ccLblSz; $coreLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
             $coreLbl.Foreground = Get-CachedBrush $(if ($isGpuPick -or $isMousePick) { "#4ADE80" } elseif ($c.CoreIndex -eq 0 -or $isPref) { "#FBBF24" } elseif ($isECore -or $isSecCcd) { "#B4B4C2" } else { "#7DD3FC" })
             $coreLbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $coreLbl.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             [System.Windows.Controls.Grid]::SetColumn($coreLbl, 0)
             [void]$row.Children.Add($coreLbl)
 
-            $track = New-Object System.Windows.Controls.Border
-            $track.Background = Get-CachedBrush "#08080C"
-            $track.BorderBrush = Get-CachedBrush "#2D2D3A"
-            $track.BorderThickness = [System.Windows.Thickness]::new(1)
-            $track.CornerRadius = [System.Windows.CornerRadius]::new(3)
-            $track.Height = if ($Compact) { 12 } else { 13 }
-            $track.Margin = [System.Windows.Thickness]::new(4, 0, 8, 0)
+            $track = [System.Windows.Controls.Border]::new()
+            $track.Background = $ccTrkBg
+            $track.BorderBrush = $ccTrkBr
+            $track.BorderThickness = $ccTh1
+            $track.CornerRadius = $ccCr3
+            $track.Height = $ccTrkH
+            $track.Margin = $ccTrkMgn
             $track.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $barGrid = New-Object System.Windows.Controls.Grid
-            $bg0 = New-Object System.Windows.Controls.ColumnDefinition; $bg0.Width = [System.Windows.GridLength]::new($pct, [System.Windows.GridUnitType]::Star)
-            $bg1 = New-Object System.Windows.Controls.ColumnDefinition; $bg1.Width = [System.Windows.GridLength]::new($remPct, [System.Windows.GridUnitType]::Star)
+            $barGrid = [System.Windows.Controls.Grid]::new()
+            $bg0 = [System.Windows.Controls.ColumnDefinition]::new(); $bg0.Width = [System.Windows.GridLength]::new($pct, [System.Windows.GridUnitType]::Star)
+            $bg1 = [System.Windows.Controls.ColumnDefinition]::new(); $bg1.Width = [System.Windows.GridLength]::new($remPct, [System.Windows.GridUnitType]::Star)
             [void]$barGrid.ColumnDefinitions.Add($bg0); [void]$barGrid.ColumnDefinitions.Add($bg1)
-            $fill = New-Object System.Windows.Controls.Border
+            $fill = [System.Windows.Controls.Border]::new()
             $fill.Background = Get-CachedBrush $barColor
-            $fill.CornerRadius = [System.Windows.CornerRadius]::new(2)
+            $fill.CornerRadius = $ccCr2
             [System.Windows.Controls.Grid]::SetColumn($fill, 0)
             [void]$barGrid.Children.Add($fill)
             $track.Child = $barGrid
             [System.Windows.Controls.Grid]::SetColumn($track, 1)
             [void]$row.Children.Add($track)
 
-            $rkLbl = New-Object System.Windows.Controls.TextBlock
+            $rkLbl = [System.Windows.Controls.TextBlock]::new()
             $rkFull = if ($isECore) { "E-core" } elseif ($isSecCcd -and -not $isVCacheChart) { "L3-$($c.CcdIndex)" } elseif ($isSecCcd) { "CCD$($c.CcdIndex)" } elseif ($hasSched -and $sc -ge 0) { "Rank $sc/$maxSched" } else { "Uniform" }
             $rkShort = if ($isECore) { "E-core" } elseif ($isSecCcd -and -not $isVCacheChart) { "L3-$($c.CcdIndex)" } elseif ($isSecCcd) { "CCD$($c.CcdIndex)" } elseif ($hasSched -and $sc -ge 0) { "$sc/$maxSched" } else { "Even" }
             $rkLbl.Text = if ($Compact) { $rkShort } else { $rkFull }
-            $rkLbl.FontSize = if ($Compact) { 10.5 } else { 11 }; $rkLbl.Foreground = Get-CachedBrush "#D4D4D8"
+            $rkLbl.FontSize = $ccSubSz; $rkLbl.Foreground = $ccRkFg
             $rkLbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [System.Windows.Controls.Grid]::SetColumn($rkLbl, 2)
             [void]$row.Children.Add($rkLbl)
 
-            $stLbl = New-Object System.Windows.Controls.TextBlock
+            $stLbl = [System.Windows.Controls.TextBlock]::new()
             $stLbl.Text = if ($Compact) { $statusShort } else { $statusFull }
-            $stLbl.FontSize = if ($Compact) { 10.5 } else { 11 }; $stLbl.Foreground = Get-CachedBrush $lblColor
+            $stLbl.FontSize = $ccSubSz; $stLbl.Foreground = Get-CachedBrush $lblColor
             if ($isGpuPick -or $isMousePick) { $stLbl.FontWeight = [System.Windows.FontWeights]::SemiBold }
             $stLbl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $stLbl.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
@@ -70796,8 +73246,14 @@ function Start-IdleNetRssCheck {
 function Get-InterruptLivePins {
     param([object[]]$Rows = @())
     $map = @{}
-    $hasVirtMouseFn = [bool](Get-Command -Name "Test-IsKeyboardOnlyVirtualMouseUsb" -ErrorAction SilentlyContinue)
-    $hasVirtPadFn   = [bool](Get-Command -Name "Test-IsKeyboardOnlyVirtualControllerUsb" -ErrorAction SilentlyContinue)
+    if ($null -eq $Script:HasVirtUsbCheckFns) {
+        $Script:HasVirtUsbCheckFns = [PSCustomObject]@{
+            Mouse = [bool](Get-Command -Name "Test-IsKeyboardOnlyVirtualMouseUsb" -ErrorAction SilentlyContinue)
+            Pad   = [bool](Get-Command -Name "Test-IsKeyboardOnlyVirtualControllerUsb" -ErrorAction SilentlyContinue)
+        }
+    }
+    $hasVirtMouseFn = $Script:HasVirtUsbCheckFns.Mouse
+    $hasVirtPadFn   = $Script:HasVirtUsbCheckFns.Pad
     foreach ($r in @($Rows)) {
         if ($null -eq $r -or -not $r.PSObject.Properties['Device'] -or $null -eq $r.Device -or [string]$r.OrigMode -ne "Specified") { continue }
         $d = $r.Device
@@ -70866,6 +73322,47 @@ function Get-DpcPinInfo {
         $info.Expected = ($BusiestCpu -ne 0)
     }
     return $info
+}
+
+# Checks whether any present device from a saved ZeroHook interrupt layout lost its pin/MSI setting (e.g. after a GPU
+# driver update). Silent while the layout is still waiting for its first restart or while a restore restart is pending.
+function Get-DpcLostPinsNote {
+    param($Snapshot = $null, [string]$BackupDir = "", [string]$RegHive = "HKLM", [string]$RegBasePath = "SYSTEM\CurrentControlSet\Enum")
+    if (-not $BackupDir) { $BackupDir = Get-InterruptBackupDir }
+    $st = Read-InterruptStateFile -BackupDir $BackupDir
+    if (-not $st) { return "" }
+    $bkMap = Read-InterruptBackupManifest -BackupDir $BackupDir
+    if (-not $bkMap -or $bkMap.Count -eq 0) { return "" }
+    $stStatus = [string]$st.Status
+    if ($stStatus -notin @("Verified", "Kept")) {
+        if ($stStatus -notin @("PendingReboot", "Dismissed")) { return "" }
+        if (-not (Test-HasRebootedSince -AppliedAtUtc ([string]$st.AppliedAtUtc) -AppliedBootEpochSec ([long]$st.AppliedBootEpochSec) -AppliedBootId ([long]$st.AppliedBootId))) { return "" }
+    }
+    $rp = $null
+    try { $rp = Get-InterruptRestartPendingMarker } catch { $rp = $null }
+    if ($rp -and -not (Test-HasRebootedSince -AppliedAtUtc ([string]$rp.AtUtc) -AppliedBootEpochSec ([long]$rp.BootEpochSec) -AppliedBootId ([long]$rp.BootId))) { return "" }
+
+    $presIds = @()
+    if ($Snapshot -and $Snapshot.PSObject.Properties['PresentIds'] -and $Snapshot.PresentIds) {
+        $probSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        if ($Snapshot.PSObject.Properties['ProblemIds'] -and $Snapshot.ProblemIds) {
+            foreach ($pr in @($Snapshot.ProblemIds)) { if ($pr) { [void]$probSet.Add([string]$pr) } }
+        }
+        $pList = [System.Collections.Generic.List[string]]::new()
+        foreach ($pid0 in @($Snapshot.PresentIds)) {
+            if ($pid0 -and -not $probSet.Contains([string]$pid0)) { [void]$pList.Add([string]$pid0) }
+        }
+        $presIds = $pList.ToArray()
+        if ($presIds.Count -eq 0) { return "" }
+    }
+    $lost = @(Get-InterruptLayoutDevicesNotInPlace -StateObj $st -RegHive $RegHive -RegBasePath $RegBasePath -PresentOnly -PresentPnpIds $presIds)
+    if ($lost.Count -eq 0) { return "" }
+    $reappHint = if ($st.PSObject.Properties['ReapplyAfterDriverUpdate'] -and [bool]$st.ReapplyAfterDriverUpdate) {
+        "Open Interrupt Affinity to re-apply it (or sign out and back in if Auto-Run is on so automatic reapply can restore it)."
+    } else {
+        "Open Interrupt Affinity to re-apply it; click Keep with 'Reapply after driver updates' ticked so Auto-Run restores it after future driver updates."
+    }
+    return "Note (Saved pin): your saved interrupt layout is no longer in place for $($lost -join ', ') (usually reset by a driver update). $reappHint"
 }
 
 # One second of per-CPU counters (ZhDpcSnap.Diff rows: Cpu, IrqPerSec, DpcPerSec) -> what the window shows. Pure, so
@@ -71039,13 +73536,19 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         param($ModelRows)
         $pnlRows.Children.Clear()
         $lv.Ui = @{}
+        $lvRowMgn = [System.Windows.Thickness]::new(0, 1, 0, 1)
+        $lvTrkBg = Get-CachedBrush "#08080C"; $lvTrkBr = Get-CachedBrush "#2D2D3A"
+        $lvTh1 = [System.Windows.Thickness]::new(1); $lvCr3 = [System.Windows.CornerRadius]::new(3); $lvCr2 = [System.Windows.CornerRadius]::new(2)
+        $lvTrkMgn = [System.Windows.Thickness]::new(4, 0, 10, 0); $lvOrigin = [System.Windows.Point]::new(0.0, 0.5)
+        $lvColWidths = @(58, 84, -1, 84, 104, 226)
+        $lvColGLs = @(foreach ($cw in $lvColWidths) { if ($cw -lt 0) { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::new($cw) } })
         foreach ($m in @($ModelRows)) {
-            $row = New-Object System.Windows.Controls.Grid
-            $row.Margin = [System.Windows.Thickness]::new(0, 1, 0, 1)
+            $row = [System.Windows.Controls.Grid]::new()
+            $row.Margin = $lvRowMgn
             $row.Background = [System.Windows.Media.Brushes]::Transparent
-            foreach ($cw in @(58, 84, -1, 84, 104, 226)) {
-                $cd = New-Object System.Windows.Controls.ColumnDefinition
-                $cd.Width = if ($cw -lt 0) { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::new($cw) }
+            foreach ($gl in $lvColGLs) {
+                $cd = [System.Windows.Controls.ColumnDefinition]::new()
+                $cd.Width = $gl
                 [void]$row.ColumnDefinitions.Add($cd)
             }
             $cells = @(
@@ -71057,7 +73560,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             )
             $tbs = @{}
             foreach ($cell in $cells) {
-                $tb = New-Object System.Windows.Controls.TextBlock
+                $tb = [System.Windows.Controls.TextBlock]::new()
                 $tb.Text = [string]$cell.Text
                 $tb.FontSize = 11.5
                 $tb.Foreground = Get-CachedBrush $cell.Color
@@ -71068,20 +73571,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 [void]$row.Children.Add($tb)
                 $tbs[[int]$cell.Col] = $tb
             }
-            $track = New-Object System.Windows.Controls.Border
-            $track.Background = Get-CachedBrush "#08080C"
-            $track.BorderBrush = Get-CachedBrush "#2D2D3A"
-            $track.BorderThickness = [System.Windows.Thickness]::new(1)
-            $track.CornerRadius = [System.Windows.CornerRadius]::new(3)
+            $track = [System.Windows.Controls.Border]::new()
+            $track.Background = $lvTrkBg
+            $track.BorderBrush = $lvTrkBr
+            $track.BorderThickness = $lvTh1
+            $track.CornerRadius = $lvCr3
             $track.Height = 13
-            $track.Margin = [System.Windows.Thickness]::new(4, 0, 10, 0)
+            $track.Margin = $lvTrkMgn
             $track.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $track.ClipToBounds = $true
-            $fill = New-Object System.Windows.Controls.Border
+            $fill = [System.Windows.Controls.Border]::new()
             $fill.Background = Get-CachedBrush $m.BarColor
-            $fill.CornerRadius = [System.Windows.CornerRadius]::new(2)
-            $fill.RenderTransformOrigin = [System.Windows.Point]::new(0.0, 0.5)
-            $barScale = New-Object System.Windows.Media.ScaleTransform ([Math]::Max(0.0, [Math]::Min(1.0, ($m.Pct / 100.0))), 1.0)
+            $fill.CornerRadius = $lvCr2
+            $fill.RenderTransformOrigin = $lvOrigin
+            $barScale = [System.Windows.Media.ScaleTransform]::new([Math]::Max(0.0, [Math]::Min(1.0, ($m.Pct / 100.0))), 1.0)
             $fill.RenderTransform = $barScale
             $track.Child = $fill
             [System.Windows.Controls.Grid]::SetColumn($track, 2)
@@ -71110,11 +73613,12 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         foreach ($m in $model.Rows) {
             $u = $lv.Ui[[int]$m.Cpu]
             if (-not $u) { continue }
-            $u.BarScale.ScaleX = [Math]::Max(0.0, [Math]::Min(1.0, ($m.Pct / 100.0)))
-            $u.Value.Text = $m.ValueText
-            $u.Dpc.Text = $m.DpcText
+            $newSx = [Math]::Max(0.0, [Math]::Min(1.0, ($m.Pct / 100.0)))
+            if ([Math]::Abs($u.BarScale.ScaleX - $newSx) -gt 0.0005) { $u.BarScale.ScaleX = $newSx }
+            if ($u.Value.Text -cne $m.ValueText) { $u.Value.Text = $m.ValueText }
+            if ($u.Dpc.Text -cne $m.DpcText) { $u.Dpc.Text = $m.DpcText }
         }
-        $txtSum.Text = $model.Summary
+        if ($txtSum.Text -cne $model.Summary) { $txtSum.Text = $model.Summary }
     }
 
     # Every second: a new snapshot, the difference to the last one, the rows updated
@@ -71209,9 +73713,29 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 # What a device is called in the live views and the reports: GPU, Mouse USB, Network ...
 function Get-InterruptDeviceKind {
     param($Device)
-    $m = Get-InterruptLivePins -Rows @([PSCustomObject]@{ Device = $Device; OrigMode = "Specified"; OrigCpus = @(0) })
-    if ($m.ContainsKey(0)) { return [string]$m[0][0] }
-    return "Device"
+    if ($null -eq $Device) { return "Device" }
+    if ($null -eq $Script:HasVirtUsbCheckFns) {
+        $Script:HasVirtUsbCheckFns = [PSCustomObject]@{
+            Mouse = [bool](Get-Command -Name "Test-IsKeyboardOnlyVirtualMouseUsb" -ErrorAction SilentlyContinue)
+            Pad   = [bool](Get-Command -Name "Test-IsKeyboardOnlyVirtualControllerUsb" -ErrorAction SilentlyContinue)
+        }
+    }
+    switch ([string]$Device.Category) {
+        "GPU"     { return "GPU" }
+        "USB" {
+            $isVirtMouse = ($Script:HasVirtUsbCheckFns.Mouse -and (Test-IsKeyboardOnlyVirtualMouseUsb -Device $Device))
+            $isVirtPad   = ($Script:HasVirtUsbCheckFns.Pad -and (Test-IsKeyboardOnlyVirtualControllerUsb -Device $Device))
+            $hasMouse = ($Device.PSObject.Properties['HasMouse'] -and [bool]$Device.HasMouse -and (-not $Device.PSObject.Properties['HasWiredMouse'] -or [bool]$Device.HasWiredMouse) -and -not $isVirtMouse)
+            $hasPad = ($Device.PSObject.Properties['HasController'] -and [bool]$Device.HasController -and (-not $Device.PSObject.Properties['HasWiredController'] -or [bool]$Device.HasWiredController) -and -not $isVirtPad)
+            if ($hasMouse -and $hasPad) { return "Mouse/controller USB" }
+            if ($hasMouse) { return "Mouse USB" }
+            if ($hasPad) { return "Controller USB" }
+            return "USB"
+        }
+        "Network" { return "Network" }
+        "Audio"   { return "Audio" }
+        default   { if ([string]::IsNullOrWhiteSpace([string]$Device.Category)) { return "Device" } else { return [string]$Device.Category } }
+    }
 }
 
 # The map's left side. Devices: Device, Cpus (none: not pinned), Changed (not applied yet). RssCpus: where Windows does the
@@ -71389,7 +73913,7 @@ function Update-InterruptMapChart {
         $bar = Add-ChartBox -On $On -X ($p.X + 6.0) -Y ($p.Y + $th - 8.0) -Width 0.0 -Height 4.0 -Fill "#0EA5E9" -Radius 2.0
         $hit = Add-InterruptMapTip -On $On -X $p.X -Y $p.Y -Width $tile -Height $th -Text "CPU $cpu" -Pass
         $here = @($p.Lines | ForEach-Object { $nodes[$_.I].Title } | Select-Object -Unique)
-        $tiles[$cpu] = [PSCustomObject]@{ Text = $text; Bar = $bar; Hit = $hit; Room = $tile - 12.0; Name = "CPU $cpu (core $($p.Core.Index)$(if ($p.Core.Tag) { ", $($p.Core.Tag)" })$(if ($cpu -ne $p.Core.Cpus[0]) { ', second thread' }))"; Has = $(if ($here.Count -gt 0) { " Here: $($here -join ', ')." } else { "" }) }
+        $tiles[$cpu] = [PSCustomObject]@{ Text = $text; Bar = $bar; Hit = $hit; Room = $tile - 12.0; Name = "CPU $cpu (core $($p.Core.Index)$(if ($p.Core.Tag) { ", $($p.Core.Tag)" })$(if ($cpu -ne $p.Core.Cpus[0]) { ', second thread' }))"; Has = $(if ($here.Count -gt 0) { " Here: $($here -join ', ')." } else { "" }); LastTipKey = "" }
     }
     $Data.Tiles = $tiles
     Show-InterruptMapLoad -Data $Data
@@ -71417,10 +73941,18 @@ function Show-InterruptMapLoad {
     foreach ($r in $Data.Load) {
         $t = $Data.Tiles[[int]$r.Cpu]
         if (-not $t) { continue }
-        $pct = [math]::Max(0.0, $r.DpcPct) + [math]::Max(0.0, $r.IrqPct)
-        $t.Text.Text = [string]::Format($inv, $(if ($pct -ge 9.95) { "{0:0}%" } else { "{0:0.0}%" }), [object[]]@($pct))
-        $t.Bar.Width = [math]::Min(1.0, $pct / $full) * $t.Room
-        $t.Hit.ToolTip = [string]::Format($inv, "{0}: drivers took {1:0.0}% of its time in the last 2 seconds (DPCs {2:0.0}%, interrupts {3:0.0}%), with {4:N0} interrupts a second.{5}", [object[]]@($t.Name, $pct, [math]::Max(0.0, $r.DpcPct), [math]::Max(0.0, $r.IrqPct), [math]::Max(0.0, $r.IrqPerSec), $t.Has))
+        $dpcP = [math]::Max(0.0, $r.DpcPct); $irqP = [math]::Max(0.0, $r.IrqPct)
+        $pct = $dpcP + $irqP
+        $pctTxt = [string]::Format($inv, $(if ($pct -ge 9.95) { "{0:0}%" } else { "{0:0.0}%" }), [object[]]@($pct))
+        if ($t.Text.Text -cne $pctTxt) { $t.Text.Text = $pctTxt }
+        $newW = [math]::Min(1.0, $pct / $full) * $t.Room
+        if ([math]::Abs($t.Bar.Width - $newW) -gt 0.05) { $t.Bar.Width = $newW }
+        $irqSec = [math]::Max(0.0, $r.IrqPerSec)
+        $tipKey = "$([math]::Round($pct, 1))|$([math]::Round($dpcP, 1))|$([math]::Round($irqP, 1))|$([math]::Round($irqSec, 0))"
+        if (-not $t.PSObject.Properties['LastTipKey'] -or $t.LastTipKey -cne $tipKey) {
+            $t.Hit.ToolTip = [string]::Format($inv, "{0}: drivers took {1:0.0}% of its time in the last 2 seconds (DPCs {2:0.0}%, interrupts {3:0.0}%), with {4:N0} interrupts a second.{5}", [object[]]@($t.Name, $pct, $dpcP, $irqP, $irqSec, $t.Has))
+            if ($t.PSObject.Properties['LastTipKey']) { $t.LastTipKey = $tipKey }
+        }
     }
 }
 
@@ -71710,7 +74242,12 @@ function Initialize-InterruptAffinityTab {
         $drafts = [System.Collections.Generic.List[object]]::new()
         foreach ($r in $St.Rows) {
             $selMode = if ($r.RadSpec.IsChecked) { "Specified" } else { "Default" }
-            $selCpus = if (-not $r.PSObject.Properties['CoresBuilt'] -or $r.CoresBuilt) { @($r.CpuChecks | Where-Object { $_.Check.IsChecked } | ForEach-Object { [int]$_.CpuId } | Sort-Object) } else { @($r.UiCpus) }
+            $selCpus = if (-not $r.PSObject.Properties['CoresBuilt'] -or $r.CoresBuilt) {
+                $cList = [System.Collections.Generic.List[int]]::new()
+                foreach ($cc0 in $r.CpuChecks) { if ($cc0.Check.IsChecked) { [void]$cList.Add([int]$cc0.CpuId) } }
+                if ($cList.Count -gt 1) { $cList.Sort() }
+                @($cList.ToArray())
+            } else { @($r.UiCpus) }
             $affChanged = $false
             if ($selMode -ne $r.OrigMode) { $affChanged = $true }
             elseif ($selMode -eq "Specified" -and (($selCpus -join ',') -ne ($r.OrigCpus -join ','))) { $affChanged = $true }
@@ -71756,7 +74293,9 @@ function Initialize-InterruptAffinityTab {
                 MsiChanged              = $msiChanged
             })
         }
-        $lockedDevs = @($St.AllDevices | Where-Object { $_ -and -not [bool]$_.IsEditable })
+        $lockedList = [System.Collections.Generic.List[object]]::new()
+        foreach ($ad in @($St.AllDevices)) { if ($ad -and -not [bool]$ad.IsEditable) { [void]$lockedList.Add($ad) } }
+        $lockedDevs = $lockedList.ToArray()
         $eval = Get-InterruptPlanWarnings -DraftRows $drafts.ToArray() -Topology $St.Topology -CoreParking $St.CoreParking -LockedDevices $lockedDevs
         # A pin on a core where the Network RSS card moved the network's receive work (or pending RSS change), or on that adapter, gets a note too
         $rssPendingOverlap = [bool]($Script:NetRssView -and [string]$Script:NetRssView.Status -eq "Pending")
@@ -71766,14 +74305,16 @@ function Initialize-InterruptAffinityTab {
         if ($eval.Errors.Count -gt 0 -or $eval.Warnings.Count -gt 0) {
             $St.WarnBox.Visibility = [System.Windows.Visibility]::Visible
             $St.WarnBox.Background = Get-CachedBrush "#0B0B0F"
+            $wBodyFg = Get-CachedBrush "#D4D4D8"
             if ($eval.Errors.Count -gt 0) {
                 $St.WarnBox.BorderBrush = Get-CachedBrush "#5C1B21"
                 if ($St.PSObject.Properties['WarnBar'] -and $St.WarnBar) { $St.WarnBar.Background = Get-CachedBrush "#EF4444" }
+                $wErrFg = Get-CachedBrush "#FCA5A5"
                 foreach ($er in $eval.Errors) {
-                    $et = New-Object System.Windows.Controls.TextBlock
+                    $et = [System.Windows.Controls.TextBlock]::new()
                     $et.FontSize = 11.5; $et.TextWrapping = [System.Windows.TextWrapping]::Wrap
-                    $rEL = New-Object System.Windows.Documents.Run("[Blocked] "); $rEL.FontWeight = [System.Windows.FontWeights]::SemiBold; $rEL.Foreground = Get-CachedBrush "#FCA5A5"
-                    $rEB = New-Object System.Windows.Documents.Run("$er"); $rEB.Foreground = Get-CachedBrush "#D4D4D8"
+                    $rEL = [System.Windows.Documents.Run]::new("[Blocked] "); $rEL.FontWeight = [System.Windows.FontWeights]::SemiBold; $rEL.Foreground = $wErrFg
+                    $rEB = [System.Windows.Documents.Run]::new("$er"); $rEB.Foreground = $wBodyFg
                     [void]$et.Inlines.Add($rEL); [void]$et.Inlines.Add($rEB)
                     [void]$St.WarnPanel.Children.Add($et)
                 }
@@ -71781,11 +74322,12 @@ function Initialize-InterruptAffinityTab {
                 $St.WarnBox.BorderBrush = Get-CachedBrush "#4A3412"
                 if ($St.PSObject.Properties['WarnBar'] -and $St.WarnBar) { $St.WarnBar.Background = Get-CachedBrush "#D97706" }
             }
+            $wWarnFg = Get-CachedBrush "#FCD34D"
             foreach ($wn in $eval.Warnings) {
-                $wt = New-Object System.Windows.Controls.TextBlock
+                $wt = [System.Windows.Controls.TextBlock]::new()
                 $wt.FontSize = 11.5; $wt.TextWrapping = [System.Windows.TextWrapping]::Wrap
-                $rWL = New-Object System.Windows.Documents.Run("[Note] "); $rWL.FontWeight = [System.Windows.FontWeights]::SemiBold; $rWL.Foreground = Get-CachedBrush "#FCD34D"
-                $rWB = New-Object System.Windows.Documents.Run("$wn"); $rWB.Foreground = Get-CachedBrush "#D4D4D8"
+                $rWL = [System.Windows.Documents.Run]::new("[Note] "); $rWL.FontWeight = [System.Windows.FontWeights]::SemiBold; $rWL.Foreground = $wWarnFg
+                $rWB = [System.Windows.Documents.Run]::new("$wn"); $rWB.Foreground = $wBodyFg
                 [void]$wt.Inlines.Add($rWL); [void]$wt.Inlines.Add($rWB)
                 [void]$St.WarnPanel.Children.Add($wt)
             }
@@ -72224,24 +74766,27 @@ function Initialize-InterruptAffinityTab {
                 if ($rw.CoresBuilt) { return }
                 $rw.CoresBuilt = $true
                 $ctxB = $rw.CoreBuildCtx
-                $uiSetB = New-Object 'System.Collections.Generic.HashSet[int]'
+                $uiSetB = [System.Collections.Generic.HashSet[int]]::new()
                 foreach ($ucB in @($rw.UiCpus)) { [void]$uiSetB.Add([int]$ucB) }
+                $cbMgn = [System.Windows.Thickness]::new(0, 1, 2, 1)
+                $onCoreCbClick = { param($sender, $e); if ($sender.Tag) { $sender.Tag.IsPreviewingSafe = $false; & $sender.Tag.RefreshEval $sender.Tag } }
+                $bInact = Get-CachedBrush "#FCA5A5"; $bPick = Get-CachedBrush "#4ADE80"; $bPref = Get-CachedBrush "#FBBF24"
+                $bGray = Get-CachedBrush "#B4B4C2"; $bSmt = Get-CachedBrush "#A1A1B0"; $bDef = Get-CachedBrush "#7DD3FC"
                 foreach ($co in $ctxB.RowCores) {
-                    $cb = New-Object System.Windows.Controls.CheckBox
+                    $cb = [System.Windows.Controls.CheckBox]::new()
                     $cb.Content = $co.Label; $cb.FontSize = 11
                     $cb.MinWidth = $ctxB.CpuCbMinW
-                    $cb.Margin = [System.Windows.Thickness]::new(0, 1, 2, 1)
+                    $cb.Margin = $cbMgn
                     $cb.IsChecked = $uiSetB.Contains([int]$co.CpuId)
                     $cb.ToolTip = $co.Tip
                     $isInactCb = ($co.PSObject.Properties['IsInactive'] -and [bool]$co.IsInactive)
                     $isPickCb  = (-not $co.IsSmt) -and $ctxB.SafePickCpus.Contains([int]$co.CpuId)
                     $isPrefCb  = (-not $co.IsSmt) -and $co.Core -and ($co.Core.CoreIndex -eq 0 -or ($co.Core.PSObject.Properties['IsPreferredCore'] -and [bool]$co.Core.IsPreferredCore))
                     $isGrayCb  = (-not $co.IsSmt) -and $co.Core -and (($ctxB.St.Topology -and $ctxB.St.Topology.IsHybrid -and -not $co.Core.IsPCore) -or ($ctxB.IsAsymCard -and $co.Core.CcdIndex -ne $ctxB.St.Topology.PrimaryCcdIndex))
-                    $fgHex = if ($isInactCb) { "#FCA5A5" } elseif ($isPickCb) { "#4ADE80" } elseif ($isPrefCb) { "#FBBF24" } elseif ($isGrayCb) { "#B4B4C2" } elseif ($co.IsSmt) { "#A1A1B0" } else { "#7DD3FC" }
-                    $cb.Foreground = Get-CachedBrush $fgHex
+                    $cb.Foreground = if ($isInactCb) { $bInact } elseif ($isPickCb) { $bPick } elseif ($isPrefCb) { $bPref } elseif ($isGrayCb) { $bGray } elseif ($co.IsSmt) { $bSmt } else { $bDef }
                     if ($isPickCb) { $cb.FontWeight = [System.Windows.FontWeights]::SemiBold }
                     $cb.Tag = $ctxB.St
-                    $cb.Add_Click({ param($sender, $e); if ($sender.Tag) { $sender.Tag.IsPreviewingSafe = $false; & $sender.Tag.RefreshEval $sender.Tag } })
+                    $cb.Add_Click($onCoreCbClick)
                     [void]$rw.CoreWrap.Children.Add($cb)
                     [void]$rw.CpuChecks.Add([PSCustomObject]@{ CpuId = [int]$co.CpuId; Check = $cb })
                 }
@@ -72658,7 +75203,8 @@ function Initialize-InterruptAffinityTab {
         $lockNote.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $lockNote.Margin = [System.Windows.Thickness]::new(4, 4, 4, 2)
         [void]$St.ListPanel.Children.Add($lockNote)
-        Add-InterruptMapCard -Panel $St.ListPanel
+        $mapHost = if ($IntRightPanel -and $IntChartCard -and $IntChartCard.Visibility -eq [System.Windows.Visibility]::Visible) { $IntRightPanel } else { $St.ListPanel }
+        Add-InterruptMapCard -Panel $mapHost
         if ($IntChartPanel) {
             if ($TxtIntChartSub) {
                 $hasSchedInline = ($St.Topology -and $St.Topology.Ok -and $St.Topology.PSObject.Properties['HasSchedulingClass'] -and [bool]$St.Topology.HasSchedulingClass)
@@ -72900,7 +75446,12 @@ function Initialize-InterruptAffinityTab {
         $allDraftsForEval = [System.Collections.Generic.List[object]]::new()
         foreach ($r in $St.Rows) {
             $selMode = if ($r.RadSpec.IsChecked) { "Specified" } else { "Default" }
-            $selCpus = if (-not $r.PSObject.Properties['CoresBuilt'] -or $r.CoresBuilt) { @($r.CpuChecks | Where-Object { $_.Check.IsChecked } | ForEach-Object { [int]$_.CpuId } | Sort-Object) } else { @($r.UiCpus) }
+            $selCpus = if (-not $r.PSObject.Properties['CoresBuilt'] -or $r.CoresBuilt) {
+                $cList = [System.Collections.Generic.List[int]]::new()
+                foreach ($cc0 in $r.CpuChecks) { if ($cc0.Check.IsChecked) { [void]$cList.Add([int]$cc0.CpuId) } }
+                if ($cList.Count -gt 1) { $cList.Sort() }
+                @($cList.ToArray())
+            } else { @($r.UiCpus) }
             $affChanged = ($selMode -ne $r.OrigMode) -or ($selMode -eq "Specified" -and (($selCpus -join ',') -ne ($r.OrigCpus -join ',')))
             $msiChanged = ($r.ChkMsi.IsEnabled -and ([bool]$r.ChkMsi.IsChecked -ne [bool]$r.OrigMsiOn))
             $rowKbd  = [bool]($r.Device.PSObject.Properties['HasKeyboard'] -and $r.Device.HasKeyboard)
@@ -73078,34 +75629,102 @@ function Initialize-InterruptAffinityTab {
     $ChkIntShowSmt.Add_Click({
         param($sender, $e)
         $St = $sender.Tag; if (-not $St) { return }
-        # Preserve only genuinely modified pending edits across the card rebuild (so toggling SMT never auto-expands unmodified 'other' devices)
-        $pendMap = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $curDevs = [System.Collections.Generic.List[object]]::new()
-        foreach ($r in $St.Rows) {
-            if ($r -and $r.Device) {
-                [void]$curDevs.Add($r.Device)
-                $sMode = if ($r.RadSpec.IsChecked) { "Specified" } else { "Default" }
-                $sCpus = if (-not $r.PSObject.Properties['CoresBuilt'] -or $r.CoresBuilt) { @($r.CpuChecks | Where-Object { $_.Check.IsChecked } | ForEach-Object { [int]$_.CpuId } | Sort-Object) } else { @($r.UiCpus) }
-                $sMsi  = [bool]$r.ChkMsi.IsChecked
-                $rDirty = ($sMode -ne $r.OrigMode) -or ($sMode -eq "Specified" -and (($sCpus -join ',') -ne ($r.OrigCpus -join ','))) -or ($r.ChkMsi.IsEnabled -and ($sMsi -ne [bool]$r.OrigMsiOn))
-                if ($rDirty) {
-                    $pendMap[[string]$r.Device.PnpId] = [PSCustomObject]@{
-                        Mode   = $sMode
-                        CpuIds = $sCpus
-                        MsiOn  = $sMsi
+        # Fast path: when device cards are already built, update only CoreBuildCtx + built CoreWrap panels in place (no card/chart/map teardown)
+        if ($St.Rows.Count -gt 0) {
+            $showSmt = [bool]$St.ChkSmt.IsChecked
+            $coresToOffer = [System.Collections.Generic.List[object]]::new()
+            $isAsymS = $false; $isVCacheS = $false
+            if ($St.Topology -and $St.Topology.Ok) {
+                $isAsymS = Test-IsAsymmetricL3Topology -Topology $St.Topology
+                $isVCacheS = ($isAsymS -and (Test-IsVCacheTopology -Topology $St.Topology))
+                $minPriS = 0
+                if ($St.Topology.PSObject.Properties['HasSchedulingClass'] -and [bool]$St.Topology.HasSchedulingClass) {
+                    $minTmpS = [int]::MaxValue
+                    foreach ($cc1 in @($St.Topology.Cores)) {
+                        if ($cc1.IsPCore -and (-not $isAsymS -or $cc1.CcdIndex -eq $St.Topology.PrimaryCcdIndex) -and $cc1.PSObject.Properties['SchedulingClass'] -and [int]$cc1.SchedulingClass -ge 0) {
+                            if ([int]$cc1.SchedulingClass -lt $minTmpS) { $minTmpS = [int]$cc1.SchedulingClass }
+                        }
+                    }
+                    if ($minTmpS -lt [int]::MaxValue) { $minPriS = $minTmpS }
+                }
+                foreach ($c in @($St.Topology.Cores)) {
+                    $tagParts = [System.Collections.Generic.List[string]]::new()
+                    if ($St.Topology.IsHybrid) { [void]$tagParts.Add($(if ($c.IsPCore) { "P" } else { "E" })) }
+                    if ($St.Topology.IsMultiCcd) { [void]$tagParts.Add($(if ($isVCacheS) { "CCD$($c.CcdIndex)" } else { "L3-$($c.CcdIndex)" })) }
+                    $suffix = if ($tagParts.Count -gt 0) { " " + ($tagParts -join "/") } else { "" }
+                    $schedTip = ""
+                    $isPriPCore = ($c.IsPCore -and (-not $isAsymS -or $c.CcdIndex -eq $St.Topology.PrimaryCcdIndex))
+                    if ($isPriPCore -and $St.Topology.PSObject.Properties['HasSchedulingClass'] -and [bool]$St.Topology.HasSchedulingClass -and $c.PSObject.Properties['SchedulingClass'] -and [int]$c.SchedulingClass -ge 0) {
+                        if ($c.PSObject.Properties['IsPreferredCore'] -and [bool]$c.IsPreferredCore) {
+                            $schedTip = " [Preferred gaming core - scheduler rank $($c.SchedulingClass)/$($St.Topology.MaxSchedulingClass); avoid for interrupts]"
+                        } elseif ($c.CoreIndex -gt 0 -and [int]$c.SchedulingClass -eq $minPriS) {
+                            $schedTip = " [Lowest scheduler load - rank $($c.SchedulingClass)/$($St.Topology.MaxSchedulingClass); ideal for interrupts]"
+                        } else {
+                            $schedTip = " [Windows scheduler rank $($c.SchedulingClass)/$($St.Topology.MaxSchedulingClass)]"
+                        }
+                    }
+                    $l3TipLbl = if ($isVCacheS) { "CCD$($c.CcdIndex)" } else { "L3 group $($c.CcdIndex)" }
+                    $tip0 = "Physical Core $($c.CoreIndex), logical CPU $($c.PrimaryCpu)" + $(if ($c.CoreIndex -eq 0) { " (OS default timer/system core)" } else { "" }) + $(if ($St.Topology.IsHybrid) { $(if ($c.IsPCore) { " [Performance core]" } else { " [Efficiency core - avoid for GPU]" }) } else { "" }) + $(if ($St.Topology.IsMultiCcd) { " [$l3TipLbl, $($c.L3CacheMB) MB L3]" } else { "" }) + $schedTip
+                    [void]$coresToOffer.Add([PSCustomObject]@{ CpuId = [int]$c.PrimaryCpu; Label = "C$($c.CoreIndex) ($($c.PrimaryCpu))$suffix"; Tip = $tip0; IsSmt = $false; Core = $c })
+                    if ($showSmt) {
+                        foreach ($sib in @($c.SmtSiblings)) {
+                            [void]$coresToOffer.Add([PSCustomObject]@{ CpuId = [int]$sib; Label = "C$($c.CoreIndex)s ($sib)$suffix"; Tip = "SMT sibling of Physical Core $($c.CoreIndex) (logical CPU $sib)"; IsSmt = $true; Core = $c })
+                        }
                     }
                 }
+            } else {
+                $cnt = [Math]::Min(64, [Environment]::ProcessorCount)
+                for ($i = 0; $i -lt $cnt; $i++) {
+                    [void]$coresToOffer.Add([PSCustomObject]@{ CpuId = $i; Label = "CPU $i"; Tip = "Logical CPU $i"; IsSmt = $false; Core = $null })
+                }
             }
+            $maxCpuLblLen = 0
+            foreach ($coM in $coresToOffer) { $lLen = ([string]$coM.Label).Length; if ($lLen -gt $maxCpuLblLen) { $maxCpuLblLen = $lLen } }
+            $cpuCbMinW = [Math]::Max(74, [Math]::Ceiling(38 + ($maxCpuLblLen * 5.1)))
+            $offeredSet = [System.Collections.Generic.HashSet[int]]::new()
+            foreach ($co in $coresToOffer) { [void]$offeredSet.Add($co.CpuId) }
+            [uint64]$cardGrp0Mask = if ($St.Topology -and $St.Topology.Ok -and $St.Topology.PSObject.Properties['Group0Mask'] -and [uint64]$St.Topology.Group0Mask -gt 0) { [uint64]$St.Topology.Group0Mask } else { [uint64]0 }
+            $cardGrp0Max = if ($St.Topology -and $St.Topology.Ok -and $St.Topology.PSObject.Properties['Group0LogicalCount'] -and [int]$St.Topology.Group0LogicalCount -gt 0) { [int]$St.Topology.Group0LogicalCount } else { [Math]::Min(64, [Environment]::ProcessorCount) }
+            foreach ($r in $St.Rows) {
+                if (-not $r -or -not $r.PSObject.Properties['CoreBuildCtx'] -or -not $r.CoreBuildCtx) { continue }
+                $curCpus = if (-not $r.PSObject.Properties['CoresBuilt'] -or $r.CoresBuilt) {
+                    $cList = [System.Collections.Generic.List[int]]::new()
+                    foreach ($cc0 in $r.CpuChecks) { if ($cc0.Check.IsChecked) { [void]$cList.Add([int]$cc0.CpuId) } }
+                    if ($cList.Count -gt 1) { $cList.Sort() }
+                    @($cList.ToArray())
+                } else { @($r.UiCpus) }
+                $r.UiCpus = $curCpus
+                $rowCores = [System.Collections.Generic.List[object]]::new()
+                foreach ($co in $coresToOffer) { [void]$rowCores.Add($co) }
+                $extraCpus = [System.Collections.Generic.SortedSet[int]]::new()
+                foreach ($oc in @($r.OrigCpus)) { if (-not $offeredSet.Contains([int]$oc)) { [void]$extraCpus.Add([int]$oc) } }
+                foreach ($uc in $curCpus) { if (-not $offeredSet.Contains([int]$uc)) { [void]$extraCpus.Add([int]$uc) } }
+                foreach ($ec in $extraCpus) {
+                    $isInactiveEc = ($ec -lt 0 -or $ec -ge 64 -or $(if ($cardGrp0Mask -gt 0) { ($cardGrp0Mask -band ([uint64]1 -shl $ec)) -eq 0 } else { $ec -ge $cardGrp0Max }))
+                    if ($isInactiveEc) {
+                        [void]$rowCores.Add([PSCustomObject]@{ CpuId = $ec; Label = "CPU $ec (inactive)"; Tip = "CPU $ec is not active on your current CPU (e.g. after disabling SMT/HT in BIOS or swapping CPUs) - uncheck or switch to OS Default."; IsSmt = $true; IsInactive = $true; Core = $null })
+                    } else {
+                        [void]$rowCores.Add([PSCustomObject]@{ CpuId = $ec; Label = "CPU $ec (pinned)"; Tip = "Selected logical CPU $ec"; IsSmt = $true; IsInactive = $false; Core = $null })
+                    }
+                }
+                $r.CoreBuildCtx.RowCores  = $rowCores
+                $r.CoreBuildCtx.CpuCbMinW = $cpuCbMinW
+                if ($r.CoresBuilt -and $r.EnsureCores) {
+                    $r.CoreWrap.Children.Clear()
+                    $r.CpuChecks.Clear()
+                    $r.CoresBuilt = $false
+                    & $r.EnsureCores $r
+                }
+            }
+            & $St.RefreshEval $St
+            return
         }
-        if ($curDevs.Count -gt 0) {
-            & $St.RebuildCards $St $curDevs.ToArray() $pendMap -SkipNetRssRefresh
-        } else {
-            $freshAll = @(Get-MsiInterruptDevices -BackupDir $St.BackupDir)
-            $Script:MsiDevices = $freshAll
-            $Script:MsiDevicesAt = [DateTime]::UtcNow
-            if ($St.PSObject.Properties['AllDevices']) { $St.AllDevices = $freshAll } else { $St | Add-Member -NotePropertyName AllDevices -NotePropertyValue $freshAll -Force }
-            & $St.RebuildCards $St @($freshAll | Where-Object { $_.IsEditable }) $pendMap -SkipNetRssRefresh
-        }
+        $pendMap = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $freshAll = @(Get-MsiInterruptDevices -BackupDir $St.BackupDir)
+        $Script:MsiDevices = $freshAll
+        $Script:MsiDevicesAt = [DateTime]::UtcNow
+        if ($St.PSObject.Properties['AllDevices']) { $St.AllDevices = $freshAll } else { $St | Add-Member -NotePropertyName AllDevices -NotePropertyValue $freshAll -Force }
+        & $St.RebuildCards $St @($freshAll | Where-Object { $_.IsEditable }) $pendMap -SkipNetRssRefresh
     })
 
     $BtnIntHowItWorks.Add_Click({
@@ -73137,15 +75756,17 @@ function Initialize-InterruptAffinityTab {
             if ($ColIntChart)       { $ColIntChart.Width = [System.Windows.GridLength]::new(0) }
             if ($BtnIntShowChart)   { $BtnIntShowChart.Visibility = [System.Windows.Visibility]::Visible }
             if ($BtnIntLiveToolbar) { $BtnIntLiveToolbar.Visibility = [System.Windows.Visibility]::Visible }
+            if ($IntListPanel)      { Add-InterruptMapCard -Panel $IntListPanel }
         })
     }
     if ($BtnIntShowChart) {
         $BtnIntShowChart.Add_Click({
             if ($ColIntChartGap)    { $ColIntChartGap.Width = [System.Windows.GridLength]::new(10) }
-            if ($ColIntChart)       { $ColIntChart.Width = [System.Windows.GridLength]::new(43, [System.Windows.GridUnitType]::Star) }
+            if ($ColIntChart)       { $ColIntChart.Width = [System.Windows.GridLength]::new(48, [System.Windows.GridUnitType]::Star) }
             if ($IntChartCard)      { $IntChartCard.Visibility = [System.Windows.Visibility]::Visible }
             if ($BtnIntShowChart)   { $BtnIntShowChart.Visibility = [System.Windows.Visibility]::Collapsed }
             if ($BtnIntLiveToolbar) { $BtnIntLiveToolbar.Visibility = [System.Windows.Visibility]::Collapsed }
+            if ($IntRightPanel)     { Add-InterruptMapCard -Panel $IntRightPanel }
         })
     }
 
@@ -73900,23 +76521,42 @@ function Refresh-InterruptAffinityTab {
             $st.TxtStatus.Foreground = Get-CachedBrush "#A1A1AA"
         }
         try { Ensure-DisplayRefreshNative } catch { }
-        Start-UiAsyncJob -Slot "IntEdit" -TimeoutMs 20000 -Work {
-            $topoW = $null; $cpW = $null; $snapW = $null; $usbW = $null
-            if ("ZeroHook.DisplayRefreshNative" -as [type]) {
-                try { $topoW = [ZeroHook.DisplayRefreshNative]::GetCpuTopology() } catch { }
-                try { $cpW   = [ZeroHook.DisplayRefreshNative]::GetCoreParkingAc() } catch { }
-                try { $snapW = [ZeroHook.DisplayRefreshNative]::GetPciInterruptSnapshot() } catch { }
-                try { $usbW  = @([ZeroHook.DisplayRefreshNative]::GetUsbPeripheralMap()) } catch { }
+        Start-UiAsyncJob -Slot "IntEdit" -TimeoutMs 20000 -ArgumentList @($Script:MsiCpuTopology) -Work {
+            param($CachedTopo)
+            $topoW = if ($null -ne $CachedTopo -and $CachedTopo.Ok) { $CachedTopo } else { $null }
+            $cpW = $null; $snapW = $null; $usbW = $null
+            $drType = "ZeroHook.DisplayRefreshNative" -as [type]
+            if ($drType) {
+                $startTask = {
+                    param([type]$T, [string]$M)
+                    try {
+                        $mi = $T.GetMethod($M, [Type]::EmptyTypes)
+                        if (-not $mi) { return $null }
+                        return [System.Threading.Tasks.Task[object]]::Run([System.Delegate]::CreateDelegate([System.Func[object]], $mi))
+                    } catch { return $null }
+                }
+                $tSnap = & $startTask $drType 'GetPciInterruptSnapshot'
+                $tUsb  = & $startTask $drType 'GetUsbPeripheralMap'
+                $tCp   = & $startTask $drType 'GetCoreParkingAc'
+                $tTopo = if ($null -eq $topoW) { & $startTask $drType 'GetCpuTopology' } else { $null }
+                if ($tTopo) { try { $topoW = $tTopo.GetAwaiter().GetResult() } catch { } }
+                elseif ($null -eq $topoW) { try { $topoW = [ZeroHook.DisplayRefreshNative]::GetCpuTopology() } catch { } }
+                if ($tCp)   { try { $cpW   = $tCp.GetAwaiter().GetResult() } catch { } }
+                else        { try { $cpW   = [ZeroHook.DisplayRefreshNative]::GetCoreParkingAc() } catch { } }
+                if ($tSnap) { try { $snapW = $tSnap.GetAwaiter().GetResult() } catch { } }
+                else        { try { $snapW = [ZeroHook.DisplayRefreshNative]::GetPciInterruptSnapshot() } catch { } }
+                if ($tUsb)  { try { $usbW  = @($tUsb.GetAwaiter().GetResult()) } catch { } }
+                else        { try { $usbW  = @([ZeroHook.DisplayRefreshNative]::GetUsbPeripheralMap()) } catch { } }
             }
             [PSCustomObject]@{ Topology = $topoW; CoreParking = $cpW; Snapshot = $snapW; UsbMap = $usbW }
         } -OnComplete {
-            param($out, $jobSt)
+            param($out, $st)
             if ($Script:WindowClosed) { return }
             if ($Script:IntEditState -and [bool]$Script:IntEditState.IsBusy) { return }
             $bundle = if ($out -and $out.Count -gt 0) { $out[0] } else { $null }
             Refresh-InterruptAffinityTab -PreloadedBundle $bundle
         } -OnError {
-            param($err, $jobSt)
+            param($err, $st)
             if ($Script:WindowClosed) { return }
             Write-DiagnosticLog -Level "WARN" -Source "INTERRUPT" -Message "Async Interrupt Affinity probe failed ($err)."
             if ($Script:IntEditState -and $Script:IntEditState.Rows.Count -eq 0) {
@@ -74115,7 +76755,11 @@ function Switch-PcDiagSubTab {
     if ($SubTab -eq "Health" -and -not $Script:PcHealthTabLoaded) {
         Refresh-PcHealthCheckTab
     } elseif ($SubTab -eq "Msi" -and -not $Script:MsiTabLoaded) {
-        Refresh-MsiAffinityTab
+        if (@($Script:MsiDevices).Count -gt 0 -and $Script:MsiDevicesAt -and ([DateTime]::UtcNow - $Script:MsiDevicesAt).TotalSeconds -lt 30) {
+            Refresh-MsiAffinityTab -PreloadedDevices $Script:MsiDevices -PreloadedTopology $Script:MsiCpuTopology
+        } else {
+            Refresh-MsiAffinityTab
+        }
     }
 }
 
@@ -74489,8 +77133,25 @@ function Get-DiskWritesModel {
             }
         }
     }
-    $byTotal = @(@($Rows) | Where-Object { $_.Total -ge 1000 } | Sort-Object Total -Descending | Select-Object -First $Top)
-    $byRecent = @(@($Rows) | Where-Object { $_.Recent -ge 1000 } | Sort-Object Recent -Descending | Select-Object -First $Top)
+    # O(N) top-K selection (avoids sorting all running processes on every 2-second live tick)
+    $pickTop = {
+        param([object[]]$Src, [string]$Prop, [int]$K)
+        $best = [System.Collections.Generic.List[object]]::new($K + 1)
+        foreach ($r in $Src) {
+            if ($null -eq $r) { continue }
+            $v = [double]$r.$Prop
+            if ($v -lt 1000.0) { continue }
+            $pos = $best.Count
+            while ($pos -gt 0 -and $v -gt [double]$best[$pos - 1].$Prop) { $pos-- }
+            if ($pos -lt $K) {
+                $best.Insert($pos, $r)
+                if ($best.Count -gt $K) { $best.RemoveAt($K) }
+            }
+        }
+        return @($best.ToArray())
+    }
+    $byTotal = @(& $pickTop @($Rows) 'Total' $Top)
+    $byRecent = @(& $pickTop @($Rows) 'Recent' $Top)
     return [PSCustomObject]@{ Since = @(& $list $byTotal $false); Recent = @(& $list $byRecent $true); Notes = $notes; Sum = $sum; Up = $up }
 }
 
@@ -74499,57 +77160,69 @@ function Get-DiskWritesModel {
 function Get-DiskDriveWork {
     return {
         param([bool]$Full)
-        $out = [PSCustomObject]@{ Drives = @(); Services = New-Object 'System.Collections.Generic.Dictionary[int,string]' }
+        $out = [PSCustomObject]@{ Drives = @(); Services = [System.Collections.Generic.Dictionary[int,string]]::new() }
+        $cimSess = $null
+        try { $cimSess = New-CimSession -ErrorAction Stop } catch { $cimSess = $null }
         try {
-            $names = @{}
-            foreach ($s in @(Get-CimInstance -ClassName Win32_Service -Filter "State='Running'" -Property Name, DisplayName, ProcessId -ErrorAction Stop)) {
-                $id = [int]$s.ProcessId
-                $said = if ($s.DisplayName) { [string]$s.DisplayName } else { [string]$s.Name }
-                $names[$id] = if ($names.ContainsKey($id)) { "$($names[$id]), $said" } else { $said }
-            }
-            foreach ($id in $names.Keys) { $out.Services[$id] = $names[$id] }
-        } catch { }
-        $drives = @{}
-        $drive = { param([int]$Number) if (-not $drives.ContainsKey($Number)) { $drives[$Number] = [PSCustomObject]@{ Number = $Number; Letters = ""; Model = ""; Size = 0.0; Kind = ""; Written = -1.0; Read = -1.0; Health = $null } }; return $drives[$Number] }
-        try {
-            # The raw counters are sums since Windows started
-            foreach ($p in @(Get-CimInstance -ClassName Win32_PerfRawData_PerfDisk_PhysicalDisk -ErrorAction Stop)) {
-                if ("$($p.Name)" -notmatch '^(\d+)((?:\s+[A-Za-z]:)*)\s*$') { continue }
-                $letters = "$($Matches[2])".Trim()
-                $d = & $drive ([int]$Matches[1])
-                $d.Letters = $letters
-                $d.Written = [double]$p.DiskWriteBytesPersec
-                $d.Read = [double]$p.DiskReadBytesPersec
-            }
-        } catch { }
-        if ($Full) {
-            $media = @{}
-            try { foreach ($p in @(Get-CimInstance -Namespace "root\Microsoft\Windows\Storage" -ClassName MSFT_PhysicalDisk -ErrorAction Stop)) { $media["$($p.DeviceId)"] = $p } } catch { }
             try {
-                foreach ($w in @(Get-CimInstance -ClassName Win32_DiskDrive -Property DeviceID, Index, Model, Size -ErrorAction Stop)) {
-                    if (-not $w.Size) { continue }
-                    $d = & $drive ([int]$w.Index)
-                    $d.Model = "$($w.Model)".Trim()
-                    $d.Size = [double]$w.Size
-                    $p = $media["$($w.Index)"]
-                    $bus = if ($p) { [int]$p.BusType } else { 0 }
-                    $type = if ($p) { [int]$p.MediaType } else { 0 }
-                    $log = $null
-                    try { $log = [ZeroHook.DiskWriteReader]::Health([string]$w.DeviceID) } catch { }
-                    $d.Kind = if ($log -or $bus -eq 17) { "NVMe" } elseif ($bus -eq 7) { "USB" } elseif ($type -eq 4) { "SSD" } elseif ($type -eq 3) { "HDD" } else { "" }
-                    if ($log) {
-                        $d.Health = [PSCustomObject]@{ Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
-                    } elseif ($p) {
-                        # No log of its own: what Windows has. Its Wear counts for NVMe drives only (see Drive health)
-                        $c = $null
-                        try { $c = @(Get-CimAssociatedInstance -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop)[0] } catch { }
-                        if ($c) { $d.Health = [PSCustomObject]@{ Used = $(if ($bus -eq 17 -and $null -ne $c.Wear) { [int]$c.Wear } else { -1 }); Written = -1.0; Read = -1.0; Hours = $(if ($c.PowerOnHours) { [double]$c.PowerOnHours } else { 0.0 }); Celsius = $(if ($c.Temperature) { [int]$c.Temperature } else { 0 }) } }
-                    }
+                $names = @{}
+                $svcs = @(if ($cimSess) { Get-CimInstance -CimSession $cimSess -ClassName Win32_Service -Filter "State='Running'" -Property Name, DisplayName, ProcessId -ErrorAction Stop } else { Get-CimInstance -ClassName Win32_Service -Filter "State='Running'" -Property Name, DisplayName, ProcessId -ErrorAction Stop })
+                foreach ($s in $svcs) {
+                    $id = [int]$s.ProcessId
+                    $said = if ($s.DisplayName) { [string]$s.DisplayName } else { [string]$s.Name }
+                    $names[$id] = if ($names.ContainsKey($id)) { "$($names[$id]), $said" } else { $said }
+                }
+                foreach ($id in $names.Keys) { $out.Services[$id] = $names[$id] }
+            } catch { }
+            $drives = @{}
+            $drive = { param([int]$Number) if (-not $drives.ContainsKey($Number)) { $drives[$Number] = [PSCustomObject]@{ Number = $Number; Letters = ""; Model = ""; Size = 0.0; Kind = ""; Written = -1.0; Read = -1.0; Health = $null } }; return $drives[$Number] }
+            try {
+                # The raw counters are sums since Windows started
+                $perfDisks = @(if ($cimSess) { Get-CimInstance -CimSession $cimSess -ClassName Win32_PerfRawData_PerfDisk_PhysicalDisk -ErrorAction Stop } else { Get-CimInstance -ClassName Win32_PerfRawData_PerfDisk_PhysicalDisk -ErrorAction Stop })
+                foreach ($p in $perfDisks) {
+                    if ("$($p.Name)" -notmatch '^(\d+)((?:\s+[A-Za-z]:)*)\s*$') { continue }
+                    $letters = "$($Matches[2])".Trim()
+                    $d = & $drive ([int]$Matches[1])
+                    $d.Letters = $letters
+                    $d.Written = [double]$p.DiskWriteBytesPersec
+                    $d.Read = [double]$p.DiskReadBytesPersec
                 }
             } catch { }
+            if ($Full) {
+                $media = @{}
+                try {
+                    $msftDisks = @(if ($cimSess) { Get-CimInstance -CimSession $cimSess -Namespace "root\Microsoft\Windows\Storage" -ClassName MSFT_PhysicalDisk -ErrorAction Stop } else { Get-CimInstance -Namespace "root\Microsoft\Windows\Storage" -ClassName MSFT_PhysicalDisk -ErrorAction Stop })
+                    foreach ($p in $msftDisks) { $media["$($p.DeviceId)"] = $p }
+                } catch { }
+                try {
+                    $wmiDisks = @(if ($cimSess) { Get-CimInstance -CimSession $cimSess -ClassName Win32_DiskDrive -Property DeviceID, Index, Model, Size -ErrorAction Stop } else { Get-CimInstance -ClassName Win32_DiskDrive -Property DeviceID, Index, Model, Size -ErrorAction Stop })
+                    foreach ($w in $wmiDisks) {
+                        if (-not $w.Size) { continue }
+                        $d = & $drive ([int]$w.Index)
+                        $d.Model = "$($w.Model)".Trim()
+                        $d.Size = [double]$w.Size
+                        $p = $media["$($w.Index)"]
+                        $bus = if ($p) { [int]$p.BusType } else { 0 }
+                        $type = if ($p) { [int]$p.MediaType } else { 0 }
+                        $log = $null
+                        try { $log = [ZeroHook.DiskWriteReader]::Health([string]$w.DeviceID) } catch { }
+                        $d.Kind = if ($log -or $bus -eq 17) { "NVMe" } elseif ($bus -eq 7) { "USB" } elseif ($type -eq 4) { "SSD" } elseif ($type -eq 3) { "HDD" } else { "" }
+                        if ($log) {
+                            $d.Health = [PSCustomObject]@{ Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
+                        } elseif ($p) {
+                            # No log of its own: what Windows has. Its Wear counts for NVMe drives only (see Drive health)
+                            $c = $null
+                            try { $c = @(if ($cimSess) { Get-CimAssociatedInstance -CimSession $cimSess -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop } else { Get-CimAssociatedInstance -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop })[0] } catch { }
+                            if ($c) { $d.Health = [PSCustomObject]@{ Used = $(if ($bus -eq 17 -and $null -ne $c.Wear) { [int]$c.Wear } else { -1 }); Written = -1.0; Read = -1.0; Hours = $(if ($c.PowerOnHours) { [double]$c.PowerOnHours } else { 0.0 }); Celsius = $(if ($c.Temperature) { [int]$c.Temperature } else { 0 }) } }
+                        }
+                    }
+                } catch { }
+            }
+            # A drive without a size is an empty card reader or the like
+            $out.Drives = @($drives.Values | Where-Object { -not $Full -or $_.Size -gt 0 } | Sort-Object Number)
+        } finally {
+            if ($cimSess) { try { $cimSess.Dispose() } catch { } }
         }
-        # A drive without a size is an empty card reader or the like
-        $out.Drives = @($drives.Values | Where-Object { -not $Full -or $_.Size -gt 0 } | Sort-Object Number)
         return $out
     }
 }
@@ -74693,24 +77366,24 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $pnlNotes = $win.FindName("PnlDwNotes"); $bdNotes = $win.FindName("BdDwNotes"); $pnlDrives = $win.FindName("PnlDwDrives")
     $txtRecent = $win.FindName("TxtDwRecent"); $txtTotal = $win.FindName("TxtDwTotal"); $txtStatus = $win.FindName("TxtDwStatus")
     $btnCopy = $win.FindName("BtnDwCopy"); $btnPause = $win.FindName("BtnDwPause"); $btnClose = $win.FindName("BtnDwClose")
-    $dw = [PSCustomObject]@{ Reader = $null; Timer = $null; Failed = $false; Closed = $false; Looks = 0; Model = $null; Drives = @(); Gpus = @(); Cache = @{}; Said = ""; Bugs = ""; Since = @(); Recent = @(); JobAt = [DateTime]::MinValue; Full = $false }
+    $dw = [PSCustomObject]@{ Reader = $null; Timer = $null; Failed = $false; Closed = $false; Looks = 0; Model = $null; Drives = @(); DriveUi = [System.Collections.Generic.List[object]]::new(); Gpus = @(); Cache = @{}; Said = ""; Bugs = ""; Since = @(); Recent = @(); JobAt = [DateTime]::MinValue; Full = $false }
 
     # A list's head and its five rows, made once and filled at every look: name and figures, the explanation, a bar
     $newRows = {
         param($Panel, [string[]]$Heads)
         $line = {
-            $g = New-Object System.Windows.Controls.Grid
+            $g = [System.Windows.Controls.Grid]::new()
             foreach ($w in @(-1, 70, 70, 70)) {
-                $c = New-Object System.Windows.Controls.ColumnDefinition
+                $c = [System.Windows.Controls.ColumnDefinition]::new()
                 $c.Width = if ($w -lt 0) { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::new($w) }
                 [void]$g.ColumnDefinitions.Add($c)
             }
-            foreach ($r in 0..2) { $h = New-Object System.Windows.Controls.RowDefinition; $h.Height = [System.Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($h) }
+            foreach ($r in 0..2) { $h = [System.Windows.Controls.RowDefinition]::new(); $h.Height = [System.Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($h) }
             return $g
         }
         $cell = {
             param($Grid, [int]$Col, [string]$Text, [string]$Color, [double]$Size, [bool]$Bold)
-            $t = New-Object System.Windows.Controls.TextBlock
+            $t = [System.Windows.Controls.TextBlock]::new()
             $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = Get-CachedBrush $Color
             $t.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             if ($Bold) { $t.FontWeight = [System.Windows.FontWeights]::SemiBold }
@@ -74734,11 +77407,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $third = & $cell $g 3 "" "#B4B4C2" 12 $false
             $hint = & $cell $g 0 "" "#A1A1AA" 11 $false
             [System.Windows.Controls.Grid]::SetRow($hint, 1); [System.Windows.Controls.Grid]::SetColumnSpan($hint, 4)
-            $bar = New-Object System.Windows.Controls.Border
+            $bar = [System.Windows.Controls.Border]::new()
             $bar.Height = 3; $bar.CornerRadius = [System.Windows.CornerRadius]::new(1.5); $bar.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
             $bar.Background = Get-CachedBrush "#38BDF8"
             $bar.RenderTransformOrigin = [System.Windows.Point]::new(0.0, 0.5)
-            $scale = New-Object System.Windows.Media.ScaleTransform (0.0, 1.0)
+            $scale = [System.Windows.Media.ScaleTransform]::new(0.0, 1.0)
             $bar.RenderTransform = $scale
             [System.Windows.Controls.Grid]::SetRow($bar, 2); [System.Windows.Controls.Grid]::SetColumnSpan($bar, 4)
             [void]$g.Children.Add($bar)
@@ -74781,15 +77454,32 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $bdNotes.ToolTip = if ($notes.Count -gt 0) { $null } else { "Looked for: the endless writing of NVIDIA's drivers 621.14 and 621.24, AMD's drivers 26.10.1 and 26.10.2 and the NVIDIA App 11.0.9,`nand any other program that keeps writing at a rate of 20 GB a day or more for at least an hour." }
     }
     $showDrives = {
+        $driveList = @($dw.Drives)
+        $cols = if ($driveList.Count -eq 1) { 1 } else { 2 }
+        if ($pnlDrives.Columns -ne $cols) { $pnlDrives.Columns = $cols }
+        if ($dw.DriveUi.Count -eq $driveList.Count -and $driveList.Count -gt 0) {
+            for ($di = 0; $di -lt $driveList.Count; $di++) {
+                $d = $driveList[$di]
+                $c = if ($d -is [int]) { [PSCustomObject]@{ Title = "Reading your drive..."; Pill = ""; PillColor = "#A1A1AA"; Life = " "; Boot = " "; Tip = "" } } else { Get-DiskDriveCard -Drive $d -Up $dw.Model.Up }
+                $du = $dw.DriveUi[$di]
+                if ($du.Pill.Text -cne $c.Pill) { $du.Pill.Text = $c.Pill }
+                $du.Pill.Foreground = Get-CachedBrush $c.PillColor
+                if ($du.Title.Text -cne $c.Title) { $du.Title.Text = $c.Title }
+                if ($du.Life.Text -cne $c.Life) { $du.Life.Text = $c.Life }
+                if ($du.Boot.Text -cne $c.Boot) { $du.Boot.Text = $c.Boot }
+                $du.Border.ToolTip = if ($c.Tip) { $c.Tip } else { $null }
+            }
+            return
+        }
         $pnlDrives.Children.Clear()
-        $pnlDrives.Columns = if (@($dw.Drives).Count -eq 1) { 1 } else { 2 }
-        foreach ($d in @($dw.Drives)) {
+        $dw.DriveUi.Clear()
+        foreach ($d in $driveList) {
             $c = if ($d -is [int]) { [PSCustomObject]@{ Title = "Reading your drive..."; Pill = ""; PillColor = "#A1A1AA"; Life = " "; Boot = " "; Tip = "" } } else { Get-DiskDriveCard -Drive $d -Up $dw.Model.Up }
-            $b = New-Object System.Windows.Controls.Border
+            $b = [System.Windows.Controls.Border]::new()
             $b.Background = Get-CachedBrush "#0F0F14"; $b.BorderBrush = Get-CachedBrush "#2D2D3A"; $b.BorderThickness = [System.Windows.Thickness]::new(1)
             $b.CornerRadius = [System.Windows.CornerRadius]::new(8); $b.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8); $b.Margin = [System.Windows.Thickness]::new(5, 0, 5, 10)
-            $s = New-Object System.Windows.Controls.StackPanel
-            $top = New-Object System.Windows.Controls.DockPanel
+            $s = [System.Windows.Controls.StackPanel]::new()
+            $top = [System.Windows.Controls.DockPanel]::new()
             $pill = New-UiText -Text $c.Pill -Color $c.PillColor -Size 12 -Bold -Margin "10,0,0,0"
             [System.Windows.Controls.DockPanel]::SetDock($pill, [System.Windows.Controls.Dock]::Right)
             [void]$top.Children.Add($pill)
@@ -74797,11 +77487,14 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $title.TextWrapping = [System.Windows.TextWrapping]::NoWrap; $title.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             [void]$top.Children.Add($title)
             [void]$s.Children.Add($top)
-            [void]$s.Children.Add((New-UiText -Text $c.Life -Color "#D4D4D8" -Size 11.5 -Margin "0,2,0,0"))
-            [void]$s.Children.Add((New-UiText -Text $c.Boot -Color "#A1A1AA" -Size 11.5 -Margin "0,1,0,0"))
+            $lifeTb = New-UiText -Text $c.Life -Color "#D4D4D8" -Size 11.5 -Margin "0,2,0,0"
+            $bootTb = New-UiText -Text $c.Boot -Color "#A1A1AA" -Size 11.5 -Margin "0,1,0,0"
+            [void]$s.Children.Add($lifeTb)
+            [void]$s.Children.Add($bootTb)
             $b.Child = $s
             if ($c.Tip) { $b.ToolTip = $c.Tip }
             [void]$pnlDrives.Children.Add($b)
+            [void]$dw.DriveUi.Add([PSCustomObject]@{ Border = $b; Title = $title; Pill = $pill; Life = $lifeTb; Boot = $bootTb })
         }
     }
     $show = {
@@ -77113,8 +79806,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             <Grid DockPanel.Dock="Left" Width="230" Margin="0,0,10,0">
                 <TextBox x:Name="TxtChSearch" Height="30" Padding="6,0,24,0" FontSize="12.5" VerticalContentAlignment="Center"/>
                 <TextBlock x:Name="TxtChSearchHint" Text="Search history..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
-                <Button x:Name="BtnChSearchClear" Style="{StaticResource ClearSearchButton}" Content="&#x00D7;" Width="20" Height="20" FontSize="13"
-                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed" ToolTip="Clear search"/>
+                <Button x:Name="BtnChSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
             </Grid>
             <ComboBox x:Name="CmbChCat" DockPanel.Dock="Left" Width="140" Height="30"/>
             <TextBlock x:Name="TxtChCount" DockPanel.Dock="Right" Text="" FontSize="12" Foreground="#B4B4C2" VerticalAlignment="Center"/>
@@ -77325,6 +80017,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $ev = $args[1]
         if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control) {
             [void]$txtSearch.Focus(); $txtSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and $txtSearch -and -not [string]::IsNullOrEmpty($txtSearch.Text)) {
+            $txtSearch.Text = ""
+            $chSearchTimer.Stop()
+            if ($state.Loaded -and $win.IsLoaded) { $state.Limit = 100; & $renderCh }
+            $ev.Handled = $true
         }
     })
     $cmbCat.Add_SelectionChanged({
@@ -77372,15 +80069,17 @@ function Show-ItemPicker {
         [switch]$PrecheckExcluded,
         # Block Selected lists only items that are still active, so the count line doesn't count blocked ones
         [switch]$ActiveOnly,
+        # Restore Selected defaults to showing only items ZeroHook blocked (with 1-click chips for Was off / All)
+        [switch]$RestoreMode,
         # The Exclusions List: what is already on the list comes first, in a group of its own (ALREADY EXCLUDED)
         [switch]$ExcludedFirst,
-        # Show 'FPS cost' button (used by Exclusions List)
+        # Show 'FPS cost' button (used by Exclusions List, Block Selected and Restore Selected)
         [switch]$ShowCostButton
     )
     [xml]$PickerXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Height="760" Width="1040" MinHeight="500" MinWidth="760"
+        Height="760" Width="1060" MinHeight="500" MinWidth="780"
         WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -77403,43 +80102,73 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock x:Name="TxtHeading" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
             <TextBlock x:Name="TxtDescription" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
         </StackPanel>
-        <Grid Grid.Row="1" Margin="0,0,0,8">
-            <TextBox x:Name="TxtFilterBox" Height="30" Background="#0B0B0F" FontSize="12" VerticalContentAlignment="Center" Padding="6,0,26,0"/>
-            <TextBlock x:Name="TxtFilterHint" Text="Search by app or name..." Foreground="#9CA3AF" FontSize="12"
-                       VerticalAlignment="Center" Margin="10,0,26,0" IsHitTestVisible="False"/>
-            <Button x:Name="BtnFilterBoxClear" Style="{StaticResource ClearSearchButton}" Content="&#x00D7;" Width="20" Height="20" FontSize="13"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed" ToolTip="Clear search"/>
-        </Grid>
-        <Border x:Name="PresetBar" Grid.Row="2" Background="#0B0B0F" BorderBrush="#23232E" BorderThickness="1" CornerRadius="7" Padding="12,8,12,4" Margin="0,0,0,8" Visibility="Collapsed">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="QUICK SELECT" Foreground="#8A8A9A" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Top" Margin="0,6,10,0"/>
-                <WrapPanel x:Name="PresetPanel" Grid.Column="1"/>
+        <DockPanel Grid.Row="1" Margin="0,0,0,8" LastChildFill="True">
+            <Button x:Name="BtnPickerCollapseAll" DockPanel.Dock="Right" Content="Collapse groups" Height="30" Padding="10,0" FontSize="11.5" Margin="8,0,0,0"
+                    ToolTip="Collapse or expand all app groups in the list"/>
+            <StackPanel x:Name="StateChipPanel" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <Grid MinWidth="200">
+                <TextBox x:Name="TxtFilterBox" Height="30" Background="#0B0B0F" FontSize="12" VerticalContentAlignment="Center" Padding="6,0,26,0"/>
+                <TextBlock x:Name="TxtFilterHint" Text="Search by app or name..." Foreground="#9CA3AF" FontSize="12"
+                           VerticalAlignment="Center" Margin="10,0,26,0" IsHitTestVisible="False"/>
+                <Button x:Name="BtnFilterBoxClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
             </Grid>
+        </DockPanel>
+        <Border x:Name="PresetBar" Grid.Row="2" Background="#0B0B0F" BorderBrush="#23232E" BorderThickness="1" CornerRadius="7" Padding="12,8,12,4" Margin="0,0,0,8" Visibility="Collapsed">
+            <StackPanel>
+                <Grid x:Name="KindBarGrid" Margin="0,0,0,2" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="90"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="FILTER TYPE" Foreground="#8A8A9A" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Top" Margin="0,4,10,0"/>
+                    <WrapPanel x:Name="KindChipPanel" Grid.Column="1"/>
+                </Grid>
+                <Grid x:Name="PresetGrid" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="90"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="QUICK SELECT" Foreground="#8A8A9A" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Top" Margin="0,4,10,0"/>
+                    <WrapPanel x:Name="PresetPanel" Grid.Column="1"/>
+                </Grid>
+            </StackPanel>
         </Border>
         <Border Grid.Row="3" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel x:Name="ItemsPanel"/>
+                <StackPanel>
+                    <StackPanel x:Name="ItemsPanel">
+                        <StackPanel.Resources>
+                            <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                <Setter Property="ToolTipService.Placement" Value="Mouse"/>
+                            </Style>
+                        </StackPanel.Resources>
+                    </StackPanel>
+                    <Border x:Name="PickerEmptyState" Visibility="Collapsed" Margin="12,24,12,24" Padding="18,16" Background="#0B0B0F" BorderBrush="#23232E" BorderThickness="1" CornerRadius="7" HorizontalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtPickerEmpty" Text="No items match your current filter." Foreground="#B4B4C2" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <Button x:Name="BtnPickerClearFilters" Content="Clear filters" Height="26" Padding="10,0" FontSize="11.5" Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </ScrollViewer>
         </Border>
         <DockPanel Grid.Row="4" Margin="0,12,0,0">
             <Button x:Name="BtnCancel" DockPanel.Dock="Right" Content="Cancel" Height="32" MinWidth="88" Padding="18,4" IsCancel="True"/>
             <Button x:Name="BtnConfirm" DockPanel.Dock="Right" Height="32" MinWidth="88" Padding="18,4" Margin="0,0,8,0" FontWeight="SemiBold"/>
             <Button x:Name="BtnCheckVisible" Content="Check all" Height="28" Padding="10,0" FontSize="12"
-                    ToolTip="Check every item in the list (only the ones that match your search, if you searched)"/>
-            <Button x:Name="BtnUncheckVisible" Content="Uncheck all" Height="28" Padding="10,0" FontSize="12" Margin="8,0,12,0"
-                    ToolTip="Uncheck every item in the list (only the ones that match your search, if you searched)"/>
-            <Button x:Name="BtnPickerCosts" Content="FPS cost" Height="28" Padding="10,0" FontSize="12" Margin="0,0,12,0"
+                    ToolTip="Check every item currently visible in the list"/>
+            <Button x:Name="BtnUncheckVisible" Content="Uncheck all" Height="28" Padding="10,0" FontSize="12" Margin="6,0,8,0"
+                    ToolTip="Uncheck every item currently visible in the list"/>
+            <Button x:Name="BtnPickerReset" Content="Reset" Height="28" Padding="10,0" FontSize="12" Margin="0,0,8,0" Visibility="Collapsed"
+                    ToolTip="Reset checkboxes back to your currently saved Exclusions List"/>
+            <Button x:Name="BtnPickerCosts" Content="FPS cost" Height="28" Padding="10,0" FontSize="12" Margin="0,0,10,0"
                     Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD" FontWeight="SemiBold" Visibility="Collapsed"
                     ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
-            <TextBlock x:Name="TxtPickCount" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+            <TextBlock x:Name="TxtPickCount" Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
     </Grid>
 </Window>
@@ -77453,12 +80182,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 
     $picker.FindName("TxtHeading").Text = $Heading
     $picker.FindName("TxtDescription").Text = $Description
-    $filterBox    = $picker.FindName("TxtFilterBox")
-    $presetBar    = $picker.FindName("PresetBar")
-    $presetPanel  = $picker.FindName("PresetPanel")
-    $itemsPanel   = $picker.FindName("ItemsPanel")
-    $countText    = $picker.FindName("TxtPickCount")
-    $btnConfirm   = $picker.FindName("BtnConfirm")
+    $filterBox      = $picker.FindName("TxtFilterBox")
+    $presetBar      = $picker.FindName("PresetBar")
+    $kindBarGrid    = $picker.FindName("KindBarGrid")
+    $kindChipPanel  = $picker.FindName("KindChipPanel")
+    $presetGrid     = $picker.FindName("PresetGrid")
+    $presetPanel    = $picker.FindName("PresetPanel")
+    $stateChipPanel = $picker.FindName("StateChipPanel")
+    $btnCollapseAll = $picker.FindName("BtnPickerCollapseAll")
+    $itemsPanel     = $picker.FindName("ItemsPanel")
+    $emptyState     = $picker.FindName("PickerEmptyState")
+    $btnClearFlt    = $picker.FindName("BtnPickerClearFilters")
+    $countText      = $picker.FindName("TxtPickCount")
+    $btnConfirm     = $picker.FindName("BtnConfirm")
+    $btnReset       = $picker.FindName("BtnPickerReset")
     $btnConfirm.Content = $ConfirmLabel
     if ($ConfirmColor -eq "#B91C1C") {
         # Match Tab 1's calm OLED dark-red tint (Restore Everything)
@@ -77475,7 +80212,32 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 
     $entries = [System.Collections.Generic.List[object]]::new()
     $groups  = [System.Collections.Generic.List[object]]::new()
-    $pickerState = @{ Loaded = $false }
+    $presetBtns = [System.Collections.Generic.List[object]]::new()
+    $stateChipBtns = [System.Collections.Generic.List[object]]::new()
+    $kindChipBtns = [System.Collections.Generic.List[object]]::new()
+
+    $blockedByUsCount = 0
+    $wasOffCount = 0
+    $activeCount = 0
+    $excludedInitCount = 0
+    foreach ($c0 in $Candidates) {
+        $w0 = [bool]($c0.IsBlocked -and $c0.PSObject.Properties['WasOff'] -and $c0.WasOff)
+        if ($w0) { $wasOffCount++ }
+        elseif ($c0.IsBlocked) { $blockedByUsCount++ }
+        else { $activeCount++ }
+        if ($c0.IsExcluded) { $excludedInitCount++ }
+    }
+    $defaultStateFilter = if ($RestoreMode) {
+        if ($blockedByUsCount -gt 0) { "Blocked" } elseif ($wasOffCount -gt 0) { "WasOff" } else { "All" }
+    } else { "All" }
+
+    $pickerState = @{
+        Loaded       = $false
+        StateFilter  = $defaultStateFilter
+        DefaultState = $defaultStateFilter
+        KindFilter   = "ALL"
+        AllCollapsed = $false
+    }
     $blockedTotal = @($Candidates | Where-Object { $_.IsBlocked }).Count
     $brushActiveBg = (Get-CachedBrush "#280E10"); $brushActiveBg.Freeze()
     $brushItemName = (Get-CachedBrush "#E4E4E7"); $brushItemName.Freeze()
@@ -77487,75 +80249,357 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $brushAppBg    = (Get-CachedBrush "#17171F")
     $brushAppBr    = (Get-CachedBrush "#2D2D3A")
     $brushAppFg    = (Get-CachedBrush "#D4D4D8")
-    $th1           = New-Object System.Windows.Thickness(1)
-    $thStateMar    = New-Object System.Windows.Thickness(0, 0, 8, 0)
-    $thStatePad    = New-Object System.Windows.Thickness(0, 1, 0, 1)
-    $thAppPad      = New-Object System.Windows.Thickness(5, 1, 5, 1)
-    $thRowPad      = New-Object System.Windows.Thickness(6, 2.5, 8, 2.5)
-    $thRowMarPin   = New-Object System.Windows.Thickness(12, 1, 2, 1)
-    $thRowMarReg   = New-Object System.Windows.Thickness(16, 1, 4, 1)
-    $thSepMar      = New-Object System.Windows.Thickness(4, 8, 4, 2)
-    $thTogPin      = New-Object System.Windows.Thickness(2, 2, 0, 4)
-    $thTogReg      = New-Object System.Windows.Thickness(4, 5, 0, 3)
-    $thPinPad      = New-Object System.Windows.Thickness(8, 5, 8, 7)
-    $thPinMar      = New-Object System.Windows.Thickness(2, 2, 2, 8)
-    $cr4           = New-Object System.Windows.CornerRadius(4)
-    $cr5           = New-Object System.Windows.CornerRadius(5)
-    $cr7           = New-Object System.Windows.CornerRadius(7)
+    $brushChipBg   = (Get-CachedBrush "#14141C")
+    $brushChipBr   = (Get-CachedBrush "#2D2D3A")
+    $brushChipFg   = (Get-CachedBrush "#B4B4C2")
+    $brushChipOnBg = (Get-CachedBrush "#0D1722")
+    $brushChipOnBr = (Get-CachedBrush "#255A80")
+    $brushChipOnFg = (Get-CachedBrush "#BAE6FD")
+    $th1           = [System.Windows.Thickness]::new(1)
+    $thStateMar    = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $thStatePad    = [System.Windows.Thickness]::new(0, 1, 0, 1)
+    $thAppPad      = [System.Windows.Thickness]::new(6, 1, 6, 1)
+    $thRowPad      = [System.Windows.Thickness]::new(6, 2, 8, 2)
+    $thRowMarPin   = [System.Windows.Thickness]::new(22, 1, 2, 1)
+    $thRowMarReg   = [System.Windows.Thickness]::new(24, 1, 4, 1)
+    $thSepMar      = [System.Windows.Thickness]::new(4, 8, 4, 2)
+    $thTogPin      = [System.Windows.Thickness]::new(2, 2, 0, 4)
+    $thTogReg      = [System.Windows.Thickness]::new(2, 4, 0, 2)
+    $thPinPad      = [System.Windows.Thickness]::new(8, 6, 8, 8)
+    $thPinMar      = [System.Windows.Thickness]::new(2, 2, 2, 8)
+    $cr4           = [System.Windows.CornerRadius]::new(4)
+    $cr5           = [System.Windows.CornerRadius]::new(5)
+    $cr7           = [System.Windows.CornerRadius]::new(7)
     $fwBold        = [System.Windows.FontWeights]::Bold
     $fwSemi        = [System.Windows.FontWeights]::SemiBold
+    $fwNorm        = [System.Windows.FontWeights]::Normal
     $vaCenter      = [System.Windows.VerticalAlignment]::Center
     $taCenter      = [System.Windows.TextAlignment]::Center
     $dockLeft      = [System.Windows.Controls.Dock]::Left
     $haStretch     = [System.Windows.HorizontalAlignment]::Stretch
     $trimEllip     = [System.Windows.TextTrimming]::CharacterEllipsis
+    $chevDown      = [string][char]0x25BE
+    $chevRight     = [string][char]0x25B8
     $pickerRowStyle = $picker.FindResource("PickerRowHoverBorder")
     $showConfirmCount = (-not $PrecheckExcluded)
     $btnCheckAll   = $picker.FindName("BtnCheckVisible")
     $btnUncheckAll = $picker.FindName("BtnUncheckVisible")
 
+    $kindBucketMap = @{
+        DLL      = "OVERLAYS"
+        VULKAN   = "OVERLAYS"
+        GAMEBAR  = "OVERLAYS"
+        SVC      = "SERVICES"
+        RUN      = "STARTUP"
+        SHORTCUT = "STARTUP"
+        TASK     = "TASKS"
+        REG      = "SETTINGS"
+    }
+
+    $styleChip = {
+        param($Btn, [bool]$IsActive)
+        if ($IsActive) {
+            $Btn.Background  = $brushChipOnBg
+            $Btn.BorderBrush = $brushChipOnBr
+            $Btn.Foreground  = $brushChipOnFg
+            $Btn.FontWeight  = $fwSemi
+        } else {
+            $Btn.Background  = $brushChipBg
+            $Btn.BorderBrush = $brushChipBr
+            $Btn.Foreground  = $brushChipFg
+            $Btn.FontWeight  = $fwNorm
+        }
+    }
+
+    $updateCollapseAllText = {
+        if (-not $btnCollapseAll) { return }
+        $visGroups = @($groups | Where-Object { $_.HeaderHost.Visibility -eq [System.Windows.Visibility]::Visible })
+        $anyExpanded = (@($visGroups | Where-Object { -not $_.Collapsed }).Count -gt 0)
+        $pickerState.AllCollapsed = (-not $anyExpanded)
+        $btnCollapseAll.Content = if ($anyExpanded) { "Collapse groups" } else { "Expand groups" }
+    }
+
     $updateState = {
         if (-not $pickerState.Loaded) { return }
         $checked = 0
-        foreach ($e in $entries) { if ($e.CheckBox.IsChecked) { $checked++ } }
-        $countText.Text = if ($ActiveOnly) { "$checked $CheckedWord  |  $($entries.Count) still active" }
-                          else { "$checked $CheckedWord  |  $blockedTotal currently blocked  |  $($entries.Count) total" }
+        $visTotal = 0
+        $addedDelta = 0
+        $removedDelta = 0
+        $stFltNow = [string]$pickerState.StateFilter
+        $kAll = 0; $kOv = 0; $kSvc = 0; $kRun = 0; $kTsk = 0; $kReg = 0
+        foreach ($e in $entries) {
+            $isCk = [bool]$e.CheckBox.IsChecked
+            if ($isCk) { $checked++ }
+            if ($e.MatchesFilter) { $visTotal++ }
+            if ($PrecheckExcluded) {
+                if ($isCk -and -not $e.InitChecked) { $addedDelta++ }
+                elseif (-not $isCk -and $e.InitChecked) { $removedDelta++ }
+            }
+            $stOk = $true
+            if ($stFltNow -ne "All") {
+                switch ($stFltNow) {
+                    "Blocked"  { if (-not $e.IsBlockedByUs) { $stOk = $false } }
+                    "WasOff"   { if (-not $e.WasOff) { $stOk = $false } }
+                    "Active"   { if ($e.Candidate.IsBlocked) { $stOk = $false } }
+                    "Excluded" { if (-not $isCk) { $stOk = $false } }
+                    "Selected" { if (-not $isCk) { $stOk = $false } }
+                }
+            }
+            if ($stOk) {
+                $kAll++
+                switch ($e.KindBucket) {
+                    "OVERLAYS" { $kOv++ }
+                    "SERVICES" { $kSvc++ }
+                    "STARTUP"  { $kRun++ }
+                    "TASKS"    { $kTsk++ }
+                    "SETTINGS" { $kReg++ }
+                }
+            }
+        }
+        $isFiltered = ($visTotal -lt $entries.Count)
+        $showPrefix = if ($isFiltered) { "Showing $visTotal of $($entries.Count)  |  " } else { "" }
+        $countText.Text = if ($ActiveOnly) { "${showPrefix}$checked $CheckedWord  |  $($entries.Count) still active" }
+                          else { "${showPrefix}$checked $CheckedWord  |  $blockedTotal currently blocked  |  $($entries.Count) total" }
         if ($showConfirmCount) {
             $btnConfirm.Content = "$ConfirmLabel ($checked)"
             $btnConfirm.IsEnabled = ($checked -gt 0)
         } else {
             $btnConfirm.IsEnabled = $true
+            $deltaParts = @()
+            if ($addedDelta -gt 0) { $deltaParts += "+$addedDelta" }
+            if ($removedDelta -gt 0) { $deltaParts += "-$removedDelta" }
+            $btnConfirm.Content = if ($deltaParts.Count -gt 0) { "$ConfirmLabel ($($deltaParts -join ' / '))" } else { "$ConfirmLabel ($checked)" }
+            if ($btnReset) {
+                $btnReset.Visibility = if ($deltaParts.Count -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            }
         }
+        # Update live counts on state chips that depend on checked state (Block Selected 'Selected' / Exclusions 'Excluded')
+        foreach ($sc in $stateChipBtns) {
+            $key = [string]$sc.Tag.Key
+            if ($key -eq "Selected") { $sc.Content = "Selected ($checked)" }
+            elseif ($key -eq "Excluded") { $sc.Content = "Excluded ($checked)" }
+            & $styleChip $sc ($stFltNow -eq $key)
+        }
+        foreach ($kc in $kindChipBtns) {
+            $kKey = [string]$kc.Tag.Key
+            $kCnt = switch ($kKey) {
+                "ALL"      { $kAll }
+                "OVERLAYS" { $kOv }
+                "SERVICES" { $kSvc }
+                "STARTUP"  { $kRun }
+                "TASKS"    { $kTsk }
+                "SETTINGS" { $kReg }
+                default    { 0 }
+            }
+            $kc.Content = "$($kc.Tag.BaseLabel) ($kCnt)"
+            $kc.IsEnabled = ($kKey -eq "ALL" -or $kCnt -gt 0 -or $pickerState.KindFilter -eq $kKey)
+            & $styleChip $kc ($pickerState.KindFilter -eq $kKey)
+        }
+        # Update group headers and tri-state checkboxes
         foreach ($g in $groups) {
             $on = 0; $visCount = 0
             foreach ($ge in $g.Entries) {
-                if ($ge.RowHost.Visibility -ne [System.Windows.Visibility]::Visible) { continue }
+                if (-not $ge.MatchesFilter) { continue }
                 $visCount++
                 if ($ge.CheckBox.IsChecked) { $on++ }
             }
             $g.Toggle.IsChecked = if ($visCount -eq 0 -or $on -eq 0) { $false } elseif ($on -eq $visCount) { $true } else { $null }
+            if ($g.HeaderText) {
+                $totalG = $g.Entries.Count
+                $g.HeaderText.Text = if ($visCount -lt $totalG) {
+                    "$($g.Name)  ($visCount of $totalG)"
+                } elseif ($on -gt 0 -and $on -lt $visCount) {
+                    "$($g.Name)  ($on/$visCount)"
+                } else {
+                    "$($g.Name)  ($totalG)"
+                }
+            }
         }
+        # Update Quick Select buttons using precomputed MatchedEntries (zero scriptblock calls per update)
+        foreach ($pb in $presetBtns) {
+            $visHits = 0; $visOn = 0
+            foreach ($entry in $pb.Tag.MatchedEntries) {
+                if (-not $entry.MatchesFilter) { continue }
+                $visHits++
+                if ($entry.CheckBox.IsChecked) { $visOn++ }
+            }
+            $pb.Content = "$($pb.Tag.Label) ($visHits)"
+            $pb.IsEnabled = ($visHits -gt 0)
+            & $styleChip $pb ($visHits -gt 0 -and $visOn -eq $visHits)
+        }
+        & $updateCollapseAllText
     }
 
-    # Applies a check state to every visible item matching the filter
+    # Applies a check state (or toggles when -Toggle) to every filter-matching item
     $setVisible = {
-        param([bool]$Value, [scriptblock]$Match)
+        param([bool]$Value, [scriptblock]$Match, [switch]$Toggle, $MatchedEntries = $null)
         if (-not $pickerState.Loaded) { return }
         if ($pickerFilterTimer -and $pickerFilterTimer.IsEnabled) { $pickerFilterTimer.Stop(); & $applyPickerFilter }
-        foreach ($entry in $entries) {
-            if ($entry.RowHost.Visibility -ne [System.Windows.Visibility]::Visible) { continue }
-            if ($Match -and -not (& $Match $entry.Candidate)) { continue }
-            $entry.CheckBox.IsChecked = $Value
+        $matched = [System.Collections.Generic.List[object]]::new()
+        $pool = if ($null -ne $MatchedEntries) { $MatchedEntries } else { $entries }
+        foreach ($entry in $pool) {
+            if (-not $entry.MatchesFilter) { continue }
+            if ($null -eq $MatchedEntries -and $Match -and -not (& $Match $entry.Candidate)) { continue }
+            [void]$matched.Add($entry)
         }
+        if ($matched.Count -eq 0) { return }
+        $targetVal = $Value
+        if ($Toggle) {
+            $allOn = $true
+            foreach ($mEntry in $matched) { if (-not $mEntry.CheckBox.IsChecked) { $allOn = $false; break } }
+            $targetVal = (-not $allOn)
+        }
+        foreach ($mEntry in $matched) { $mEntry.CheckBox.IsChecked = $targetVal }
+        & $updateState
+        if ($pickerState.StateFilter -in @("Selected", "Excluded")) { & $applyPickerFilter }
+    }
+
+    $applyPickerFilter = {
+        if (-not $pickerState.Loaded) { return }
+        $query = ([string]$filterBox.Text).Trim().ToLowerInvariant()
+        $stFlt = [string]$pickerState.StateFilter
+        $kdFlt = [string]$pickerState.KindFilter
+        $visVis = [System.Windows.Visibility]::Visible
+        $visCol = [System.Windows.Visibility]::Collapsed
+        $seenRegular = $false
+        $anyVisible = $false
+        foreach ($g in $groups) {
+            $any = $false
+            foreach ($entry in $g.Entries) {
+                $ok = $true
+                if ($query -and -not $entry.SearchText.Contains($query)) { $ok = $false }
+                if ($ok -and $kdFlt -ne "ALL" -and $entry.KindBucket -ne $kdFlt) { $ok = $false }
+                if ($ok -and $stFlt -ne "All") {
+                    switch ($stFlt) {
+                        "Blocked"  { if (-not $entry.IsBlockedByUs) { $ok = $false } }
+                        "WasOff"   { if (-not $entry.WasOff) { $ok = $false } }
+                        "Active"   { if ($entry.Candidate.IsBlocked) { $ok = $false } }
+                        "Excluded" { if (-not [bool]$entry.CheckBox.IsChecked) { $ok = $false } }
+                        "Selected" { if (-not [bool]$entry.CheckBox.IsChecked) { $ok = $false } }
+                    }
+                }
+                $entry.MatchesFilter = $ok
+                $vis = if ($ok) { $visVis } else { $visCol }
+                if ($entry.RowHost.Visibility -ne $vis) { $entry.RowHost.Visibility = $vis }
+                if ($ok) { $any = $true; $anyVisible = $true }
+            }
+            if ($query -and $any -and $g.Collapsed) {
+                $g.Collapsed = $false
+                $g.Chevron.Content = $chevDown
+            }
+            $gVis = if ($any) { $visVis } else { $visCol }
+            if ($g.HeaderHost.Visibility -ne $gVis) { $g.HeaderHost.Visibility = $gVis }
+            if ($g.RowsHost) {
+                $rVis = if ($any -and -not $g.Collapsed) { $visVis } else { $visCol }
+                if ($g.RowsHost.Visibility -ne $rVis) { $g.RowsHost.Visibility = $rVis }
+            }
+            if ($g.Container -and $g.Container.Visibility -ne $gVis) { $g.Container.Visibility = $gVis }
+            if ($g.Separator) {
+                $sepVis = if ($any -and $seenRegular) { $visVis } else { $visCol }
+                if ($g.Separator.Visibility -ne $sepVis) { $g.Separator.Visibility = $sepVis }
+            }
+            if (-not $g.Pinned -and $any) { $seenRegular = $true }
+        }
+        if ($emptyState) { $emptyState.Visibility = if ($anyVisible) { $visCol } else { $visVis } }
         & $updateState
     }
 
     $populatePicker = {
         $itemsPanel.Children.Clear()
         $presetPanel.Children.Clear()
+        $stateChipPanel.Children.Clear()
+        $kindChipPanel.Children.Clear()
+        $presetBtns.Clear()
+        $stateChipBtns.Clear()
+        $kindChipBtns.Clear()
+
+        # State filter chips (inline beside search box)
+        $stateSpecs = if ($RestoreMode) {
+            @(
+                @{ Key = "Blocked"; Label = "Blocked ($blockedByUsCount)"; Show = ($blockedByUsCount -gt 0); Tip = "Show only items ZeroHook blocked (recommended)" },
+                @{ Key = "WasOff";  Label = "Was off ($wasOffCount)";      Show = ($wasOffCount -gt 0);      Tip = "Show items that were already off before ZeroHook" },
+                @{ Key = "All";     Label = "All ($($Candidates.Count))";  Show = $true;                     Tip = "Show every scanned item, including active items" }
+            )
+        } elseif ($PrecheckExcluded) {
+            @(
+                @{ Key = "All";      Label = "All ($($Candidates.Count))";    Show = $true;                    Tip = "Show every item" },
+                @{ Key = "Excluded"; Label = "Excluded ($excludedInitCount)"; Show = $true;                    Tip = "Show only checked / excluded items" },
+                @{ Key = "Blocked";  Label = "Blocked ($blockedByUsCount)";   Show = ($blockedByUsCount -gt 0); Tip = "Show items currently blocked by ZeroHook" },
+                @{ Key = "Active";   Label = "Active ($activeCount)";         Show = ($activeCount -gt 0);     Tip = "Show items currently active / unblocked" }
+            )
+        } else {
+            @(
+                @{ Key = "All";      Label = "All active ($($Candidates.Count))"; Show = $true; Tip = "Show all active items" },
+                @{ Key = "Selected"; Label = "Selected (0)";                      Show = $true; Tip = "Show only items you have checked" }
+            )
+        }
+        $thChipPad = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $thStateChipMar = [System.Windows.Thickness]::new(4, 0, 0, 0)
+        foreach ($sp in $stateSpecs) {
+            if (-not $sp.Show) { continue }
+            $sb = [System.Windows.Controls.Button]::new()
+            $sb.Content = $sp.Label
+            $sb.Height = 30
+            $sb.FontSize = 11.5
+            $sb.Padding = $thChipPad
+            $sb.Margin = $thStateChipMar
+            $sb.ToolTip = $sp.Tip
+            $sb.Tag = [PSCustomObject]@{ Key = $sp.Key }
+            & $styleChip $sb ($pickerState.StateFilter -eq $sp.Key)
+            $sb.Add_Click({
+                param($clicked)
+                $pickerState.StateFilter = [string]$clicked.Tag.Key
+                if ($pickerFilterTimer) { $pickerFilterTimer.Stop() }
+                & $applyPickerFilter
+            })
+            [void]$stateChipPanel.Children.Add($sb)
+            [void]$stateChipBtns.Add($sb)
+        }
+
+        # Type / Kind filter chips (view filter inside PresetBar)
+        $kindCounts = @{ OVERLAYS = 0; SERVICES = 0; STARTUP = 0; TASKS = 0; SETTINGS = 0 }
+        foreach ($cand in $Candidates) {
+            $kb = $kindBucketMap[[string]$cand.Kind]
+            if ($kb) { $kindCounts[$kb]++ }
+        }
+        $kindSpecs = @(
+            @{ Key = "ALL";      BaseLabel = "All";               Count = $Candidates.Count; Tip = "Show every category" },
+            @{ Key = "OVERLAYS"; BaseLabel = "Overlays & Vulkan"; Count = $kindCounts.OVERLAYS; Tip = "Filter to overlay DLLs, Vulkan layers and Game Bar" },
+            @{ Key = "SERVICES"; BaseLabel = "Services";          Count = $kindCounts.SERVICES; Tip = "Filter to Windows and vendor services" },
+            @{ Key = "STARTUP";  BaseLabel = "Startup";           Count = $kindCounts.STARTUP;  Tip = "Filter to startup entries and shortcuts" },
+            @{ Key = "TASKS";    BaseLabel = "Tasks";             Count = $kindCounts.TASKS;    Tip = "Filter to scheduled tasks" },
+            @{ Key = "SETTINGS"; BaseLabel = "Settings";          Count = $kindCounts.SETTINGS; Tip = "Filter to Windows and browser settings" }
+        )
+        $nonEmptyKinds = @($kindSpecs | Where-Object { $_.Key -ne "ALL" -and $_.Count -gt 0 }).Count
+        $thPresetPad = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $thPresetMar = [System.Windows.Thickness]::new(0, 0, 4, 4)
+        if ($nonEmptyKinds -ge 2) {
+            foreach ($ks in $kindSpecs) {
+                if ($ks.Key -ne "ALL" -and $ks.Count -eq 0) { continue }
+                $kbBtn = [System.Windows.Controls.Button]::new()
+                $kbBtn.Content = "$($ks.BaseLabel) ($($ks.Count))"
+                $kbBtn.Height = 26
+                $kbBtn.FontSize = 11.5
+                $kbBtn.Padding = $thPresetPad
+                $kbBtn.Margin = $thPresetMar
+                $kbBtn.ToolTip = $ks.Tip
+                $kbBtn.Tag = [PSCustomObject]@{ Key = $ks.Key; BaseLabel = $ks.BaseLabel }
+                & $styleChip $kbBtn ($pickerState.KindFilter -eq $ks.Key)
+                $kbBtn.Add_Click({
+                    param($clicked)
+                    $k = [string]$clicked.Tag.Key
+                    $pickerState.KindFilter = if ($k -ne "ALL" -and $pickerState.KindFilter -eq $k) { "ALL" } else { $k }
+                    if ($pickerFilterTimer) { $pickerFilterTimer.Stop() }
+                    & $applyPickerFilter
+                })
+                [void]$kindChipPanel.Children.Add($kbBtn)
+                [void]$kindChipBtns.Add($kbBtn)
+            }
+            if ($kindBarGrid) { $kindBarGrid.Visibility = [System.Windows.Visibility]::Visible }
+        }
+
         # The groups as listed: one per app, by name. With -ExcludedFirst, what is already on the Exclusions List comes
-        # first, in a group of its own that names each item's app, and isn't listed again under its app. Within it the
-        # items keep the apps' order.
+        # first, in a group of its own that names each item's app, and isn't listed again under its app.
         $listGroups = [System.Collections.Generic.List[object]]::new()
         $appGroups = @($Candidates | Group-Object App | Sort-Object Name)
         if ($ExcludedFirst) {
@@ -77568,72 +80612,127 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         foreach ($appGroup in $appGroups) { [void]$listGroups.Add([PSCustomObject]@{ Name = [string]$appGroup.Name; Items = @($appGroup.Group); Pinned = $false }) }
 
         $regularIdx = 0
+        $thChevMar = [System.Windows.Thickness]::new(0, 0, 2, 0)
+        $thZero    = [System.Windows.Thickness]::new(0)
+        $brTrans   = [System.Windows.Media.Brushes]::Transparent
+        $curHand   = [System.Windows.Input.Cursors]::Hand
+        $visVis0   = [System.Windows.Visibility]::Visible
+        $visCol0   = [System.Windows.Visibility]::Collapsed
+        $initStFlt = [string]$pickerState.StateFilter
+        $seenRegInit = $false
+        $anyVisInit  = $false
+
+        # Pre-allocate preset matched lists + optional fast App-set pre-filters so presets run in ONE minimal pass
+        $presetArr = @($Presets)
+        $presetMatchLists = @()
+        $presetAppSets = @()
+        for ($pi = 0; $pi -lt $presetArr.Count; $pi++) {
+            $presetMatchLists += ,([System.Collections.Generic.List[object]]::new())
+            $pDef = $presetArr[$pi]
+            if ($pDef.ContainsKey('Apps') -and $pDef.Apps) {
+                $hs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($an in @($pDef.Apps)) { [void]$hs.Add([string]$an) }
+                $presetAppSets += ,$hs
+            } else {
+                $presetAppSets += ,$null
+            }
+        }
+
         foreach ($group in $listGroups) {
             $groupSep = $null
             $groupContainer = $null
             $hostPanel = $itemsPanel
             if ($group.Pinned) {
-                $pinnedCard = New-Object System.Windows.Controls.Border
+                $pinnedCard = [System.Windows.Controls.Border]::new()
                 $pinnedCard.Background = $brushPinBg
                 $pinnedCard.BorderBrush = $brushPinBr
                 $pinnedCard.BorderThickness = $th1
                 $pinnedCard.CornerRadius = $cr7
                 $pinnedCard.Padding = $thPinPad
                 $pinnedCard.Margin = $thPinMar
-                $pinnedStack = New-Object System.Windows.Controls.StackPanel
+                $pinnedStack = [System.Windows.Controls.StackPanel]::new()
                 $pinnedCard.Child = $pinnedStack
-                [void]$itemsPanel.Children.Add($pinnedCard)
                 $groupContainer = $pinnedCard
                 $hostPanel = $pinnedStack
             } else {
                 if ($regularIdx -gt 0) {
-                    $groupSep = New-Object System.Windows.Controls.Border
+                    $groupSep = [System.Windows.Controls.Border]::new()
                     $groupSep.Height = 1
                     $groupSep.Background = $brushSepBg
                     $groupSep.Margin = $thSepMar
-                    [void]$itemsPanel.Children.Add($groupSep)
                 }
                 $regularIdx++
             }
 
-            $toggle = New-Object System.Windows.Controls.CheckBox
-            $toggle.Margin = if ($group.Pinned) { $thTogPin } else { $thTogReg }
-            $header = New-Object System.Windows.Controls.TextBlock
+            $hdrHost = [System.Windows.Controls.DockPanel]::new()
+            $hdrHost.Margin = if ($group.Pinned) { $thTogPin } else { $thTogReg }
+            $chevBtn = [System.Windows.Controls.Button]::new()
+            $chevBtn.Content = $chevDown
+            $chevBtn.Width = 20; $chevBtn.Height = 20
+            $chevBtn.Padding = $thZero
+            $chevBtn.Margin = $thChevMar
+            $chevBtn.Background = $brTrans
+            $chevBtn.BorderThickness = $thZero
+            $chevBtn.Foreground = $BrushMuted
+            $chevBtn.FontSize = 11
+            $chevBtn.VerticalAlignment = $vaCenter
+            $chevBtn.Cursor = $curHand
+            $chevBtn.ToolTip = "Collapse or expand this group"
+            [System.Windows.Controls.DockPanel]::SetDock($chevBtn, $dockLeft)
+            [void]$hdrHost.Children.Add($chevBtn)
+
+            $toggle = [System.Windows.Controls.CheckBox]::new()
+            $toggle.VerticalAlignment = $vaCenter
+            $header = [System.Windows.Controls.TextBlock]::new()
             $header.Text = "$($group.Name)  ($(@($group.Items).Count))"
             $header.Foreground = if ($group.Pinned) { $BrushYellow } else { $BrushCyan }
             $header.FontWeight = $fwBold
             $header.FontSize = 12.5
             $toggle.Content = $header
             if ($group.Pinned) { $toggle.ToolTip = "Already on your Exclusions List: Block actions and Auto-Run leave these alone. Uncheck one to have it blocked again." }
-            [void]$hostPanel.Children.Add($toggle)
+            [void]$hdrHost.Children.Add($toggle)
 
+            $rowsHost = [System.Windows.Controls.StackPanel]::new()
             $groupEntries = [System.Collections.Generic.List[object]]::new()
+            $grpAnyInit = $false
             foreach ($c in $group.Items) {
-                # One line per item: a quiet state label, the name, then a short description in grey.
-                # Only ACTIVE gets a coloured pill, so it stands out among the blocked items.
                 $txt = Get-PickerItemText $c
-                $row = New-Object System.Windows.Controls.DockPanel
+                $row = [System.Windows.Controls.DockPanel]::new()
 
-                $state = New-Object System.Windows.Controls.Border
-                $state.Width = 62
-                $state.Margin = $thStateMar
-                $state.VerticalAlignment = $vaCenter
-                $stateText = New-Object System.Windows.Controls.TextBlock
+                $stateText = [System.Windows.Controls.TextBlock]::new()
                 $stateText.FontSize = 10.5
                 $stateText.TextAlignment = $taCenter
-                # Restore Selected marks a blocked item that was already off before ZeroHook (see Show-SelectiveRestoreDialog)
                 $wasOff = [bool]($c.IsBlocked -and $c.PSObject.Properties['WasOff'] -and $c.WasOff)
+                $isKept = [bool]((-not $c.IsBlocked) -and $group.Pinned)
                 if ($wasOff) {
                     $stateText.Text = "Was off"
                     $stateText.Foreground = $BrushMuted
+                    $stateText.Width = 62
+                    $stateText.Margin = $thStateMar
+                    $stateText.VerticalAlignment = $vaCenter
+                    [System.Windows.Controls.DockPanel]::SetDock($stateText, $dockLeft)
+                    [void]$row.Children.Add($stateText)
                 } elseif ($c.IsBlocked) {
                     $stateText.Text = "Blocked"
                     $stateText.Foreground = $BrushGreen
-                } elseif ($group.Pinned) {
-                    # Under ALREADY EXCLUDED an item that is on was kept that way on purpose, so it gets no red pill
+                    $stateText.Width = 62
+                    $stateText.Margin = $thStateMar
+                    $stateText.VerticalAlignment = $vaCenter
+                    [System.Windows.Controls.DockPanel]::SetDock($stateText, $dockLeft)
+                    [void]$row.Children.Add($stateText)
+                } elseif ($isKept) {
                     $stateText.Text = "Kept"
                     $stateText.Foreground = $BrushYellow
+                    $stateText.Width = 62
+                    $stateText.Margin = $thStateMar
+                    $stateText.VerticalAlignment = $vaCenter
+                    [System.Windows.Controls.DockPanel]::SetDock($stateText, $dockLeft)
+                    [void]$row.Children.Add($stateText)
                 } else {
+                    $state = [System.Windows.Controls.Border]::new()
+                    $state.Width = 62
+                    $state.Margin = $thStateMar
+                    $state.VerticalAlignment = $vaCenter
                     $state.CornerRadius = $cr4
                     $state.Padding = $thStatePad
                     $state.Background = $brushActiveBg
@@ -77642,14 +80741,13 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     $stateText.Text = "ACTIVE"
                     $stateText.Foreground = $BrushRed
                     $stateText.FontWeight = $fwBold
+                    $state.Child = $stateText
+                    [System.Windows.Controls.DockPanel]::SetDock($state, $dockLeft)
+                    [void]$row.Children.Add($state)
                 }
-                $state.Child = $stateText
-                [System.Windows.Controls.DockPanel]::SetDock($state, $dockLeft)
-                [void]$row.Children.Add($state)
 
-                # Under ALREADY EXCLUDED, show each item's app as a clean compact pill matching Game Mode list
                 if ($group.Pinned) {
-                    $appTag = New-Object System.Windows.Controls.Border
+                    $appTag = [System.Windows.Controls.Border]::new()
                     $appTag.Background = $brushAppBg
                     $appTag.BorderBrush = $brushAppBr
                     $appTag.BorderThickness = $th1
@@ -77657,7 +80755,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     $appTag.Padding = $thAppPad
                     $appTag.Margin = $thStateMar
                     $appTag.VerticalAlignment = $vaCenter
-                    $appTagTxt = New-Object System.Windows.Controls.TextBlock
+                    $appTagTxt = [System.Windows.Controls.TextBlock]::new()
                     $appTagTxt.Text = "$($c.App)"
                     $appTagTxt.FontSize = 10
                     $appTagTxt.FontWeight = $fwSemi
@@ -77667,99 +80765,205 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     [void]$row.Children.Add($appTag)
                 }
 
-                $detail = New-Object System.Windows.Controls.TextBlock
+                $detail = [System.Windows.Controls.TextBlock]::new()
                 $detail.TextTrimming = $trimEllip
                 $detail.VerticalAlignment = $vaCenter
-                $nameRun = New-Object System.Windows.Documents.Run $txt.Name
+                $nameRun = [System.Windows.Documents.Run]::new($txt.Name)
                 $nameRun.FontSize = 13
                 $nameRun.Foreground = $brushItemName
                 [void]$detail.Inlines.Add($nameRun)
                 if ($txt.Sub) {
-                    $subRun = New-Object System.Windows.Documents.Run "    $($txt.Sub)"
+                    $subRun = [System.Windows.Documents.Run]::new("    $($txt.Sub)")
                     $subRun.FontSize = 12
                     $subRun.Foreground = $brushItemSub
                     [void]$detail.Inlines.Add($subRun)
                 }
                 [void]$row.Children.Add($detail)
 
-                $box = New-Object System.Windows.Controls.CheckBox
+                $box = [System.Windows.Controls.CheckBox]::new()
                 $box.Content = $row
                 $box.HorizontalAlignment = $haStretch
                 $box.ToolTip = if ($wasOff) { "Already off before ZeroHook first saw it, so ZeroHook didn't change it. Ticking it here switches it on.`n$($txt.Tip)" } else { $txt.Tip }
-                [System.Windows.Controls.ToolTipService]::SetPlacement($box, [System.Windows.Controls.Primitives.PlacementMode]::Mouse)
-                $box.IsChecked = [bool]($PrecheckExcluded -and $c.IsExcluded)
+                $initCk = [bool]($PrecheckExcluded -and $c.IsExcluded)
+                $box.IsChecked = $initCk
+                $box.Tag = "PickerRowBox"
 
-                $rowWrap = New-Object System.Windows.Controls.Border
+                $isBlockedByUs = [bool]($c.IsBlocked -and -not $wasOff)
+                $initMatch = $true
+                if ($initStFlt -eq "Blocked" -and -not $isBlockedByUs) { $initMatch = $false }
+                elseif ($initStFlt -eq "WasOff" -and -not $wasOff) { $initMatch = $false }
+
+                $rowWrap = [System.Windows.Controls.Border]::new()
                 $rowWrap.Style = $pickerRowStyle
                 $rowWrap.CornerRadius = $cr5
                 $rowWrap.Padding = $thRowPad
                 $rowWrap.Margin = if ($group.Pinned) { $thRowMarPin } else { $thRowMarReg }
+                if (-not $initMatch) { $rowWrap.Visibility = $visCol0 } else { $grpAnyInit = $true; $anyVisInit = $true }
                 $rowWrap.Child = $box
-                [void]$hostPanel.Children.Add($rowWrap)
+                [void]$rowsHost.Children.Add($rowWrap)
 
-                $stateWord = if ($wasOff) { "was off" } elseif ($c.IsBlocked) { "blocked" } else { "active" }
-                $entry = [PSCustomObject]@{ CheckBox = $box; RowHost = $rowWrap; Candidate = $c; SearchText = "$($group.Name) $($c.App) $($txt.Name) $($txt.Sub) $($c.DetailText) $stateWord".ToLowerInvariant() }
+                $stateWord = if ($wasOff) { "was off" } elseif ($c.IsBlocked) { "blocked" } elseif ($isKept) { "kept excluded" } else { "active" }
+                $kbVal = $kindBucketMap[[string]$c.Kind]
+                if (-not $kbVal) { $kbVal = "OTHER" }
+                $entry = [PSCustomObject]@{
+                    CheckBox      = $box
+                    RowHost       = $rowWrap
+                    Candidate     = $c
+                    InitChecked   = $initCk
+                    WasOff        = $wasOff
+                    IsBlockedByUs = $isBlockedByUs
+                    KindBucket    = $kbVal
+                    MatchesFilter = $initMatch
+                    SearchText    = "$($group.Name) $($c.App) $($txt.Name) $($txt.Sub) $($c.DetailText) $stateWord".ToLowerInvariant()
+                }
                 [void]$entries.Add($entry)
                 [void]$groupEntries.Add($entry)
-                $box.Add_Click({ & $updateState })
+                $cAppStr = [string]$c.App
+                for ($pi = 0; $pi -lt $presetArr.Count; $pi++) {
+                    $appSet = $presetAppSets[$pi]
+                    if ($null -ne $appSet -and -not $appSet.Contains($cAppStr)) { continue }
+                    if (& $presetArr[$pi].Match $c) { [void]$presetMatchLists[$pi].Add($entry) }
+                }
             }
 
-            $groupInfo = [PSCustomObject]@{ Toggle = $toggle; Entries = $groupEntries; Separator = $groupSep; Container = $groupContainer; Pinned = [bool]$group.Pinned }
+            if (-not $grpAnyInit) {
+                $hdrHost.Visibility = $visCol0
+                $rowsHost.Visibility = $visCol0
+                if ($groupContainer) { $groupContainer.Visibility = $visCol0 }
+            }
+            if ($groupSep) {
+                if (-not ($grpAnyInit -and $seenRegInit)) { $groupSep.Visibility = $visCol0 }
+                [void]$itemsPanel.Children.Add($groupSep)
+            }
+            if (-not $group.Pinned -and $grpAnyInit) { $seenRegInit = $true }
+            [void]$hostPanel.Children.Add($hdrHost)
+            [void]$hostPanel.Children.Add($rowsHost)
+            if ($groupContainer) { [void]$itemsPanel.Children.Add($groupContainer) }
+
+            $groupInfo = [PSCustomObject]@{
+                Name       = [string]$group.Name
+                Toggle     = $toggle
+                HeaderText = $header
+                HeaderHost = $hdrHost
+                Chevron    = $chevBtn
+                RowsHost   = $rowsHost
+                Collapsed  = $false
+                Entries    = $groupEntries
+                Separator  = $groupSep
+                Container  = $groupContainer
+                Pinned     = [bool]$group.Pinned
+            }
             [void]$groups.Add($groupInfo)
-            $toggle.Tag = $groupInfo
-            # Group box: check all visible items, or uncheck them if they are all checked already
-            $toggle.Add_Click({
-                param($clicked)
-                if ($pickerFilterTimer -and $pickerFilterTimer.IsEnabled) { $pickerFilterTimer.Stop(); & $applyPickerFilter }
-                $visible = @($clicked.Tag.Entries | Where-Object { $_.RowHost.Visibility -eq [System.Windows.Visibility]::Visible })
-                $target = @($visible | Where-Object { -not $_.CheckBox.IsChecked }).Count -gt 0
-                foreach ($entry in $visible) { $entry.CheckBox.IsChecked = $target }
-                & $updateState
-            })
+            $toggle.Tag  = [PSCustomObject]@{ Role = "GroupToggle"; Group = $groupInfo }
+            $chevBtn.Tag = [PSCustomObject]@{ Role = "GroupChevron"; Group = $groupInfo }
         }
 
-        # Each quick-select button shows how many items it checks (single pass over Candidates); buttons that match nothing
-        # on this PC are hidden, except with -ShowAllApps (see SHOW ALL APPS)
-        $presetArr = @($Presets)
-        $presetHits = New-Object int[] $presetArr.Count
-        foreach ($cand in $Candidates) {
-            for ($pi = 0; $pi -lt $presetArr.Count; $pi++) {
-                $pm = $presetArr[$pi].Match
-                if (& $pm $cand) { $presetHits[$pi]++ }
-            }
-        }
-        $thPresetPad = New-Object System.Windows.Thickness(9, 0, 9, 0)
-        $thPresetMar = New-Object System.Windows.Thickness(0, 0, 4, 4)
+        if ($emptyState) { $emptyState.Visibility = if ($anyVisInit) { $visCol0 } else { $visVis0 } }
+
+        # Quick-select buttons: skip 0-hit presets, toggle check/uncheck on click using precomputed MatchedEntries
         for ($pi = 0; $pi -lt $presetArr.Count; $pi++) {
             $preset = $presetArr[$pi]
-            $hits = $presetHits[$pi]
-            if ($hits -eq 0 -and -not $ShowAllApps) { continue }
-            $button = New-Object System.Windows.Controls.Button
+            $mList = $presetMatchLists[$pi]
+            $hits = $mList.Count
+            if ($hits -eq 0) { continue }
+            $button = [System.Windows.Controls.Button]::new()
             $button.Content = "$($preset.Label) ($hits)"
-            if ($preset.ContainsKey('Tip')) { $button.ToolTip = $preset.Tip }
-            $button.Tag = $preset.Match
+            $tipExtra = " Click again to uncheck."
+            $button.ToolTip = if ($preset.ContainsKey('Tip') -and $preset.Tip) { "$($preset.Tip)$tipExtra" } else { "Toggle all items in this group.$tipExtra" }
+            $button.Tag = [PSCustomObject]@{ Label = [string]$preset.Label; Match = $preset.Match; MatchedEntries = $mList }
             $button.Height = 26
             $button.FontSize = 11.5
             $button.Padding = $thPresetPad
             $button.Margin = $thPresetMar
-            $button.Add_Click({ param($clicked) & $setVisible $true $clicked.Tag })
+            $button.Add_Click({ param($clicked) & $setVisible $true $clicked.Tag.Match -Toggle -MatchedEntries $clicked.Tag.MatchedEntries })
             [void]$presetPanel.Children.Add($button)
+            [void]$presetBtns.Add($button)
+        }
+        if ($presetGrid) {
+            $presetGrid.Visibility = if ($presetPanel.Children.Count -gt 0) { $visVis0 } else { $visCol0 }
         }
         if ($presetBar) {
-            $presetBar.Visibility = if ($presetPanel.Children.Count -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            $showBar = ($kindChipPanel.Children.Count -gt 0) -or ($presetPanel.Children.Count -gt 0)
+            $presetBar.Visibility = if ($showBar) { $visVis0 } else { $visCol0 }
         }
         $pickerState.Loaded = $true
         if ($btnCheckAll) { $btnCheckAll.IsEnabled = $true }
         if ($btnUncheckAll) { $btnUncheckAll.IsEnabled = $true }
-        & $updateState
+        if ($btnCollapseAll) { $btnCollapseAll.IsEnabled = ($groups.Count -gt 0) }
         if ($pickerFilterTimer) { $pickerFilterTimer.Stop() }
-        if ($filterBox -and -not [string]::IsNullOrWhiteSpace($filterBox.Text)) { & $applyPickerFilter }
+        & $updateState
     }
+
+    # Single routed Click handler on ItemsPanel (replaces 300+ per-row/per-group Add_Click delegate allocations)
+    $itemsPanel.AddHandler(
+        [System.Windows.Controls.Primitives.ButtonBase]::ClickEvent,
+        [System.Windows.RoutedEventHandler]{
+            param($sender, $ev)
+            if (-not $pickerState.Loaded) { return }
+            $srcCtrl = $ev.OriginalSource
+            if ($null -eq $srcCtrl) { return }
+            $t = $srcCtrl.Tag
+            if ($t -ceq "PickerRowBox") {
+                & $updateState
+                if ($pickerState.StateFilter -in @("Selected", "Excluded")) { & $applyPickerFilter }
+            } elseif ($t -and $t.PSObject.Properties['Role']) {
+                $gi = $t.Group
+                if ($t.Role -ceq "GroupChevron") {
+                    $gi.Collapsed = (-not $gi.Collapsed)
+                    $gi.Chevron.Content = if ($gi.Collapsed) { $chevRight } else { $chevDown }
+                    $gi.RowsHost.Visibility = if ($gi.Collapsed) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+                    & $updateCollapseAllText
+                } elseif ($t.Role -ceq "GroupToggle") {
+                    if ($pickerFilterTimer -and $pickerFilterTimer.IsEnabled) { $pickerFilterTimer.Stop(); & $applyPickerFilter }
+                    $visList = [System.Collections.Generic.List[object]]::new()
+                    $anyOff = $false
+                    foreach ($ge in $gi.Entries) {
+                        if (-not $ge.MatchesFilter) { continue }
+                        [void]$visList.Add($ge)
+                        if (-not $ge.CheckBox.IsChecked) { $anyOff = $true }
+                    }
+                    foreach ($ge in $visList) { $ge.CheckBox.IsChecked = $anyOff }
+                    & $updateState
+                    if ($pickerState.StateFilter -in @("Selected", "Excluded")) { & $applyPickerFilter }
+                }
+            }
+        }
+    )
 
     $btnCheckAll.Add_Click({ & $setVisible $true $null })
     $btnUncheckAll.Add_Click({ & $setVisible $false $null })
+    if ($btnReset) {
+        $btnReset.Add_Click({
+            if (-not $pickerState.Loaded) { return }
+            foreach ($e in $entries) { $e.CheckBox.IsChecked = $e.InitChecked }
+            & $applyPickerFilter
+        })
+    }
+    if ($btnCollapseAll) {
+        $btnCollapseAll.IsEnabled = $false
+        $btnCollapseAll.Add_Click({
+            if (-not $pickerState.Loaded) { return }
+            $collapseNow = (-not $pickerState.AllCollapsed)
+            foreach ($g in $groups) {
+                if ($g.HeaderHost.Visibility -ne [System.Windows.Visibility]::Visible) { continue }
+                $g.Collapsed = $collapseNow
+                $g.Chevron.Content = if ($collapseNow) { $chevRight } else { $chevDown }
+                $g.RowsHost.Visibility = if ($collapseNow) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+            }
+            & $updateCollapseAllText
+        })
+    }
+    if ($btnClearFlt) {
+        $btnClearFlt.Add_Click({
+            $filterBox.Text = ""
+            $pickerState.StateFilter = "All"
+            $pickerState.KindFilter = "ALL"
+            if ($pickerFilterTimer) { $pickerFilterTimer.Stop() }
+            & $applyPickerFilter
+        })
+    }
     if ($ShowCostButton) {
-        $btnUncheckAll.Margin = [System.Windows.Thickness]::new(8, 0, 8, 0)
+        $btnUncheckAll.Margin = [System.Windows.Thickness]::new(6, 0, 8, 0)
         $btnPickerCosts = $picker.FindName("BtnPickerCosts")
         $btnPickerCosts.Visibility = [System.Windows.Visibility]::Visible
         $btnPickerCosts.Tag = [PSCustomObject]@{ Owner = $picker; Candidates = $Candidates; Present = $null }
@@ -77771,31 +80975,6 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
     $filterHint = $picker.FindName("TxtFilterHint")
     $btnFilterClr = $picker.FindName("BtnFilterBoxClear")
-    $applyPickerFilter = {
-        if (-not $pickerState.Loaded) { return }
-        $query = ([string]$filterBox.Text).Trim().ToLowerInvariant()
-        $visVis = [System.Windows.Visibility]::Visible
-        $visCol = [System.Windows.Visibility]::Collapsed
-        $seenRegular = $false
-        foreach ($g in $groups) {
-            $any = $false
-            foreach ($entry in $g.Entries) {
-                $match = (-not $query) -or $entry.SearchText.Contains($query)
-                $vis = if ($match) { $visVis } else { $visCol }
-                if ($entry.RowHost.Visibility -ne $vis) { $entry.RowHost.Visibility = $vis }
-                if ($match) { $any = $true }
-            }
-            $gVis = if ($any) { $visVis } else { $visCol }
-            if ($g.Toggle.Visibility -ne $gVis) { $g.Toggle.Visibility = $gVis }
-            if ($g.Container -and $g.Container.Visibility -ne $gVis) { $g.Container.Visibility = $gVis }
-            if ($g.Separator) {
-                $sepVis = if ($any -and $seenRegular) { $visVis } else { $visCol }
-                if ($g.Separator.Visibility -ne $sepVis) { $g.Separator.Visibility = $sepVis }
-            }
-            if (-not $g.Pinned -and $any) { $seenRegular = $true }
-        }
-        & $updateState
-    }
     $pickerFilterTimer = New-Object System.Windows.Threading.DispatcherTimer
     $pickerFilterTimer.Interval = [TimeSpan]::FromMilliseconds(60)
     $pickerFilterTimer.Add_Tick({
@@ -77823,6 +81002,18 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $ev = $args[1]
         if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control) {
             [void]$filterBox.Focus(); $filterBox.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape) {
+            if (-not [string]::IsNullOrEmpty($filterBox.Text)) {
+                $filterBox.Text = ""
+                if ($pickerFilterTimer) { $pickerFilterTimer.Stop() }
+                if ($pickerState.Loaded -and $picker.IsLoaded) { & $applyPickerFilter }
+                $ev.Handled = $true
+            } elseif ($pickerState.KindFilter -ne "ALL" -or $pickerState.StateFilter -ne $pickerState.DefaultState) {
+                $pickerState.KindFilter = "ALL"
+                $pickerState.StateFilter = $pickerState.DefaultState
+                if ($pickerState.Loaded -and $picker.IsLoaded) { & $applyPickerFilter }
+                $ev.Handled = $true
+            }
         }
     })
     $btnConfirm.Add_Click({ if ($pickerState.Loaded) { $picker.DialogResult = $true } })
@@ -77856,34 +81047,38 @@ $RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "
 function Get-AppQuickSelectPresets {
     param([string]$Verb = "Keep")
     $when = if ($Verb -eq "Block") { "unless" } else { "if" }
+    $Script:RgbAppLookupSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($ra in @($RgbPeripheralApps)) { [void]$Script:RgbAppLookupSet.Add([string]$ra) }
     return @(
-        @{ Label = "RGB & peripherals"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in $RgbPeripheralApps) }
+        @{ Label = "RGB & peripherals"; Apps = @($RgbPeripheralApps); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and $Script:RgbAppLookupSet.Contains([string]$c.App) }
            Tip = "RGB, mouse and keyboard software (MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, SignalRGB ...). $Verb these $when you need their lighting, macros or DPI settings." },
-        @{ Label = "Controller / gamepad"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "SONY / DUALSENSE") }
+        @{ Label = "Controller / gamepad"; Apps = @("SONY / DUALSENSE"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "SONY / DUALSENSE") }
            Tip = "DualSense and other controller software (does not include the Steam overlay; Steam Input uses Steam overlay). $Verb it $when you use adaptive triggers, haptics or remapping." },
-        @{ Label = "Steam overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
+        @{ Label = "Steam overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
+           Apps = @("STEAM")
            Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). PlayStation, Switch and other non-Xbox controllers need it too in Steam games that only support Xbox controllers (Steam Input). $Verb it $when you use either." },
-        @{ Label = "Discord overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "DISCORD" -and $c.Kind -in @("DLL", "VULKAN")) }
+        @{ Label = "Discord overlay"; Apps = @("DISCORD"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "DISCORD" -and ($c.Kind -eq "DLL" -or $c.Kind -eq "VULKAN")) }
            Tip = "Discord's in-game overlay (voice chat display and notifications) and Discord Phoenix Clips. $Verb these $when you use them." },
-        @{ Label = "Recording & streaming"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("OBS / STREAMLABS", "MEDAL") -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL" -and "$($c.Id)" -match '(?i)\\discord_clips\.exe$') -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
+        @{ Label = "Recording & streaming"; Apps = @("OBS / STREAMLABS", "MEDAL", "XBOX", "DISCORD", "NVIDIA", "AMD"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "OBS / STREAMLABS" -or $c.App -eq "MEDAL" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL" -and ([string]$c.Id).EndsWith("\discord_clips.exe", [System.StringComparison]::OrdinalIgnoreCase)) -or ($c.Kind -eq "DLL" -and ($c.App -eq "NVIDIA" -or $c.App -eq "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
            Tip = "OBS, Streamlabs, Medal and Discord Phoenix Clips game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar recording (Game DVR). $Verb these $when you record or stream games." },
-        @{ Label = "FPS counter"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
+        @{ Label = "FPS counter"; Apps = @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "RTSS / RIVATUNER" -or $c.App -eq "FPS / OVERLAY HOOKS") }
            Tip = "RivaTuner (RTSS) and other on-screen FPS counters, often used with MSI Afterburner. $Verb these $when you want an FPS counter in games." },
-        @{ Label = "Cloud storage"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE")) }
+        @{ Label = "Cloud storage"; Apps = @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "ONEDRIVE" -or $c.App -eq "DROPBOX" -or $c.App -eq "GOOGLE DRIVE") }
            Tip = "OneDrive, Dropbox and Google Drive starting with Windows. $Verb these $when you want your files to sync right after sign-in." },
-        @{ Label = "AI assistants"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("CLAUDE", "CHATGPT", "GEMINI", "COPILOT", "OFFICE ACTIONS", "WINDOWS AI")) }
+        @{ Label = "AI assistants"; Apps = @("CLAUDE", "CHATGPT", "GEMINI", "COPILOT", "OFFICE ACTIONS", "WINDOWS AI"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "CLAUDE" -or $c.App -eq "CHATGPT" -or $c.App -eq "GEMINI" -or $c.App -eq "COPILOT" -or $c.App -eq "OFFICE ACTIONS" -or $c.App -eq "WINDOWS AI") }
            Tip = "The Claude and ChatGPT background services, the Claude, Gemini and Microsoft Copilot apps at startup, Office Actions Server, and Windows AI Components Host (Recall, Click to Do). $Verb these $when you use their local agent features or Recall, or want Claude or Copilot to start with Windows." },
-        @{ Label = "Background updaters"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "BACKGROUND UPDATERS") }
+        @{ Label = "Background updaters"; Apps = @("BACKGROUND UPDATERS"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "BACKGROUND UPDATERS") }
            Tip = "Browser and driver updaters (Edge, Google, Firefox, AMD ...), apps your motherboard's BIOS installs at every start (WPBT) and companion apps Windows installs for devices you plug in. $Verb these $when you want apps to update or install in the background." },
-        @{ Label = "Microsoft Edge"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "MICROSOFT EDGE") }
+        @{ Label = "Microsoft Edge"; Apps = @("MICROSOFT EDGE"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "MICROSOFT EDGE") }
            Tip = "Edge starting at sign-in (startup boost) and running after you close it (background mode). $Verb these $when you want Edge to open faster or its web apps and extensions to keep running. Edge's Secure DNS stays on automatic either way." },
-        @{ Label = "AMD Software"; Match = { param($c) (Test-QuickSelectItem $c) -and ((Get-OptionalCategoryKey -Kind $c.Kind -Item $c.RawObject) -eq "AMDSW") }
+        @{ Label = "AMD Software"; Apps = @("AMD"); Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or ($c.IsBlocked -and -not ($c.PSObject.Properties['WasOff'] -and $c.WasOff))) -and ($c.App -eq "AMD") -and ($c.Kind -eq "RUN" -or $c.Kind -eq "TASK") -and ((Get-OptionalCategoryKey -Kind $c.Kind -Item $c.RawObject) -eq "AMDSW") }
            Tip = "AMD Software starting with Windows, AMD Noise Suppression and AMD's CPU metrics task. $Verb these $when you use Noise Suppression or a tuning profile that AMD Software applies at sign-in." }
     )
 }
 
 # Reuses $Script:ScanData when it is fresh (under MaxAgeSeconds), avoiding a 1-2s full rescan when opening
 # Exclusions List, Block Selected, Restore Selected or the first-run Keep dialog right after a dashboard scan.
+# Keeps a small per-scan dictionary so switching between Exclusions List, Restore Selected and Block Selected hits cache.
 function Get-CachedBlockTargets {
     param(
         [string[]]$Kinds = $AllTargetKinds,
@@ -77893,47 +81088,119 @@ function Get-CachedBlockTargets {
     )
     if ($Script:ScanData -and $Script:ScanData.Count -gt 0 -and $Script:ScanData.Time -and
         ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt $MaxAgeSeconds) {
-        $cacheKey = "$([int]$Script:ScanDataVersion)|$($Script:ScanData.Time.Ticks)|$([int]$Script:SettingsWriteSeq)|$([bool]$IncludeOptional)|$($Kinds -join ',')|$($ExcludedIds -join "`n")"
+        $scanStamp = "$([int]$Script:ScanDataVersion)|$($Script:ScanData.Time.Ticks)|$([int]$Script:SettingsWriteSeq)"
+        $subKey = "$([bool]$IncludeOptional)|$($Kinds -join ',')|$($ExcludedIds -join "`n")"
         $c = $Script:BlockTargetsResultCache
-        if ($c -and $c.Key -ceq $cacheKey -and $null -ne $c.Items) {
-            return @($c.Items)
+        if (-not $c -or $c.Stamp -cne $scanStamp -or -not ($c.Map -is [hashtable])) {
+            $c = [PSCustomObject]@{ Stamp = $scanStamp; Map = @{} }
+            $Script:BlockTargetsResultCache = $c
+        }
+        if ($c.Map.ContainsKey($subKey)) {
+            return @($c.Map[$subKey])
         }
         $built = @(Get-BlockTargets -Kinds $Kinds -ExcludedIds $ExcludedIds -IncludeOptional:$IncludeOptional -FromScanData $Script:ScanData)
-        $Script:BlockTargetsResultCache = [PSCustomObject]@{ Key = $cacheKey; Items = $built }
+        if ($c.Map.Count -ge 6) { $c.Map.Clear() }
+        $c.Map[$subKey] = $built
         return $built
     }
     $Script:BlockTargetsResultCache = $null
     return @(Get-BlockTargets -Kinds $Kinds -ExcludedIds $ExcludedIds -IncludeOptional:$IncludeOptional)
 }
 
+# Batch-stamps WasOff onto picker candidates with a single undo-record check/map load instead of N repeated calls.
+function Set-BlockTargetsWasOff {
+    param([object[]]$Targets)
+    $undoAvail = $false
+    $map = $null
+    $dllNormMap = $null
+    $userSid = ""
+    try {
+        $undoAvail = [bool](Test-UndoRecordAvailable)
+        if ($undoAvail) {
+            $map = Get-UndoRecordMap
+            if ($Script:UndoRecordReadFailed) { $undoAvail = $false }
+            else {
+                $dllNormMap = if ($Script:UndoRecordCache -and $Script:UndoRecordCache.PSObject.Properties['DllNormMap']) { $Script:UndoRecordCache.DllNormMap } else { $null }
+                $userSid = Get-UndoUserSid
+            }
+        }
+    } catch { $undoAvail = $false }
+
+    foreach ($c in $Targets) {
+        $wasOff = $false
+        if ($undoAvail -and $c.IsBlocked -and $c.Kind -ne "SHORTCUT") {
+            try {
+                $idKey = ([string]$c.Id).Trim().Replace('/', '\').ToLowerInvariant()
+                if ($c.Kind -eq "GAMEBAR") {
+                    $idKey = "$idKey|$userSid"
+                } else {
+                    if ($idKey.Contains('|hkcu:\')) {
+                        $idKey = $idKey.Replace('|hkcu:\software\classes\', ('|hku:\' + $userSid + '_classes\')).Replace('|hkcu:\', ('|hku:\' + $userSid + '\'))
+                    }
+                    if ($c.Kind -eq "REG" -and $c.RawObject -and ([string]$c.RawObject.Path) -match '(?i)^(HKCU:|HKU:\\S-1-)') {
+                        $idKey = "$idKey|$userSid"
+                    }
+                }
+                if ($idKey.IndexOfAny([char[]]@("`t", "`r", "`n")) -ge 0) { $idKey = ($idKey -replace '[\t\r\n]', ' ') }
+
+                $found = $map.ContainsKey($idKey)
+                if (-not $found -and $c.Kind -eq "DLL") {
+                    $normKey = Get-ExclusionKey $idKey
+                    if ($normKey) {
+                        if ($null -ne $dllNormMap) {
+                            if ($dllNormMap.ContainsKey($normKey)) {
+                                foreach ($mk in $dllNormMap[$normKey]) {
+                                    if ($map.ContainsKey($mk)) { $found = $true; break }
+                                }
+                            }
+                        } else {
+                            foreach ($mk in $map.Keys) {
+                                if ("$mk".StartsWith("dll|") -and (Get-ExclusionKey "$mk") -eq $normKey) { $found = $true; break }
+                            }
+                        }
+                    }
+                }
+                if (-not $found -and $c.Kind -eq "REG" -and $c.Id -ieq "REG|GameBarControllerButton") {
+                    $gbKey = "gamebar|xbox|$userSid"
+                    if ($map.ContainsKey($gbKey)) {
+                        $gbText = [string]$map[$gbKey]
+                        if ($gbText -eq "legacy" -or $gbText -match '(^|;)button=(1|absent)(;|$)') { $found = $true }
+                    }
+                }
+                $wasOff = (-not $found)
+            } catch {
+                Write-DiagnosticSkip -Source "UNDO" -Context "Look an item up in the undo record" -Target "$($c.Id)" -ErrorRecord $_
+                $wasOff = $false
+            }
+        }
+        if ($c.PSObject.Properties['WasOff']) { $c.WasOff = $wasOff }
+        else { $c.PSObject.Properties.Add([System.Management.Automation.PSNoteProperty]::new('WasOff', $wasOff)) }
+    }
+}
+
 function Show-SelectiveRestoreDialog {
     # A blocked item the undo record has nothing on was already off before ZeroHook first saw it. It is listed as
     # "Was off": the quick selects leave it alone, and ticking it by hand switches it on.
-    Start-UiProgress -Text "Loading items..."
+    $needProg = -not ($Script:ScanData -and $Script:ScanData.Count -gt 0 -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300)
+    if ($needProg) { Start-UiProgress -Text "Loading items..." }
     try {
         $candidates = @(Get-CachedBlockTargets -MaxAgeSeconds 300)
-        foreach ($c in $candidates) {
-            $wasOff = $false
-            try { $wasOff = [bool]($c.IsBlocked -and -not (Test-TargetChangedByZeroHook -Target $c)) }
-            catch { Write-DiagnosticSkip -Source "UNDO" -Context "Look an item up in the undo record" -Target "$($c.Id)" -ErrorRecord $_ }
-            $c | Add-Member -NotePropertyName WasOff -NotePropertyValue $wasOff -Force
-        }
+        Set-BlockTargetsWasOff -Targets $candidates
         # ZeroHook's own power plan has USB, PCIe and disk power saving off by itself: nothing to switch on there
         $candidates = @($candidates | Where-Object { -not ($_.WasOff -and (Test-IsZeroHookPlanItem -Item $_.RawObject)) })
-    } finally { Stop-UiProgress }
-    # Only what ZeroHook blocked is picked by a quick select here (Test-QuickSelectItem)
+    } finally { if ($needProg) { Stop-UiProgress } }
+    # Only what ZeroHook blocked is picked by a quick select here (Test-QuickSelectItem); type filters live in FILTER TYPE
     $presets = @(
-        @{ Label = "Everything ZeroHook blocked"; Match = { param($c) Test-QuickSelectItem $c } },
-        @{ Label = "DLL hooks, Vulkan, Game Bar"; Match = { param($c) (Test-QuickSelectItem $c) -and $c.Kind -in @("DLL", "VULKAN", "GAMEBAR") } },
-        @{ Label = "Services, startup, tasks, settings"; Match = { param($c) (Test-QuickSelectItem $c) -and $c.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK", "REG") } }
+        @{ Label = "Everything ZeroHook blocked"; Match = { param($c) Test-QuickSelectItem $c }
+           Tip = "Toggle every item that ZeroHook blocked (skips items that were already off before ZeroHook)." }
     )
     # The app quick selects below pick only what ZeroHook blocked while this dialog is open
     $Script:QuickSelectBlockedOnly = $true
     try {
         $presets += @(Get-AppQuickSelectPresets -Verb "Restore")
-        $selected = Show-ItemPicker -Candidates $candidates -Presets $presets `
+        $selected = Show-ItemPicker -Candidates $candidates -Presets $presets -RestoreMode -ShowCostButton `
             -Title "Restore Selected - ZeroHook" -Heading "Restore selected items" `
-            -Description "Check the items you want to put back, then click Restore Selected. They go back to how they were before ZeroHook blocked them. 'Was off' marks an item that was already off before ZeroHook: the quick selects skip it, and ticking it yourself switches it on." `
+            -Description "Check the items you want to put back, then click Restore Selected. They go back to how they were before ZeroHook blocked them. 'Was off' marks an item that was already off before ZeroHook: quick selects skip it, and ticking it yourself switches it on." `
             -ConfirmLabel "Restore Selected" -ConfirmColor "#B91C1C" -CheckedWord "selected to restore"
     } finally {
         $Script:QuickSelectBlockedOnly = $false
@@ -77998,11 +81265,12 @@ function Show-SelectiveRestoreDialog {
 # actions never block, and the items of options that are off (Auto-Run would put those back). It doesn't turn
 # Auto-Run on, because Auto-Run re-applies a whole Block at sign-in (see AUTO-RUN SCOPE), not only these.
 function Show-SelectiveBlockDialog {
-    Start-UiProgress -Text "Loading active items..."
+    $needProg = -not ($Script:ScanData -and $Script:ScanData.Count -gt 0 -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300)
+    if ($needProg) { Start-UiProgress -Text "Loading active items..." }
     try {
         $excludedIds = @(Get-SavedExclusions)
         $candidates = @(Get-CachedBlockTargets -ExcludedIds $excludedIds -MaxAgeSeconds 300 | Where-Object { -not $_.IsBlocked -and -not $_.IsExcluded })
-    } finally { Stop-UiProgress }
+    } finally { if ($needProg) { Stop-UiProgress } }
     if ($candidates.Count -eq 0) {
         Write-DiagnosticLog -Level "INFO" -Source "BLOCK" -Message "Block Selected: nothing is still active."
         [void](Show-ZeroHookMessage -Title "Block Selected - ZeroHook" -Heading "Nothing left to block" `
@@ -78010,13 +81278,8 @@ function Show-SelectiveBlockDialog {
         return
     }
     $Script:QuickSelectBlockedOnly = $false
-    $presets = @(
-        @{ Label = "Everything still active"; Match = { param($c) $true } },
-        @{ Label = "DLL hooks, Vulkan, Game Bar"; Match = { param($c) $c.Kind -in @("DLL", "VULKAN", "GAMEBAR") } },
-        @{ Label = "Services, startup, tasks, settings"; Match = { param($c) $c.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK", "REG") } }
-    )
-    $presets += @(Get-AppQuickSelectPresets -Verb "Block")
-    $selected = Show-ItemPicker -Candidates $candidates -Presets $presets -ActiveOnly `
+    $presets = @(Get-AppQuickSelectPresets -Verb "Block")
+    $selected = Show-ItemPicker -Candidates $candidates -Presets $presets -ActiveOnly -ShowCostButton `
         -Title "Block Selected - ZeroHook" -Heading "Block selected items" `
         -Description "Check the items you want to block, then click Block Selected. Only items that are still active are listed. Items on your Exclusions List aren't, and neither are the items of an option you haven't ticked: tick the option to block those. If you turn Auto-Run on afterwards, ZeroHook lets you choose whether to keep only your blocked items or block everything." `
         -ConfirmLabel "Block Selected" -ConfirmColor "#15803D" -CheckedWord "selected to block"
@@ -78082,14 +81345,18 @@ function Show-SelectiveBlockDialog {
 }
 
 function Show-ExclusionsDialog {
-    Start-UiProgress -Text "Loading Exclusions List..."
+    $needProg = -not ($Script:ScanData -and $Script:ScanData.Count -gt 0 -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300)
+    if ($needProg) { Start-UiProgress -Text "Loading Exclusions List..." }
     try {
         $previousIds = @(Get-SavedExclusions)
         $candidates = @(Get-CachedBlockTargets -ExcludedIds $previousIds -MaxAgeSeconds 300)
-    } finally { Stop-UiProgress }
+    } finally { if ($needProg) { Stop-UiProgress } }
     # Items kept with another one (services with their app's startup entry, RivaTuner's start with Windows with its
-    # hook DLLs) are not exclusions of their own: leave them unticked
-    foreach ($c in $candidates) { if ($c.KeptWith) { $c.IsExcluded = $false } }
+    # hook DLLs) are not exclusions of their own: leave them unticked. Also mark items already off before ZeroHook.
+    foreach ($c in $candidates) {
+        if ($c.KeptWith) { $c.IsExcluded = $false }
+    }
+    Set-BlockTargetsWasOff -Targets $candidates
     $Script:QuickSelectBlockedOnly = $false
     $presets = @(Get-AppQuickSelectPresets -Verb "Keep")
     $excluded = Show-ItemPicker -Candidates $candidates -Presets $presets -PrecheckExcluded -ExcludedFirst -ShowCostButton `
@@ -79647,7 +82914,8 @@ function Render-DashOverviewPanel {
         [scriptblock]$OnResetFilter = $null,
         [scriptblock]$OnDismissNotice = $null,
         [scriptblock]$OnViewLog = $null,
-        [hashtable]$ExpandedMap = $null
+        [hashtable]$ExpandedMap = $null,
+        [scriptblock]$OnNoticeAction = $null
     )
     if (-not $Panel) { return }
     $Panel.Children.Clear()
@@ -79669,21 +82937,27 @@ function Render-DashOverviewPanel {
 
     $makePill = {
         param([string]$Text, [string]$Col, [double]$FontSize = 10.0, [double]$PadH = 7.0, [double]$PadV = 2.0, [double]$Radius = 9.0)
-        $pal = & $getPalette $Col
+        $pal = switch ($Col) {
+            "Green"  { @{ Bg = "#14351F"; Br = "#226B44"; Fg = "#4ADE80" } }
+            "Red"    { @{ Bg = "#280E10"; Br = "#7F1D1D"; Fg = "#F87171" } }
+            "Yellow" { @{ Bg = "#1A150B"; Br = "#4A3412"; Fg = "#FCD34D" } }
+            "Cyan"   { @{ Bg = "#0D1722"; Br = "#1E4361"; Fg = "#BAE6FD" } }
+            default  { @{ Bg = "#16161E"; Br = "#3D3D4C"; Fg = "#A1A1AA" } }
+        }
         $vp = [Math]::Max($PadV, 2.0)
-        $b = New-Object System.Windows.Controls.Border
+        $b = [System.Windows.Controls.Border]::new()
         $b.Background = Get-CachedBrush $pal.Bg
         $b.BorderBrush = Get-CachedBrush $pal.Br
-        $b.BorderThickness = New-Object System.Windows.Thickness(1)
-        $b.CornerRadius = New-Object System.Windows.CornerRadius($Radius)
-        $b.Padding = New-Object System.Windows.Thickness($PadH, $vp, $PadH, $vp)
+        $b.BorderThickness = [System.Windows.Thickness]::new(1)
+        $b.CornerRadius = [System.Windows.CornerRadius]::new($Radius)
+        $b.Padding = [System.Windows.Thickness]::new($PadH, $vp, $PadH, $vp)
         $b.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $t = New-Object System.Windows.Controls.TextBlock
+        $t = [System.Windows.Controls.TextBlock]::new()
         $t.Text = $Text
         $t.FontSize = $FontSize
         $t.FontWeight = [System.Windows.FontWeights]::SemiBold
         $t.Foreground = Get-CachedBrush $pal.Fg
-        $t.Padding = New-Object System.Windows.Thickness(0, 0, 0, 1)
+        $t.Padding = [System.Windows.Thickness]::new(0, 0, 0, 1)
         $b.Child = $t
         return $b
     }
@@ -79732,24 +83006,36 @@ function Render-DashOverviewPanel {
             [void]$nd.Children.Add($xBtn)
         }
         $actLabel = if ($nt.PSObject.Properties['ActionLabel']) { [string]$nt.ActionLabel } else { "" }
-        if (-not [string]::IsNullOrWhiteSpace($actLabel) -and $OnViewLog) {
+        $actUri   = if ($nt.PSObject.Properties['ActionUri'])   { [string]$nt.ActionUri }   else { "" }
+        $actWhere = if ($nt.PSObject.Properties['ActionWhere']) { [string]$nt.ActionWhere } else { "" }
+        $actTip   = if ($nt.PSObject.Properties['ActionTip'] -and $nt.ActionTip) { [string]$nt.ActionTip } else { "Open the full line-by-line Activity log for this action" }
+        $hasUriAct = (-not [string]::IsNullOrWhiteSpace($actLabel) -and -not [string]::IsNullOrWhiteSpace($actUri) -and $OnNoticeAction)
+        $hasLogAct = (-not [string]::IsNullOrWhiteSpace($actLabel) -and [string]::IsNullOrWhiteSpace($actUri) -and $OnViewLog)
+        if ($hasUriAct -or $hasLogAct) {
             $actBtn = New-Object System.Windows.Controls.Button
             $actBtn.Content = $actLabel
             $actBtn.Height = 22
             $actBtn.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
             $actBtn.Margin = New-Object System.Windows.Thickness(10, 0, 0, 0)
-            $actBtn.Background = Get-CachedBrush "#17171F"
-            $actBtn.BorderBrush = Get-CachedBrush "#3D3D4C"
+            $actBtn.Background = Get-CachedBrush $(if ($hasUriAct) { "#0D1722" } else { "#17171F" })
+            $actBtn.BorderBrush = Get-CachedBrush $(if ($hasUriAct) { "#1E4361" } else { "#3D3D4C" })
             $actBtn.BorderThickness = New-Object System.Windows.Thickness(1)
-            $actBtn.Foreground = Get-CachedBrush "#E4E4E7"
+            $actBtn.Foreground = Get-CachedBrush $(if ($hasUriAct) { "#BAE6FD" } else { "#E4E4E7" })
             $actBtn.FontSize = 11
             $actBtn.FontWeight = [System.Windows.FontWeights]::SemiBold
             $actBtn.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $actBtn.Cursor = [System.Windows.Input.Cursors]::Hand
-            $actBtn.ToolTip = "Open the full line-by-line Activity log for this action"
+            $actBtn.ToolTip = $actTip
             [System.Windows.Controls.DockPanel]::SetDock($actBtn, [System.Windows.Controls.Dock]::Right)
-            $viewLogCb = $OnViewLog
-            $actBtn.Add_Click(({ & $viewLogCb }).GetNewClosure())
+            if ($hasUriAct) {
+                $noticeActCb = $OnNoticeAction
+                $uriRef = $actUri
+                $whereRef = $actWhere
+                $actBtn.Add_Click(({ & $noticeActCb $uriRef $whereRef }).GetNewClosure())
+            } else {
+                $viewLogCb = $OnViewLog
+                $actBtn.Add_Click(({ & $viewLogCb }).GetNewClosure())
+            }
             [void]$nd.Children.Add($actBtn)
         }
         $nRow = New-Object System.Windows.Controls.StackPanel
@@ -79864,22 +83150,22 @@ function Render-DashOverviewPanel {
         [void]$tsLeft.Children.Add($tsTitle)
 
         if (-not $Model.Registered) {
-            [void]$tsLeft.Children.Add((& $makePill "Not set" "Yellow" 10.0 7.5 1.5 9.0))
+            [void]$tsLeft.Children.Add((& $makePill "Not set" "Yellow" 10.0 8.0 2.0 9.0))
         } else {
-            $stP = & $makePill $Model.State $Model.StateColor 10.0 7.5 1.5 9.0
+            $stP = & $makePill $Model.State $Model.StateColor 10.0 8.0 2.0 9.0
             $stP.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
             [void]$tsLeft.Children.Add($stP)
             if ($Model.LastResult) {
                 $shortRes = if ($Model.LastResult.Length -gt 34) { $Model.LastResult.Substring(0, 31) + "..." } else { $Model.LastResult }
                 $resCol = if ($Model.LastResultColor -eq "Green") { "Green" } elseif ($Model.LastResultColor -eq "Red") { "Red" } else { "Muted" }
-                $resP = & $makePill $shortRes $resCol 10.0 7.5 1.5 9.0
+                $resP = & $makePill $shortRes $resCol 10.0 8.0 2.0 9.0
                 $resP.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
                 if ($shortRes -ne $Model.LastResult) { $resP.ToolTip = $Model.LastResult }
                 [void]$tsLeft.Children.Add($resP)
             }
             if ($Model.TargetText) {
                 $tgtLbl = if ($Model.TargetColor -eq "Green") { "Target found" } else { "Target MISSING" }
-                $tgtP = & $makePill $tgtLbl $Model.TargetColor 10.0 7.5 1.5 9.0
+                $tgtP = & $makePill $tgtLbl $Model.TargetColor 10.0 8.0 2.0 9.0
                 if ($Model.TargetColor -ne "Green") { $tgtP.ToolTip = $Model.TargetText }
                 [void]$tsLeft.Children.Add($tgtP)
             }
@@ -80440,175 +83726,58 @@ function Render-DashOverviewPanel {
         return
     }
 
-    # Finished brushes for the rows' hover and click handlers: closures, which can't call Get-CachedBrush when
-    # ZeroHook.ps1 was started by name from an open console (see Register-ModalDeferredLoad)
+    # Finished brushes & shared handlers for app rows (plain scriptblocks reading .Tag avoid per-card closures and work in script scope)
     $rowBrushes = @{
         OpenBg    = Get-CachedBrush "#121218"; OpenLine    = Get-CachedBrush "#2D2D3A"
         OpenHovBg = Get-CachedBrush "#16161F"; OpenHovLine = Get-CachedBrush "#3D3D4C"
         ArrowOpen = Get-CachedBrush "#38BDF8"; ArrowClosed = Get-CachedBrush "#A1A1B0"
     }
+    $th1Ov      = [System.Windows.Thickness]::new(1)
+    $cr5Ov      = [System.Windows.CornerRadius]::new(5)
+    $cr6Ov      = [System.Windows.CornerRadius]::new(6)
+    $cr7Ov      = [System.Windows.CornerRadius]::new(7)
+    $cr8Ov      = [System.Windows.CornerRadius]::new(8)
+    $thFlatCl   = [System.Windows.Thickness]::new(3, 1, 3, 1)
+    $thFlatOp   = [System.Windows.Thickness]::new(4, 3, 4, 3)
+    $thAttnM    = [System.Windows.Thickness]::new(0, 0, 0, 6)
+    $thAttnPad  = [System.Windows.Thickness]::new(10, 6.5, 10, 6.5)
+    $thFlatPad  = [System.Windows.Thickness]::new(8, 5.5, 8, 5.5)
+    $thAttnBM   = [System.Windows.Thickness]::new(10, 0, 10, 8)
+    $thFlatBM   = [System.Windows.Thickness]::new(8, 0, 8, 8)
+    $brSepTop   = Get-CachedBrush "#2D2D3A"
+    $brMutedOv  = Get-CachedBrush "#A1A1B0"
+    $brWhiteOv  = Get-CachedBrush "#F4F4F5"
 
-    # Builder for an expandable app row (full-width attention callout card or flat hairline row inside a calm column card)
-    $buildAppCard = {
-        param($Grp, [bool]$IsAttentionCard)
-        $isStaged = [bool]$Grp.IsStagedOnly -or ([bool]$Grp.RtssWarn -and [int]$Grp.ActiveCount -eq 0)
-        $isFlatRow = (-not $IsAttentionCard)
-        $initExp = if ($Grp.CanToggle -and $ExpandedMap -and $ExpandedMap.ContainsKey([string]$Grp.Name)) { [bool]$ExpandedMap[[string]$Grp.Name] } else { [bool]$Grp.Expanded }
-
-        $card = New-Object System.Windows.Controls.Border
-        $card.BorderThickness = New-Object System.Windows.Thickness(1)
-        if ($IsAttentionCard) {
-            $baseBg  = "#0F0F14"
-            $baseBr  = if ($isStaged) { "#4A3412" } else { "#461E22" }
-            $hoverBg = "#14141C"
-            $hoverBr = if ($isStaged) { "#854D0E" } else { "#7F1D1D" }
-            $card.Background   = Get-CachedBrush $baseBg
-            $card.BorderBrush  = Get-CachedBrush $baseBr
-            $card.CornerRadius = New-Object System.Windows.CornerRadius(7)
-            $card.Margin       = New-Object System.Windows.Thickness(0, 0, 0, 6)
-        } else {
-            $baseBg  = "Transparent"
-            $baseBr  = "Transparent"
-            $hoverBg = "#16161F"
-            $hoverBr = "Transparent"
-            $card.Background   = Get-CachedBrush $(if ($initExp) { "#121218" } else { "Transparent" })
-            $card.BorderBrush  = Get-CachedBrush $(if ($initExp) { "#2D2D3A" } else { "Transparent" })
-            $card.CornerRadius = New-Object System.Windows.CornerRadius($(if ($initExp) { 6 } else { 5 }))
-            $card.Margin       = if ($initExp) { New-Object System.Windows.Thickness(4, 3, 4, 3) } else { New-Object System.Windows.Thickness(3, 1, 3, 1) }
-        }
-
-        $cardStack = New-Object System.Windows.Controls.StackPanel
-
-        # Clickable header row
-        $hdr = New-Object System.Windows.Controls.Border
-        $hdr.Background = [System.Windows.Media.Brushes]::Transparent
-        $hdr.Padding = if ($IsAttentionCard) { New-Object System.Windows.Thickness(10, 6.5, 10, 6.5) } else { New-Object System.Windows.Thickness(8, 5.5, 8, 5.5) }
-        if ($Grp.CanToggle) { $hdr.Cursor = [System.Windows.Input.Cursors]::Hand }
-
-        $hGrid = New-Object System.Windows.Controls.Grid
-        $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = [System.Windows.GridLength]::Auto
-        $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-        $hc2 = New-Object System.Windows.Controls.ColumnDefinition; $hc2.Width = [System.Windows.GridLength]::Auto
-        [void]$hGrid.ColumnDefinitions.Add($hc0); [void]$hGrid.ColumnDefinitions.Add($hc1); [void]$hGrid.ColumnDefinitions.Add($hc2)
-
-        $chev = New-Object System.Windows.Controls.TextBlock
-        if (-not $Grp.CanToggle) {
-            $chev.Visibility = [System.Windows.Visibility]::Collapsed
-        } else {
-            $chev.Text = if ($initExp) { $chevDown } else { $chevRight }
-            $chev.FontSize = 11
-            $chev.Width = 14
-            $chev.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $chev.Foreground = Get-CachedBrush $(if ($initExp) { "#38BDF8" } else { "#A1A1B0" })
-        }
-        [System.Windows.Controls.Grid]::SetColumn($chev, 0)
-        [void]$hGrid.Children.Add($chev)
-
-        $namePanel = New-Object System.Windows.Controls.StackPanel
-        $namePanel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-        $namePanel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $namePanel.Margin = New-Object System.Windows.Thickness(0, 0, 8, 0)
-
-        $nameTxt = New-Object System.Windows.Controls.TextBlock
-        $nameTxt.Text = $Grp.Name
-        $nameTxt.FontSize = if ($IsAttentionCard) { 12.0 } else { 11.5 }
-        $nameTxt.FontWeight = [System.Windows.FontWeights]::Bold
-        $nameTxt.Foreground = Get-CachedBrush "#F4F4F5"
-        $nameTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        [void]$namePanel.Children.Add($nameTxt)
-
-        $cntTxt = New-Object System.Windows.Controls.TextBlock
-        $cntTxt.Text = "  $($Grp.ItemCount)"
-        $cntTxt.FontSize = 10.5
-        $cntTxt.Foreground = Get-CachedBrush "#A1A1B0"
-        $cntTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        [void]$namePanel.Children.Add($cntTxt)
-
-        if ($Grp.ProcBadge) {
-            $runTxt = New-Object System.Windows.Controls.TextBlock
-            $runTxt.Text = "  $dot  $($Grp.ProcBadge)"
-            $runTxt.FontSize = 10.5
-            $runTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $runTxt.Foreground = Get-CachedBrush $(if ($Grp.RtssWarn) { "#FBBF24" } else { "#38BDF8" })
-            $runTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            [void]$namePanel.Children.Add($runTxt)
-        }
-        [System.Windows.Controls.Grid]::SetColumn($namePanel, 1)
-        [void]$hGrid.Children.Add($namePanel)
-
-        $pillPanel = New-Object System.Windows.Controls.StackPanel
-        $pillPanel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-        $pillPanel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        if ($Grp.KeptBadge) {
-            if ($isFlatRow) {
-                # Calm borderless warm-amber text matching All blocked and running counts on flat Overview rows
-                $kTxt = New-Object System.Windows.Controls.TextBlock
-                $kTxt.Text = $Grp.KeptBadge
-                $kTxt.FontSize = 10.5
-                $kTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-                $kTxt.Foreground = Get-CachedBrush "#FCD34D"
-                $kTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                [void]$pillPanel.Children.Add($kTxt)
-                if ($Grp.PillText) {
-                    $kSep = New-Object System.Windows.Controls.TextBlock
-                    $kSep.Text = "  $dot  "
-                    $kSep.FontSize = 10.5
-                    $kSep.Foreground = Get-CachedBrush "#68687A"
-                    $kSep.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                    [void]$pillPanel.Children.Add($kSep)
-                }
-            } else {
-                $kp = & $makePill $Grp.KeptBadge "Yellow" 9.5 6.0 1.0 8.0
-                $kp.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
-                [void]$pillPanel.Children.Add($kp)
-            }
-        }
-        if ($Grp.PillText) {
-            if ($isFlatRow -and $Grp.PillColor -in @("Green", "Yellow")) {
-                # Calm status text without a pill outline so clean/expected rows don't compete with real alerts
-                $gTxt = New-Object System.Windows.Controls.TextBlock
-                $gTxt.Text = $Grp.PillText
-                $gTxt.FontSize = 10.5
-                $gTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
-                $gTxt.Foreground = Get-CachedBrush $(if ($Grp.PillColor -eq "Yellow") { "#FCD34D" } else { "#4ADE80" })
-                $gTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                $gTxt.Margin = New-Object System.Windows.Thickness(0, 0, 2, 0)
-                [void]$pillPanel.Children.Add($gTxt)
-            } else {
-                $mp = & $makePill $Grp.PillText $Grp.PillColor 10.0 7.5 1.5 9.0
-                [void]$pillPanel.Children.Add($mp)
-            }
-        }
-        [System.Windows.Controls.Grid]::SetColumn($pillPanel, 2)
-        [void]$hGrid.Children.Add($pillPanel)
-
-        $hdr.Child = $hGrid
-        [void]$cardStack.Children.Add($hdr)
-
-        # Collapsible body (item rows + app tips)
-        $body = New-Object System.Windows.Controls.StackPanel
-        $body.Margin = if ($IsAttentionCard) { New-Object System.Windows.Thickness(10, 0, 10, 8) } else { New-Object System.Windows.Thickness(8, 0, 8, 8) }
-        $body.Visibility = if ($initExp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-
-        $sepTop = New-Object System.Windows.Controls.Border
+    # Populates an app row's collapsible body on demand (immediately if expanded, or on first click if collapsed)
+    $populateCardBody = {
+        param($TargetBody, $GrpObj, $MakePillCb, $RenderTipsCb)
+        $sepTop = [System.Windows.Controls.Border]::new()
         $sepTop.Height = 1
         $sepTop.Background = Get-CachedBrush "#2D2D3A"
-        $sepTop.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
-        [void]$body.Children.Add($sepTop)
+        $sepTop.Margin = [System.Windows.Thickness]::new(0, 0, 0, 6)
+        [void]$TargetBody.Children.Add($sepTop)
 
-        $lines = @($Grp.Lines)
+        $brLineSep = Get-CachedBrush "#16161E"
+        $brLineVal = Get-CachedBrush "#E4E4E7"
+        $brLineMut = Get-CachedBrush "#A1A1B0"
+        $thLineSep = [System.Windows.Thickness]::new(0, 4, 0, 4)
+        $thStPillM = [System.Windows.Thickness]::new(0, 1, 8, 0)
+        $thFPathM  = [System.Windows.Thickness]::new(0, 1, 0, 0)
+        $glStar    = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+
+        $lines = @($GrpObj.Lines)
         for ($li = 0; $li -lt $lines.Count; $li++) {
             $ln = $lines[$li]
             if ($li -gt 0) {
-                $rowSep = New-Object System.Windows.Controls.Border
+                $rowSep = [System.Windows.Controls.Border]::new()
                 $rowSep.Height = 1
-                $rowSep.Background = Get-CachedBrush "#16161E"
-                $rowSep.Margin = New-Object System.Windows.Thickness(0, 4, 0, 4)
-                [void]$body.Children.Add($rowSep)
+                $rowSep.Background = $brLineSep
+                $rowSep.Margin = $thLineSep
+                [void]$TargetBody.Children.Add($rowSep)
             }
-            $rGrid = New-Object System.Windows.Controls.Grid
-            $rc0 = New-Object System.Windows.Controls.ColumnDefinition; $rc0.Width = [System.Windows.GridLength]::Auto
-            $rc1 = New-Object System.Windows.Controls.ColumnDefinition; $rc1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
+            $rGrid = [System.Windows.Controls.Grid]::new()
+            $rc0 = [System.Windows.Controls.ColumnDefinition]::new(); $rc0.Width = [System.Windows.GridLength]::Auto
+            $rc1 = [System.Windows.Controls.ColumnDefinition]::new(); $rc1.Width = $glStar
             [void]$rGrid.ColumnDefinitions.Add($rc0); [void]$rGrid.ColumnDefinitions.Add($rc1)
 
             $dispState = [string]$ln.State
@@ -80623,111 +83792,276 @@ function Render-DashOverviewPanel {
                 $dispState = $matches['base']
                 $dispNote  = "(setting off)"
             }
-            $stPill = & $makePill $dispState $ln.Color 9.0 6.0 1.5 4.0
+            $stPill = & $MakePillCb $dispState $ln.Color 9.0 6.0 1.5 4.0
             $stPill.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-            $stPill.Margin = New-Object System.Windows.Thickness(0, 1, 8, 0)
+            $stPill.Margin = $thStPillM
             [System.Windows.Controls.Grid]::SetColumn($stPill, 0)
             [void]$rGrid.Children.Add($stPill)
 
-            $valStack = New-Object System.Windows.Controls.StackPanel
-            $valTxt = New-Object System.Windows.Controls.TextBlock
+            $valStack = [System.Windows.Controls.StackPanel]::new()
+            $valTxt = [System.Windows.Controls.TextBlock]::new()
             $valTxt.FontSize = 11.5
-            $valTxt.Foreground = Get-CachedBrush "#E4E4E7"
+            $valTxt.Foreground = $brLineVal
             $valTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
             Set-UserNameText -TextBlock $valTxt -Text $ln.Line
             if ($dispNote) {
-                $noteRun = New-Object System.Windows.Documents.Run("  $dispNote")
+                $noteRun = [System.Windows.Documents.Run]::new("  $dispNote")
                 $noteRun.FontSize = 10.5
-                $noteRun.Foreground = Get-CachedBrush "#A1A1B0"
+                $noteRun.Foreground = $brLineMut
                 [void]$valTxt.Inlines.Add($noteRun)
             }
             [void]$valStack.Children.Add($valTxt)
 
             if (-not [string]::IsNullOrWhiteSpace([string]$ln.Folder)) {
-                $fPath = New-Object System.Windows.Controls.TextBlock
+                $fPath = [System.Windows.Controls.TextBlock]::new()
                 $fPath.FontSize = 10.5
-                $fPath.Foreground = Get-CachedBrush "#A1A1B0"
+                $fPath.Foreground = $brLineMut
                 $fPath.TextWrapping = [System.Windows.TextWrapping]::Wrap
-                $fPath.Margin = New-Object System.Windows.Thickness(0, 1, 0, 0)
+                $fPath.Margin = $thFPathM
                 Set-UserNameText -TextBlock $fPath -Text $ln.Folder
                 [void]$valStack.Children.Add($fPath)
             }
             [System.Windows.Controls.Grid]::SetColumn($valStack, 1)
             [void]$rGrid.Children.Add($valStack)
-            [void]$body.Children.Add($rGrid)
+            [void]$TargetBody.Children.Add($rGrid)
+        }
+        & $RenderTipsCb @($GrpObj.Tips) $TargetBody 6.0
+    }
+
+    $onCardEnter = {
+        param($s)
+        $ct = $s.Tag
+        if (-not $ct) { return }
+        if ($ct.IsFlat -and $ct.ExpState[0]) {
+            $s.Background  = $ct.RowBrushes.OpenHovBg
+            $s.BorderBrush = $ct.RowBrushes.OpenHovLine
+        } else {
+            $s.Background  = $ct.BgHov
+            $s.BorderBrush = $ct.BrHov
+        }
+    }
+    $onCardLeave = {
+        param($s)
+        $ct = $s.Tag
+        if (-not $ct) { return }
+        if ($ct.IsFlat -and $ct.ExpState[0]) {
+            $s.Background  = $ct.RowBrushes.OpenBg
+            $s.BorderBrush = $ct.RowBrushes.OpenLine
+        } else {
+            $s.Background  = $ct.BgNorm
+            $s.BorderBrush = $ct.BrNorm
+        }
+    }
+    $onHdrClick = {
+        param($s, $e)
+        if ($e) { $e.Handled = $true }
+        $ht = $s.Tag
+        if (-not $ht) { return }
+        $isOpening = ($ht.Body.Visibility -ne [System.Windows.Visibility]::Visible)
+        if ($isOpening -and $ht.NeedsCompute -and $ht.ToggleCb) {
+            & $ht.ToggleCb $ht.Name
+            return
+        }
+        if ($isOpening -and -not $ht.Built) {
+            & $ht.PopulateCb $ht.Body $ht.Grp $ht.MakePillCb $ht.RenderTipsCb
+            $ht.Built = $true
+        }
+        $ht.ExpState[0] = $isOpening
+        $ht.Body.Visibility = if ($isOpening) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $ht.Chev.Text = if ($isOpening) { $ht.ChevDown } else { $ht.ChevRight }
+        $ht.Chev.Foreground = if ($isOpening) { $ht.RowBrushes.ArrowOpen } else { $ht.RowBrushes.ArrowClosed }
+        if ($ht.IsFlat) {
+            if ($isOpening) {
+                $ht.Card.Background   = $ht.RowBrushes.OpenHovBg
+                $ht.Card.BorderBrush  = $ht.RowBrushes.OpenHovLine
+                $ht.Card.CornerRadius = $ht.CrOpen
+                $ht.Card.Margin       = $ht.MarginOpen
+            } else {
+                $ht.Card.Background   = $ht.BgHov
+                $ht.Card.BorderBrush  = $ht.BrHov
+                $ht.Card.CornerRadius = $ht.CrClosed
+                $ht.Card.Margin       = $ht.MarginClosed
+            }
+        }
+        if ($ht.ExpandCb) { & $ht.ExpandCb $ht.Name $isOpening }
+    }
+
+    # Builder for an expandable app row (full-width attention callout card or flat hairline row inside a calm column card)
+    $buildAppCard = {
+        param($Grp, [bool]$IsAttentionCard)
+        $isStaged = [bool]$Grp.IsStagedOnly -or ([bool]$Grp.RtssWarn -and [int]$Grp.ActiveCount -eq 0)
+        $isFlatRow = (-not $IsAttentionCard)
+        $initExp = if ($Grp.CanToggle -and $ExpandedMap -and $ExpandedMap.ContainsKey([string]$Grp.Name)) { [bool]$ExpandedMap[[string]$Grp.Name] } else { [bool]$Grp.Expanded }
+
+        $card = [System.Windows.Controls.Border]::new()
+        $card.BorderThickness = $th1Ov
+        if ($IsAttentionCard) {
+            $baseBg  = "#0F0F14"
+            $baseBr  = if ($isStaged) { "#4A3412" } else { "#461E22" }
+            $hoverBg = "#14141C"
+            $hoverBr = if ($isStaged) { "#854D0E" } else { "#7F1D1D" }
+            $card.Background   = Get-CachedBrush $baseBg
+            $card.BorderBrush  = Get-CachedBrush $baseBr
+            $card.CornerRadius = $cr7Ov
+            $card.Margin       = $thAttnM
+        } else {
+            $baseBg  = "Transparent"
+            $baseBr  = "Transparent"
+            $hoverBg = "#16161F"
+            $hoverBr = "Transparent"
+            $card.Background   = Get-CachedBrush $(if ($initExp) { "#121218" } else { "Transparent" })
+            $card.BorderBrush  = Get-CachedBrush $(if ($initExp) { "#2D2D3A" } else { "Transparent" })
+            $card.CornerRadius = if ($initExp) { $cr6Ov } else { $cr5Ov }
+            $card.Margin       = if ($initExp) { $thFlatOp } else { $thFlatCl }
         }
 
-        & $renderTipsInto @($Grp.Tips) $body 6.0
+        $cardStack = [System.Windows.Controls.StackPanel]::new()
+
+        # Clickable header row
+        $hdr = [System.Windows.Controls.Border]::new()
+        $hdr.Background = [System.Windows.Media.Brushes]::Transparent
+        $hdr.Padding = if ($IsAttentionCard) { $thAttnPad } else { $thFlatPad }
+        if ($Grp.CanToggle) { $hdr.Cursor = [System.Windows.Input.Cursors]::Hand }
+
+        $hGrid = [System.Windows.Controls.Grid]::new()
+        $hc0 = [System.Windows.Controls.ColumnDefinition]::new(); $hc0.Width = [System.Windows.GridLength]::Auto
+        $hc1 = [System.Windows.Controls.ColumnDefinition]::new(); $hc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $hc2 = [System.Windows.Controls.ColumnDefinition]::new(); $hc2.Width = [System.Windows.GridLength]::Auto
+        [void]$hGrid.ColumnDefinitions.Add($hc0); [void]$hGrid.ColumnDefinitions.Add($hc1); [void]$hGrid.ColumnDefinitions.Add($hc2)
+
+        $chev = [System.Windows.Controls.TextBlock]::new()
+        if (-not $Grp.CanToggle) {
+            $chev.Visibility = [System.Windows.Visibility]::Collapsed
+        } else {
+            $chev.Text = if ($initExp) { $chevDown } else { $chevRight }
+            $chev.FontSize = 11
+            $chev.Width = 14
+            $chev.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $chev.Foreground = if ($initExp) { $rowBrushes.ArrowOpen } else { $rowBrushes.ArrowClosed }
+        }
+        [System.Windows.Controls.Grid]::SetColumn($chev, 0)
+        [void]$hGrid.Children.Add($chev)
+
+        $namePanel = [System.Windows.Controls.StackPanel]::new()
+        $namePanel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $namePanel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $namePanel.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+
+        $nameTxt = [System.Windows.Controls.TextBlock]::new()
+        $nameTxt.Text = $Grp.Name
+        $nameTxt.FontSize = if ($IsAttentionCard) { 12.0 } else { 11.5 }
+        $nameTxt.FontWeight = [System.Windows.FontWeights]::Bold
+        $nameTxt.Foreground = $brWhiteOv
+        $nameTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$namePanel.Children.Add($nameTxt)
+
+        $cntTxt = [System.Windows.Controls.TextBlock]::new()
+        $cntTxt.Text = "  $($Grp.ItemCount)"
+        $cntTxt.FontSize = 10.5
+        $cntTxt.Foreground = $brMutedOv
+        $cntTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$namePanel.Children.Add($cntTxt)
+
+        if ($Grp.ProcBadge) {
+            $runTxt = [System.Windows.Controls.TextBlock]::new()
+            $runTxt.Text = "  $dot  $($Grp.ProcBadge)"
+            $runTxt.FontSize = 10.5
+            $runTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $runTxt.Foreground = Get-CachedBrush $(if ($Grp.RtssWarn) { "#FBBF24" } else { "#38BDF8" })
+            $runTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            [void]$namePanel.Children.Add($runTxt)
+        }
+        [System.Windows.Controls.Grid]::SetColumn($namePanel, 1)
+        [void]$hGrid.Children.Add($namePanel)
+
+        $pillPanel = [System.Windows.Controls.StackPanel]::new()
+        $pillPanel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $pillPanel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        if ($Grp.KeptBadge) {
+            if ($isFlatRow) {
+                # Calm borderless warm-amber text matching All blocked and running counts on flat Overview rows
+                $kTxt = [System.Windows.Controls.TextBlock]::new()
+                $kTxt.Text = $Grp.KeptBadge
+                $kTxt.FontSize = 10.5
+                $kTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $kTxt.Foreground = Get-CachedBrush "#FCD34D"
+                $kTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                [void]$pillPanel.Children.Add($kTxt)
+                if ($Grp.PillText) {
+                    $kSep = [System.Windows.Controls.TextBlock]::new()
+                    $kSep.Text = "  $dot  "
+                    $kSep.FontSize = 10.5
+                    $kSep.Foreground = Get-CachedBrush "#68687A"
+                    $kSep.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                    [void]$pillPanel.Children.Add($kSep)
+                }
+            } else {
+                $kp = & $makePill $Grp.KeptBadge "Yellow" 9.5 6.0 1.0 8.0
+                $kp.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+                [void]$pillPanel.Children.Add($kp)
+            }
+        }
+        if ($Grp.PillText) {
+            if ($isFlatRow -and $Grp.PillColor -in @("Green", "Yellow")) {
+                # Calm status text without a pill outline so clean/expected rows don't compete with real alerts
+                $gTxt = [System.Windows.Controls.TextBlock]::new()
+                $gTxt.Text = $Grp.PillText
+                $gTxt.FontSize = 10.5
+                $gTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $gTxt.Foreground = Get-CachedBrush $(if ($Grp.PillColor -eq "Yellow") { "#FCD34D" } else { "#4ADE80" })
+                $gTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $gTxt.Margin = [System.Windows.Thickness]::new(0, 0, 2, 0)
+                [void]$pillPanel.Children.Add($gTxt)
+            } else {
+                $mp = & $makePill $Grp.PillText $Grp.PillColor 10.0 8.0 2.0 9.0
+                [void]$pillPanel.Children.Add($mp)
+            }
+        }
+        [System.Windows.Controls.Grid]::SetColumn($pillPanel, 2)
+        [void]$hGrid.Children.Add($pillPanel)
+
+        $hdr.Child = $hGrid
+        [void]$cardStack.Children.Add($hdr)
+
+        # Collapsible body (built immediately only if expanded; collapsed rows populate on first click)
+        $body = [System.Windows.Controls.StackPanel]::new()
+        $body.Margin = if ($IsAttentionCard) { $thAttnBM } else { $thFlatBM }
+        $body.Visibility = if ($initExp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        if ($initExp) {
+            & $populateCardBody $body $Grp $makePill $renderTipsInto
+        }
         [void]$cardStack.Children.Add($body)
 
         if ($Grp.CanToggle) {
-            $cardRef = $card
-            $bodyRef = $body
-            $chevRef = $chev
-            $nameRef = [string]$Grp.Name
-            $needsComputeRef = [bool]$Grp.NeedsTipCompute
-            $toggleCbRef = $OnToggleApp
-            $expandStateCbRef = $OnExpandState
-            $chevDownRef = $chevDown
-            $chevRightRef = $chevRight
-            $isFlatRef = $isFlatRow
             $expState = @($initExp)
-            $rowRef = $rowBrushes
             $bgNorm = Get-CachedBrush $baseBg; $brNorm = Get-CachedBrush $baseBr; $bgHov = Get-CachedBrush $hoverBg; $brHov = Get-CachedBrush $hoverBr
-            $card.Add_MouseEnter(({
-                if ($isFlatRef -and $expState[0]) {
-                    $cardRef.Background  = $rowRef.OpenHovBg
-                    $cardRef.BorderBrush = $rowRef.OpenHovLine
-                } else {
-                    $cardRef.Background  = $bgHov
-                    $cardRef.BorderBrush = $brHov
-                }
-            }).GetNewClosure())
-            $card.Add_MouseLeave(({
-                if ($isFlatRef -and $expState[0]) {
-                    $cardRef.Background  = $rowRef.OpenBg
-                    $cardRef.BorderBrush = $rowRef.OpenLine
-                } else {
-                    $cardRef.Background  = $bgNorm
-                    $cardRef.BorderBrush = $brNorm
-                }
-            }).GetNewClosure())
-            $hdr.Add_MouseLeftButtonUp(({
-                if ($args.Count -ge 2) { $args[1].Handled = $true }
-                $isOpening = ($bodyRef.Visibility -ne [System.Windows.Visibility]::Visible)
-                if ($isOpening -and $needsComputeRef -and $toggleCbRef) {
-                    & $toggleCbRef $nameRef
-                    return
-                }
-                $expState[0] = $isOpening
-                $bodyRef.Visibility = if ($isOpening) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-                $chevRef.Text = if ($isOpening) { $chevDownRef } else { $chevRightRef }
-                $chevRef.Foreground = if ($isOpening) { $rowRef.ArrowOpen } else { $rowRef.ArrowClosed }
-                if ($isFlatRef) {
-                    if ($isOpening) {
-                        $cardRef.Background   = $rowRef.OpenHovBg
-                        $cardRef.BorderBrush  = $rowRef.OpenHovLine
-                        $cardRef.CornerRadius = New-Object System.Windows.CornerRadius(6)
-                        $cardRef.Margin       = New-Object System.Windows.Thickness(4, 3, 4, 3)
-                    } else {
-                        $cardRef.Background   = $bgHov
-                        $cardRef.BorderBrush  = $brHov
-                        $cardRef.CornerRadius = New-Object System.Windows.CornerRadius(5)
-                        $cardRef.Margin       = New-Object System.Windows.Thickness(3, 1, 3, 1)
-                    }
-                }
-                if ($expandStateCbRef) { & $expandStateCbRef $nameRef $isOpening }
-            }).GetNewClosure())
+            $card.Tag = [PSCustomObject]@{
+                IsFlat = $isFlatRow; ExpState = $expState; RowBrushes = $rowBrushes
+                BgNorm = $bgNorm; BrNorm = $brNorm; BgHov = $bgHov; BrHov = $brHov
+            }
+            $card.Add_MouseEnter($onCardEnter)
+            $card.Add_MouseLeave($onCardLeave)
+            $hdr.Tag = [PSCustomObject]@{
+                Card = $card; Body = $body; Chev = $chev; Name = [string]$Grp.Name
+                Grp = $Grp; NeedsCompute = [bool]$Grp.NeedsTipCompute
+                ToggleCb = $OnToggleApp; ExpandCb = $OnExpandState
+                ChevDown = $chevDown; ChevRight = $chevRight; IsFlat = $isFlatRow
+                ExpState = $expState; RowBrushes = $rowBrushes
+                BgHov = $bgHov; BrHov = $brHov
+                CrOpen = $cr6Ov; CrClosed = $cr5Ov; MarginOpen = $thFlatOp; MarginClosed = $thFlatCl
+                PopulateCb = $populateCardBody; MakePillCb = $makePill; RenderTipsCb = $renderTipsInto; Built = $initExp
+            }
+            $hdr.Add_MouseLeftButtonUp($onHdrClick)
         }
 
         if ($IsAttentionCard) {
-            $attnGrid = New-Object System.Windows.Controls.Grid
-            $ac0 = New-Object System.Windows.Controls.ColumnDefinition; $ac0.Width = [System.Windows.GridLength]::new(2)
-            $ac1 = New-Object System.Windows.Controls.ColumnDefinition; $ac1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+            $attnGrid = [System.Windows.Controls.Grid]::new()
+            $ac0 = [System.Windows.Controls.ColumnDefinition]::new(); $ac0.Width = [System.Windows.GridLength]::new(2)
+            $ac1 = [System.Windows.Controls.ColumnDefinition]::new(); $ac1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
             [void]$attnGrid.ColumnDefinitions.Add($ac0); [void]$attnGrid.ColumnDefinitions.Add($ac1)
-            $attnBar = New-Object System.Windows.Controls.Border
+            $attnBar = [System.Windows.Controls.Border]::new()
             $attnBar.Background = Get-CachedBrush $(if ($isStaged) { "#F59E0B" } else { "#EF4444" })
-            $attnBar.CornerRadius = New-Object System.Windows.CornerRadius(6, 0, 0, 6)
+            $attnBar.CornerRadius = [System.Windows.CornerRadius]::new(6, 0, 0, 6)
             [System.Windows.Controls.Grid]::SetColumn($attnBar, 0)
             [System.Windows.Controls.Grid]::SetColumn($cardStack, 1)
             [void]$attnGrid.Children.Add($attnBar)
@@ -80741,20 +84075,22 @@ function Render-DashOverviewPanel {
 
     $buildColumnCard = {
         param([object[]]$ColGroups)
-        $colCard = New-Object System.Windows.Controls.Border
+        $colCard = [System.Windows.Controls.Border]::new()
         $colCard.Background = Get-CachedBrush "#0B0B0F"
-        $colCard.BorderBrush = Get-CachedBrush "#2D2D3A"
-        $colCard.BorderThickness = New-Object System.Windows.Thickness(1)
-        $colCard.CornerRadius = New-Object System.Windows.CornerRadius(8)
-        $colCard.Padding = New-Object System.Windows.Thickness(0, 4, 0, 4)
+        $colCard.BorderBrush = $brSepTop
+        $colCard.BorderThickness = $th1Ov
+        $colCard.CornerRadius = $cr8Ov
+        $colCard.Padding = [System.Windows.Thickness]::new(0, 4, 0, 4)
         $colCard.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-        $colStack = New-Object System.Windows.Controls.StackPanel
+        $colStack = [System.Windows.Controls.StackPanel]::new()
+        $brHl = Get-CachedBrush "#23232E"
+        $thHl = [System.Windows.Thickness]::new(10, 0, 10, 0)
         for ($ci = 0; $ci -lt $ColGroups.Count; $ci++) {
             if ($ci -gt 0) {
-                $hl = New-Object System.Windows.Controls.Border
+                $hl = [System.Windows.Controls.Border]::new()
                 $hl.Height = 1
-                $hl.Background = Get-CachedBrush "#23232E"
-                $hl.Margin = New-Object System.Windows.Thickness(10, 0, 10, 0)
+                $hl.Background = $brHl
+                $hl.Margin = $thHl
                 [void]$colStack.Children.Add($hl)
             }
             [void]$colStack.Children.Add((& $buildAppCard $ColGroups[$ci] $false))
@@ -80930,6 +84266,10 @@ function Update-DashOverviewDisplay {
         -OnViewLog {
             Set-DashViewMode -Mode "Log"
             if ($LogBox) { try { $LogBox.ScrollToEnd() } catch { } }
+        } `
+        -OnNoticeAction {
+            param($uri, $where)
+            Invoke-UiAction "Open Windows Security from notice" { [void](Open-WindowsSecurityPage -Uri $uri -Where $where) }
         }
     if ($ScrDashOverview) {
         if ($PreserveScroll) { $ScrDashOverview.ScrollToVerticalOffset($prevOff) } else { $ScrDashOverview.ScrollToHome() }
@@ -81262,6 +84602,83 @@ function Show-AutoRunOtherAccountsNotice {
     if (Get-AutoRunOffByUser) { return }
     $mine = if ($Script:UserContext.Other) { "%SIGNEDINUSER%" } else { "%USERNAME%" }
     Add-Log -Badge "[AUTO-RUN] " -Message "Auto-Run is on for another Windows account on this PC, but not for $mine yet. Each account has its own: click Auto-Run (above this log) to turn it on for $mine too. Block Everything and Block Overlay Hooks Only also turn it on." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+}
+
+# Read-only check at launch: determines whether Auto-Run was expected to be active for this account, yet its scheduled
+# task or ProgramData copy is missing (for example if Windows Defender or another antivirus quarantined it).
+function Get-AutoRunMissingState {
+    param(
+        $Task = $null,
+        [bool]$Expected = $false,
+        [bool]$OffByUser = $false,
+        [bool]$FirstLaunch = $false,
+        [string]$ExePath = $LocalExePath,
+        [string]$ScriptPath = $LocalScriptPath,
+        [bool]$IsPortableExe = $false
+    )
+    if ($Task) {
+        $target = ""
+        try {
+            $act = @($Task.Actions) | Select-Object -First 1
+            if ($act) {
+                $exeRaw = ([string]$act.Execute).Trim().Trim('"')
+                $argRaw = [string]$act.Arguments
+                if ($exeRaw -match '(?i)ZeroHook\.exe$') { $target = $exeRaw }
+                elseif ($argRaw -match '(?i)-File\s+"([^"]+\.ps1)"') { $target = [string]$Matches[1] }
+            }
+        } catch { }
+        if ($target -and -not [System.IO.File]::Exists($target)) {
+            $shownTarget = Hide-Username $target
+            return [PSCustomObject]@{ Kind = "TargetMissing"; Detail = "its copy at $shownTarget is missing"; TargetPath = $target; NeedsSyncExpected = $false }
+        }
+        return [PSCustomObject]@{ Kind = "Ok"; Detail = ""; TargetPath = $target; NeedsSyncExpected = (-not $Expected) }
+    }
+    if ($FirstLaunch -or $OffByUser -or (-not $Expected)) { return $null }
+    $copyMissing = if ($IsPortableExe) { ($ExePath -and -not [System.IO.File]::Exists($ExePath)) } else { ($ScriptPath -and -not [System.IO.File]::Exists($ScriptPath)) }
+    $copyPath = if ($IsPortableExe) { $ExePath } else { $ScriptPath }
+    $detail = if ($copyMissing -and $copyPath) {
+        "both its scheduled task ($TaskName) and $(Hide-Username $copyPath) are missing"
+    } else {
+        "its scheduled task ($TaskName) is missing"
+    }
+    return [PSCustomObject]@{ Kind = "TaskMissing"; Detail = $detail; TargetPath = $copyPath; NeedsSyncExpected = $false }
+}
+
+# Shows a read-only Dashboard Overview banner + Activity Log notice if Auto-Run disappeared unexpectedly, with a link
+# to Windows Security > Protection history so the user can review/restore it themselves (never calls Add-MpPreference).
+function Show-AutoRunMissingNotice {
+    param($Task = $null, [bool]$FirstLaunch = $false)
+    $expected = $false
+    $offByUser = $false
+    try { $expected = Get-AutoRunExpected } catch { }
+    try { $offByUser = Get-AutoRunOffByUser } catch { }
+    $isExe = $false
+    try { $isExe = [bool](Get-HostRuntimeInfo).IsPortableExe } catch { }
+    $st = Get-AutoRunMissingState -Task $Task -Expected $expected -OffByUser $offByUser -FirstLaunch $FirstLaunch -ExePath $LocalExePath -ScriptPath $LocalScriptPath -IsPortableExe $isExe
+    if (-not $st) { return }
+    if ($st.Kind -eq "Ok") {
+        if ($st.NeedsSyncExpected) {
+            try { Set-AutoRunExpected -Expected $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Remember Auto-Run is on" -Target $SettingsFile -ErrorRecord $_ }
+        }
+        return
+    }
+    $msg = "Auto-Run was on, but $($st.Detail) - Windows Defender or another antivirus may have quarantined it. Check Protection history in Windows Security to review or restore it, or click Auto-Run above to set it up again."
+    Write-DiagnosticLog -Level "WARN" -Source "TASK" -Message "Auto-Run missing at launch ($($st.Kind)): $($st.Detail)."
+    Add-Log -Badge "[AUTO-RUN MISSING] " -Message $msg -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+    if ($null -eq $Script:DashNotices) { $Script:DashNotices = [System.Collections.Generic.List[object]]::new() }
+    # Upgrade the plain notice added by Add-Log so the Overview banner includes a direct Protection history link button
+    for ($i = $Script:DashNotices.Count - 1; $i -ge 0; $i--) {
+        if ([string]$Script:DashNotices[$i].Badge -eq "[AUTO-RUN MISSING]") { $Script:DashNotices.RemoveAt($i); break }
+    }
+    [void]$Script:DashNotices.Add([PSCustomObject]@{
+        Badge       = "[AUTO-RUN MISSING]"
+        Message     = $msg
+        Color       = "Yellow"
+        ActionLabel = "Protection history"
+        ActionUri   = "windowsdefender://history/"
+        ActionWhere = "Windows Security > Virus & threat protection > Protection history"
+        ActionTip   = "Open Protection history in Windows Security to check whether antivirus quarantined Auto-Run (read-only)"
+    })
 }
 
 # What the bar says for each kind of item
@@ -81679,7 +85096,8 @@ function Update-Dashboard {
     if ($Filter -ne "NONE") {
         $Script:CurrentCategoryFilter = $Filter
         $SelectedApp = if ($CmbAppFilter.SelectedItem) { [string]$CmbAppFilter.SelectedItem } else { "ALL APPS" }
-        Render-PerAppSummary -AppFilter $SelectedApp -CategoryFilter $Script:CurrentCategoryFilter -ShowSteamTip:$ShowSteamTip
+        $Script:DashHasActionLog = $false
+        Render-PerAppSummary -AppFilter $SelectedApp -CategoryFilter $Script:CurrentCategoryFilter -ShowSteamTip:$ShowSteamTip -OverviewOnly:($Script:DashViewMode -eq "Overview")
     } else {
         $Script:DashOverviewStale = $true
         if ($Script:DashViewMode -eq "Overview") {
@@ -81994,19 +85412,25 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="Windows' Game Mode list" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
-            <Border Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,8,0,0">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="BtnGmToggleInfo" DockPanel.Dock="Right" Content="How Game Mode list works &#x25BE;" Height="26" Padding="10,0" FontSize="11.5"
+                        Background="#14141C" BorderBrush="#2D2D3A" Foreground="#BAE6FD" VerticalAlignment="Center"
+                        ToolTip="Show or hide details on how Windows' Game Mode list works"/>
+                <TextBlock Text="Windows' Game Mode list" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock Text="Add games Windows doesn't recognise yet, or remove old entries. Click 'How Game Mode list works' for details." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
+            <TextBlock x:Name="TxtGmWarn" FontSize="12" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+            <Border x:Name="GmInfoBox" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,8,0,0" Visibility="Collapsed">
                 <StackPanel>
-                    <TextBlock FontSize="11.5" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="16.5"
+                    <TextBlock FontSize="11.5" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="18"
                                Text="Windows turns Game Mode on only for the games on its own list. A game gets on it when Windows recognises it the first time you play it, or when you tick 'Remember this is a game' in Game Bar. Add puts a game on the list the same way, and Remove takes it off again."/>
-                    <TextBlock FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="16.5" Margin="0,4,0,0"
+                    <TextBlock FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,0"
                                Text="NOT ON THE LIST means you haven't played the game yet, or Windows doesn't recognise it. Add puts one game on the list, Add all every game that isn't on it yet."/>
-                    <TextBlock x:Name="TxtGmGone" FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="16.5" Margin="0,4,0,0" Visibility="Collapsed"
+                    <TextBlock x:Name="TxtGmGone" FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,0" Visibility="Collapsed"
                                Text="NOT INSTALLED means the program is still on Windows' list but no longer on your PC: Windows keeps a game on its list after it is uninstalled. Those entries do nothing, and Remove not installed takes them all off."/>
-                    <TextBlock x:Name="TxtGmLauncher" FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="16.5" Margin="0,4,0,0" Visibility="Collapsed"
+                    <TextBlock x:Name="TxtGmLauncher" FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,0" Visibility="Collapsed"
                                Text="LAUNCHER LISTED means only a program that starts the game is on Windows' list, such as an Unreal Engine game's starter, not the program the game runs as. Windows turns Game Mode on per program, so Add puts the game's own program on the list."/>
-                    <TextBlock FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="16.5" Margin="0,4,0,0"><Run Text="When it helps: " FontWeight="SemiBold" Foreground="#E4E4E7"/><Run Text="Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D): AMD's driver keeps a game on one CCD only while Game Mode is on for it, so add all your games. On other CPUs the gain is small: steadier 1% lows when Discord or a browser runs beside the game, and no driver installs or restart prompts mid-game. A few CPU-heavy games lose a little with it, so remove one that feels slower. Add games only, not tools or launchers: Game Mode follows the window in front."/></TextBlock>
-                    <TextBlock x:Name="TxtGmWarn" FontSize="11.5" Foreground="#FBBF24" TextWrapping="Wrap" LineHeight="16.5" Margin="0,5,0,0" Visibility="Collapsed"/>
+                    <TextBlock FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,0"><Run Text="When it helps: " FontWeight="SemiBold" Foreground="#E4E4E7"/><Run Text="Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D): AMD's driver keeps a game on one CCD only while Game Mode is on for it, so add all your games. On other CPUs the gain is small: steadier 1% lows when Discord or a browser runs beside the game, and no driver installs or restart prompts mid-game. A few CPU-heavy games lose a little with it, so remove one that feels slower. Add games only, not tools or launchers: Game Mode follows the window in front."/></TextBlock>
                 </StackPanel>
             </Border>
         </StackPanel>
@@ -82014,9 +85438,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         <Grid Grid.Row="1" Margin="0,0,0,8">
             <TextBox x:Name="TxtGmSearch" Height="30" Background="#0B0B0F" FontSize="12" VerticalContentAlignment="Center" Padding="6,0,26,0"/>
             <TextBlock x:Name="TxtGmSearchHint" Text="Search games..." Foreground="#9CA3AF" FontSize="12"
-                       VerticalAlignment="Center" Margin="10,0,26,0" IsHitTestVisible="False"/>
-            <Button x:Name="BtnGmSearchClear" Style="{StaticResource ClearSearchButton}" Content="&#x00D7;" Width="20" Height="20" FontSize="13"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed" ToolTip="Clear search"/>
+                       VerticalAlignment="Center" Margin="15,0,26,0" IsHitTestVisible="False"/>
+            <Button x:Name="BtnGmSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
         </Grid>
 
         <TextBlock x:Name="TxtGmCount" Grid.Row="2" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource Muted}" Margin="2,0,0,6" TextTrimming="CharacterEllipsis"/>
@@ -82067,6 +85490,18 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $btnRemoveAll = $win.FindName("BtnGmRemoveAll")
     $btnRemoveGone = $win.FindName("BtnGmRemoveGone")
     $btnClose = $win.FindName("BtnGmClose")
+    $btnGmInfo = $win.FindName("BtnGmToggleInfo")
+    $gmInfoBox = $win.FindName("GmInfoBox")
+    if ($btnGmInfo -and $gmInfoBox) {
+        $btnGmInfo.Tag = [PSCustomObject]@{ Box = $gmInfoBox; Open = $false }
+        $btnGmInfo.Add_Click({
+            param($s)
+            $s.Tag.Open = (-not $s.Tag.Open)
+            $s.Tag.Box.Visibility = if ($s.Tag.Open) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            $chev = if ($s.Tag.Open) { [string][char]0x25B4 } else { [string][char]0x25BE }
+            $s.Content = "How Game Mode list works $chev"
+        })
+    }
     if (-not (Test-WindowsGameModeOn)) {
         $txtWarn = $win.FindName("TxtGmWarn")
         $txtWarn.Text = "Game Mode is switched off in Windows (Settings > Gaming > Game Mode), so this list does nothing until you switch it on."
@@ -82228,66 +85663,67 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $st.EmptyBanner = $emptyTb
 
         $builtItems = [System.Collections.Generic.List[object]]::new()
+        $gmBtnPad = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $gmBtnRemM = [System.Windows.Thickness]::new(0, 0, 6, 0)
+        $gmInfoM = [System.Windows.Thickness]::new(0, 0, 10, 0)
+        $gmPathM = [System.Windows.Thickness]::new(0, 2, 0, 0)
+        $gmRedBr = Get-CachedBrush "#F87171"
+        $gmGrnBr = Get-CachedBrush "#4ADE80"
+        $gmBrdGrn = Get-CachedBrush "#226B44"
+        $gmWhtBr = Get-CachedBrush "#FFFFFF"
+        $gmMutBr = Get-CachedBrush "#B4B4C2"
         foreach ($r in $rows) {
             $rowBorder = New-DefenderRowBorder
-            $dp = New-Object System.Windows.Controls.DockPanel
-            $hasZhLauncher = ($r.Group -eq 1 -and @($r.Entries | Where-Object { $_.ByZeroHook }).Count -gt 0)
+            $dp = [System.Windows.Controls.DockPanel]::new()
+            $hasZh = ($r.Group -eq 0)
+            if (-not $hasZh) {
+                foreach ($re in @($r.Entries)) { if ($re -and $re.ByZeroHook) { $hasZh = $true; break } }
+            }
+            $hasZhLauncher = ($r.Group -eq 1 -and $hasZh)
 
             if ($r.Group -in @(0, 1, 2)) {
-                $btnStack = New-Object System.Windows.Controls.StackPanel
+                $btnStack = [System.Windows.Controls.StackPanel]::new()
                 $btnStack.Orientation = [System.Windows.Controls.Orientation]::Horizontal
                 $btnStack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
                 [System.Windows.Controls.DockPanel]::SetDock($btnStack, [System.Windows.Controls.Dock]::Right)
                 if ($r.Group -eq 1) {
                     if ($hasZhLauncher) {
-                        $btnRemL = New-Object System.Windows.Controls.Button
+                        $btnRemL = [System.Windows.Controls.Button]::new()
                         $btnRemL.Height = 26; $btnRemL.FontSize = 11; $btnRemL.MinWidth = 72
-                        $btnRemL.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-                        $btnRemL.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
-                        $btnRemL.Content = "Remove"; $btnRemL.Foreground = (Get-CachedBrush "#F87171")
-                        $btnRemL.Tag = $r
+                        $btnRemL.Padding = $gmBtnPad
+                        $btnRemL.Margin = $gmBtnRemM
+                        $btnRemL.Content = "Remove"; $btnRemL.Foreground = $gmRedBr
+                        $btnRemL.Tag = [PSCustomObject]@{ Action = "Remove"; Row = $r }
                         $btnRemL.ToolTip = "Take the launcher entry ZeroHook added off Windows' game list again"
-                        $btnRemL.Add_Click({
-                            param($clicked)
-                            Invoke-UiAction "Remove a game from Windows' game list" { & $removeRow $clicked.Tag }
-                        })
                         [void]$btnStack.Children.Add($btnRemL)
                     }
-                    $btn = New-Object System.Windows.Controls.Button
+                    $btn = [System.Windows.Controls.Button]::new()
                     $btn.Height = 26; $btn.FontSize = 11; $btn.MinWidth = 72
-                    $btn.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-                    $btn.Content = "Add"; $btn.Foreground = (Get-CachedBrush "#4ADE80")
-                    $btn.Tag = $r
+                    $btn.Padding = $gmBtnPad
+                    $btn.Content = "Add"; $btn.Foreground = $gmGrnBr
+                    $btn.Tag = [PSCustomObject]@{ Action = "Add"; Row = $r }
                     $btn.ToolTip = "Put this game on Windows' game list. ZeroHook shows the program first and asks."
-                    $btn.Add_Click({
-                        param($clicked)
-                        Invoke-UiAction "Add a game to Windows' game list" { & $addGame $clicked.Tag }
-                    })
                     [void]$btnStack.Children.Add($btn)
                 } else {
-                    $btn = New-Object System.Windows.Controls.Button
+                    $btn = [System.Windows.Controls.Button]::new()
                     $btn.Height = 26; $btn.FontSize = 11; $btn.MinWidth = 72
-                    $btn.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-                    $btn.Content = "Remove"; $btn.Foreground = (Get-CachedBrush "#F87171")
-                    $btn.Tag = $r
+                    $btn.Padding = $gmBtnPad
+                    $btn.Content = "Remove"; $btn.Foreground = $gmRedBr
+                    $btn.Tag = [PSCustomObject]@{ Action = "Remove"; Row = $r }
                     $btn.ToolTip = if ($r.Group -eq 0) { "Take the program ZeroHook added off Windows' game list again" } else { "Take this program off Windows' game list. ZeroHook didn't add it, so it asks first." }
-                    $btn.Add_Click({
-                        param($clicked)
-                        Invoke-UiAction "Remove a game from Windows' game list" { & $removeRow $clicked.Tag }
-                    })
                     [void]$btnStack.Children.Add($btn)
                 }
                 [void]$dp.Children.Add($btnStack)
             }
 
-            $info = New-Object System.Windows.Controls.StackPanel
-            $info.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-            $top = New-Object System.Windows.Controls.WrapPanel
+            $info = [System.Windows.Controls.StackPanel]::new()
+            $info.Margin = $gmInfoM
+            $top = [System.Windows.Controls.WrapPanel]::new()
             if ($r.Store) { [void]$top.Children.Add((New-DefenderCompactPill $r.Store.ToUpperInvariant() "#17171F" "#D4D4D8")) }
             $statePill = $null
             switch ($r.Group) {
                 0 {
-                    $rowBorder.BorderBrush = (Get-CachedBrush "#226B44")
+                    $rowBorder.BorderBrush = $gmBrdGrn
                     $statePill = New-DefenderCompactPill "ADDED BY ZEROHOOK" "#14351F" "#4ADE80"
                     $statePill.ToolTip = "ZeroHook put this game on Windows' game list. Remove takes it off again."
                 }
@@ -82325,34 +85761,34 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 $morePill.ToolTip = (@($r.Entries | ForEach-Object { "$(Get-UserNameDisplayText $_.ExePath)$(if (@($r.Launchers) -contains $_) { ' (launcher)' })" }) -join "`n")
                 [void]$top.Children.Add($morePill)
             }
-            $nameTb = New-Object System.Windows.Controls.TextBlock
+            $nameTb = [System.Windows.Controls.TextBlock]::new()
             $nameTb.Text = $r.Name
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
+            $nameTb.Foreground = $gmWhtBr
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($nameTb)
             [void]$info.Children.Add($top)
 
             # The game's program on the list (ZeroHook's own first), or the game's folder while it has none, or only
             # its launcher
-            $lineEntry = @(@($r.Programs | Where-Object { $_.ByZeroHook }) + @($r.Programs | Where-Object { -not $_.ByZeroHook })) | Select-Object -First 1
+            $lineEntry = $null
+            foreach ($pe in @($r.Programs)) {
+                if ($pe.ByZeroHook) { $lineEntry = $pe; break }
+                if ($null -eq $lineEntry) { $lineEntry = $pe }
+            }
             $lineText = if ($lineEntry) { [string]$lineEntry.ExePath } else { [string]$r.Folder }
-            $pathTb = New-Object System.Windows.Controls.TextBlock
+            $pathTb = [System.Windows.Controls.TextBlock]::new()
             $pathTb.FontSize = 11
-            $pathTb.Foreground = (Get-CachedBrush "#B4B4C2")
+            $pathTb.Foreground = $gmMutBr
             $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-            $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+            $pathTb.Margin = $gmPathM
             Set-UserNameText -TextBlock $pathTb -Text $lineText -WithToolTip
             [void]$info.Children.Add($pathTb)
 
             [void]$dp.Children.Add($info)
             $rowBorder.Child = $dp
             [void]$panel.Children.Add($rowBorder)
-            $hasZh = ($r.Group -eq 0)
-            if (-not $hasZh) {
-                foreach ($re in @($r.Entries)) { if ($re -and $re.ByZeroHook) { $hasZh = $true; break } }
-            }
             [void]$builtItems.Add([PSCustomObject]@{ Row = $r; Border = $rowBorder; SearchBlob = "$($r.Name) $($r.Store)".ToLowerInvariant(); HasZeroHook = $hasZh })
         }
         $st.AnyGone = ($notInstalled -gt 0)
@@ -82479,15 +85915,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     # Add all, Remove all added and Remove not installed work on the rows shown, and their buttons say how many rows
     # that is. Remove not installed shows only while a program on the list is no longer on the PC.
     $updateBulkButtons = {
-        $canAdd = @($st.Shown | Where-Object { $_.Group -eq 1 }).Count
-        $canRemove = @($st.Shown | Where-Object { $_.Group -eq 0 -or (@($_.Entries | Where-Object { $_.ByZeroHook }).Count -gt 0) }).Count
+        $canAdd = 0; $canRemove = 0; $canRemoveGone = 0
+        $visVis = [System.Windows.Visibility]::Visible
+        foreach ($ri in @($st.RowItems)) {
+            if ($ri.Border.Visibility -ne $visVis) { continue }
+            if ($ri.Row.Group -eq 1) { $canAdd++ }
+            if ($ri.HasZeroHook) { $canRemove++ }
+            if ($ri.Row.NotInstalled) { $canRemoveGone++ }
+        }
         $btnAddAll.Content = if ($canAdd -gt 0) { "Add all ($canAdd)" } else { "Add all" }
         $btnAddAll.IsEnabled = ($canAdd -gt 0 -and -not $st.Busy)
         $btnRemoveAll.Content = if ($canRemove -gt 0) { "Remove all added ($canRemove)" } else { "Remove all added" }
         $btnRemoveAll.IsEnabled = ($canRemove -gt 0 -and -not $st.Busy)
-        $canRemoveGone = @($st.Shown | Where-Object { $_.NotInstalled }).Count
-        $anyGone = (@(@($st.Rows) | Where-Object { $_.NotInstalled }).Count -gt 0)
-        $btnRemoveGone.Visibility = if ($anyGone) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $anyGone = [bool]$st.AnyGone
+        $btnRemoveGone.Visibility = if ($anyGone) { $visVis } else { [System.Windows.Visibility]::Collapsed }
         $btnRemoveGone.Content = if ($canRemoveGone -gt 0) { "Remove not installed ($canRemoveGone)" } else { "Remove not installed" }
         $btnRemoveGone.IsEnabled = ($canRemoveGone -gt 0 -and -not $st.Busy)
     }
@@ -82757,6 +86198,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $ev = $args[1]
         if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control) {
             [void]$txtSearch.Focus(); $txtSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and $txtSearch -and -not [string]::IsNullOrEmpty($txtSearch.Text)) {
+            $txtSearch.Text = ""
+            $gmSearchTimer.Stop()
+            if (-not $st.Busy -and $gmInitState.Loaded -and $win.IsLoaded) { & $applySearchFilter }
+            $ev.Handled = $true
         }
     })
     $btnAddExe.Add_Click({
@@ -82768,6 +86214,22 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             if (-not $dlg.ShowDialog($win)) { return }
             $res = Add-WindowsGameListEntry -ExePath $dlg.FileName
             & $showAddResult $res ([System.IO.Path]::GetFileName($dlg.FileName))
+        }
+    })
+    $panel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        $btn = $e.OriginalSource
+        while ($btn -and -not ($btn -is [System.Windows.Controls.Button])) {
+            $btn = [System.Windows.Media.VisualTreeHelper]::GetParent($btn)
+        }
+        if (-not $btn -or -not $btn.Tag) { return }
+        $tg = $btn.Tag
+        if ($tg.Action -eq "Add") {
+            $e.Handled = $true
+            Invoke-UiAction "Add a game to Windows' game list" { & $addGame $tg.Row }
+        } elseif ($tg.Action -eq "Remove") {
+            $e.Handled = $true
+            Invoke-UiAction "Remove a game from Windows' game list" { & $removeRow $tg.Row }
         }
     })
     $btnAddAll.Add_Click({ Invoke-UiAction "Add all games to Windows' game list" { & $addAll } })
@@ -82823,28 +86285,40 @@ function Show-GameLaunchersWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Game launchers - ZeroHook"
-        Width="600" SizeToContent="Height" ResizeMode="NoResize"
+        Width="600" Height="590" MinWidth="500" MinHeight="400" ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
     <Window.Resources>
 $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     </Window.Resources>
-    <StackPanel Margin="18,16,18,16">
-        <TextBlock Text="Game launchers at startup" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
-        <TextBlock Text="Tick the launchers that should not start with Windows." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,12"/>
-        <Border Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="14,10">
-            <StackPanel x:Name="GlPanel"/>
-        </Border>
-        <Border Background="#08080C" BorderBrush="#23232E" BorderThickness="1" CornerRadius="6" Padding="11,8" Margin="0,10,0,0">
-            <TextBlock FontSize="11.5" Foreground="#B4B4C2" TextWrapping="Wrap" LineHeight="16.5"
-                       Text="Games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
-        </Border>
-        <DockPanel Margin="0,14,0,0" LastChildFill="False">
+    <Grid Margin="18,16,18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="Game launchers at startup" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock Text="Tick the launchers that should not start with Windows." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,6,0">
+                <Border Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                    <StackPanel x:Name="GlPanel"/>
+                </Border>
+                <Border Background="#08080C" BorderBrush="#23232E" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,10,0,0">
+                    <TextBlock FontSize="11.5" Foreground="#B4B4C2" TextWrapping="Wrap" LineHeight="18"
+                               Text="Games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy, EA app, Ubisoft Connect and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
             <Button x:Name="BtnGlClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" IsCancel="True"/>
-            <Button x:Name="BtnGlSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
+            <Button x:Name="BtnGlSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"
+                    Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC"/>
         </DockPanel>
-    </StackPanel>
+    </Grid>
 </Window>
 "@
     $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $GlXaml))
@@ -82854,28 +86328,48 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $panel = $win.FindName("GlPanel")
     $selected = @(Get-BlockedGameLaunchers)
-    $targets = @(Get-CachedBlockTargets -Kinds @("RUN", "SHORTCUT") -ExcludedIds @(Get-SavedExclusions) -IncludeOptional)
+    $targets = @(Get-CachedBlockTargets -Kinds @("RUN", "SHORTCUT") -ExcludedIds @(Get-SavedExclusions) -IncludeOptional -MaxAgeSeconds 300)
     # Store apps' startup tasks in every state (Xbox app). The targets only have the ones that are on or were
     # switched off: a task that was never on, or that a policy sets, is only shown.
     $storeTasks = @(Get-PackagedStartupItems -AllStates)
-    $rows = @()
+    $glTargetsByCat = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($t in $targets) {
+        $ck = Get-OptionalCategoryKey -Kind $t.Kind -Item $t.RawObject
+        if (-not $ck) { continue }
+        $lst = $null
+        if (-not $glTargetsByCat.TryGetValue($ck, [ref]$lst)) { $lst = [System.Collections.Generic.List[object]]::new(); $glTargetsByCat[$ck] = $lst }
+        [void]$lst.Add($t)
+    }
+    $glStoreByCat = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($stItem in $storeTasks) {
+        $ck = Get-OptionalCategoryKey -Kind "RUN" -Item $stItem
+        if (-not $ck) { continue }
+        $lst = $null
+        if (-not $glStoreByCat.TryGetValue($ck, [ref]$lst)) { $lst = [System.Collections.Generic.List[object]]::new(); $glStoreByCat[$ck] = $lst }
+        [void]$lst.Add($stItem)
+    }
+    $rows = [System.Collections.Generic.List[object]]::new()
     $glKeys = @($GameLauncherProfiles.Keys)
+    $glDivBr = Get-CachedBrush "#1F1F2B"
+    $glDivM  = [System.Windows.Thickness]::new(0, 6, 0, 6)
+    $glRightM = [System.Windows.Thickness]::new(12, 0, 0, 0)
     for ($gi = 0; $gi -lt $glKeys.Count; $gi++) {
         $key = $glKeys[$gi]
         if ($gi -gt 0) {
-            $glDiv = New-Object System.Windows.Controls.Border
-            $glDiv.Height = 1; $glDiv.Background = (Get-CachedBrush "#1F1F2B")
-            $glDiv.Margin = [System.Windows.Thickness]::new(0, 6, 0, 6)
+            $glDiv = [System.Windows.Controls.Border]::new()
+            $glDiv.Height = 1; $glDiv.Background = $glDivBr
+            $glDiv.Margin = $glDivM
             [void]$panel.Children.Add($glDiv)
         }
-        $mine = @($targets | Where-Object { (Get-OptionalCategoryKey -Kind $_.Kind -Item $_.RawObject) -eq "LAUNCHER_$key" })
+        $catK = "LAUNCHER_$key"
+        $mineLst = $null; $mine = @(if ($glTargetsByCat.TryGetValue($catK, [ref]$mineLst)) { $mineLst.ToArray() })
         # An entry with no program does nothing at sign-in (GOG Galaxy leaves one when its own autostart is off).
         # A shortcut in the Startup folder (Playnite) always opens something.
         $live = @($mine | Where-Object { $_.Kind -eq "SHORTCUT" -or -not [string]::IsNullOrWhiteSpace("$($_.RawObject.Command)") })
-        $store = @($storeTasks | Where-Object { (Get-OptionalCategoryKey -Kind "RUN" -Item $_) -eq "LAUNCHER_$key" })
-        $rowDock = New-Object System.Windows.Controls.DockPanel
+        $stLst = $null; $store = @(if ($glStoreByCat.TryGetValue($catK, [ref]$stLst)) { $stLst.ToArray() })
+        $rowDock = [System.Windows.Controls.DockPanel]::new()
         $rowDock.LastChildFill = $true
-        $chk = New-Object System.Windows.Controls.CheckBox
+        $chk = [System.Windows.Controls.CheckBox]::new()
         $chk.Content = $GameLauncherProfiles[$key].Name; $chk.FontSize = 13; $chk.FontWeight = [System.Windows.FontWeights]::SemiBold
         $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $chk.IsChecked = ($selected -contains $key)
@@ -82894,30 +86388,30 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $rightEl = New-UiPill -Text "Starts (policy)" -Background "#2A2410" -Foreground "#FBBF24" -Width 0
             $rightEl.ToolTip = "Starts with Windows: a Windows policy keeps it on."
         } elseif ($live.Count -gt 0 -or @($store | Where-Object { $_.State -in @(0, 1, 3) }).Count) {
-            $rightEl = New-Object System.Windows.Controls.TextBlock
+            $rightEl = [System.Windows.Controls.TextBlock]::new()
             $rightEl.Text = "Off (switched off)"; $rightEl.FontSize = 11.5
             $rightEl.Foreground = (Get-CachedBrush $(if ($chk.IsChecked) { "#4ADE80" } else { "#A1A1B0" }))
             $rightEl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $rightEl.ToolTip = "Doesn't start with Windows (startup entry switched off)."
         } elseif ($mine.Count -gt 0) {
-            $rightEl = New-Object System.Windows.Controls.TextBlock
+            $rightEl = [System.Windows.Controls.TextBlock]::new()
             $rightEl.Text = "Off (empty entry)"; $rightEl.FontSize = 11.5
             $rightEl.Foreground = (Get-CachedBrush "#8A8A9A")
             $rightEl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $rightEl.ToolTip = "Doesn't start with Windows (empty startup entry)."
         } else {
-            $rightEl = New-Object System.Windows.Controls.TextBlock
+            $rightEl = [System.Windows.Controls.TextBlock]::new()
             $rightEl.Text = "Off (no startup entry)"; $rightEl.FontSize = 11.5
             $rightEl.Foreground = (Get-CachedBrush "#8A8A9A")
             $rightEl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $rightEl.ToolTip = "Doesn't start with Windows (not installed, or its own autostart setting is off)."
         }
-        $rightEl.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+        $rightEl.Margin = $glRightM
         [System.Windows.Controls.DockPanel]::SetDock($rightEl, [System.Windows.Controls.Dock]::Right)
         [void]$rowDock.Children.Add($rightEl)
         [void]$rowDock.Children.Add($chk)
         [void]$panel.Children.Add($rowDock)
-        $rows += [PSCustomObject]@{ Key = $key; Check = $chk }
+        [void]$rows.Add([PSCustomObject]@{ Key = $key; Check = $chk })
     }
     $glSaveState = @{ Saved = $false; After = @() }
     $win.FindName("BtnGlSave").Add_Click({
@@ -84080,21 +87574,42 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     <Grid Margin="18,16,18,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock Text="Optional Windows tweaks" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
-            <TextBlock Text="All off by default and 100% reversible. Read each description before turning a tweak on - none of these are required, and unticking or Restore Everything puts each item back the way it was before ZeroHook." FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <TextBlock Text="All off by default and 100% reversible. Expand Details on any tweak before turning it on - unticking or Restore Everything puts each item back the way it was before ZeroHook." FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
         </StackPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="WtPanel"/>
+        <DockPanel Grid.Row="1" Margin="0,0,0,10" LastChildFill="True">
+            <Button x:Name="BtnWtToggleDetails" DockPanel.Dock="Right" Content="Show all details" Height="28" Padding="10,0" FontSize="11.5" Margin="8,0,0,0" VerticalAlignment="Center"
+                    ToolTip="Expand or collapse technical descriptions on visible tweaks"/>
+            <Grid DockPanel.Dock="Left" Width="210" VerticalAlignment="Center" Margin="0,0,10,0">
+                <TextBox x:Name="TxtWtSearch" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
+                         ToolTip="Filter tweaks by name, category or keyword (Ctrl+F)"/>
+                <TextBlock x:Name="TxtWtSearchHint" Text="Search tweaks..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
+                <Button x:Name="BtnWtSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
+            </Grid>
+            <WrapPanel x:Name="WtFilterBar" VerticalAlignment="Center"/>
+        </DockPanel>
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,6,0">
+                <StackPanel x:Name="WtPanel"/>
+                <Border x:Name="WtEmptyState" Visibility="Collapsed" Margin="12,20,12,20" Padding="16,14" Background="#0B0B0F" BorderBrush="#23232E" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtWtEmpty" Text="No tweaks match your current filter." Foreground="#B4B4C2" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <Button x:Name="BtnWtClearFilters" Content="Clear filters" Height="26" Padding="10,0" FontSize="11.5" Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </ScrollViewer>
-        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+        <StackPanel Grid.Row="3" Margin="0,12,0,0">
             <TextBlock x:Name="TxtWtRestartNotice" FontSize="12" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
             <DockPanel LastChildFill="False">
                 <Button x:Name="BtnWtClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" IsCancel="True"/>
-                <Button x:Name="BtnWtSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
+                <Button x:Name="BtnWtSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"
+                        Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC"/>
                 <TextBlock Text="Block Everything and Auto-Run follow your ticked tweaks. Exclusions List is respected." FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
             </DockPanel>
         </StackPanel>
@@ -84109,10 +87624,98 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $panel = $win.FindName("WtPanel")
     $txtWtRestartNotice = $win.FindName("TxtWtRestartNotice")
     $btnWtSave = $win.FindName("BtnWtSave")
+    $txtWtSearch = $win.FindName("TxtWtSearch")
+    $txtWtHint = $win.FindName("TxtWtSearchHint")
+    $btnWtSearchClear = $win.FindName("BtnWtSearchClear")
+    $wtFilterBar = $win.FindName("WtFilterBar")
+    $btnWtToggleDetails = $win.FindName("BtnWtToggleDetails")
+    $wtEmptyState = $win.FindName("WtEmptyState")
+    $btnWtClearFilters = $win.FindName("BtnWtClearFilters")
     $restartKeys = @("FTH", "MMCSS", "NICPOWER", "LONGPATHS", "SEARCHINDEX", "BOOTKERNELLOGGER")
     # These take effect after signing out (or restarting File Explorer), not after a Windows restart
     $signOutKeys = @("EXPLORERPRELOAD", "TASKBARENDTASK", "STARTUPDELAY")
-    $wtState = @{ Loaded = $false; Rows = [System.Collections.Generic.List[object]]::new(); Targets = @(); Selected = @() }
+    $latencyKeys = @("FTH", "SLEEPSTUDY", "MMCSS", "NICPOWER", "USBSUSPEND", "PCIEASPM", "STORAGEPOWER", "BOOTKERNELLOGGER")
+    $wtState = @{ Loaded = $false; Rows = [System.Collections.Generic.List[object]]::new(); Targets = @(); Selected = @(); FilterMode = "All"; AllDetails = $false; FilterBtns = [System.Collections.Generic.List[object]]::new() }
+    $setWtRowExpanded = {
+        param($RowMeta, [bool]$Open)
+        $RowMeta.Expanded = $Open
+        $RowMeta.Desc.Visibility = if ($Open) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $RowMeta.Summary.Visibility = if ($Open) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+        $chev = if ($Open) { [string][char]0x25B4 } else { [string][char]0x25BE }
+        $RowMeta.DetailsBtn.Content = if ($Open) { "Hide $chev" } else { "Details $chev" }
+    }
+    $updateWtDetailsToggleLabel = {
+        if (-not $btnWtToggleDetails) { return }
+        $anyClosed = (@($wtState.Rows | Where-Object { $_.Card.Visibility -eq [System.Windows.Visibility]::Visible -and -not $_.Expanded }).Count -gt 0)
+        $btnWtToggleDetails.Content = if ($anyClosed) { "Show all details" } else { "Hide details" }
+    }
+    $applyWtFilter = {
+        if (-not $wtState.Loaded) { return }
+        $q = if ($txtWtSearch) { $txtWtSearch.Text.Trim() } else { "" }
+        $mode = [string]$wtState.FilterMode
+        $appliedCnt = @($wtState.Rows | Where-Object { $_.IsApplied -or [bool]$_.Check.IsChecked }).Count
+        foreach ($fb in $wtState.FilterBtns) {
+            $fm = [string]$fb.Tag.Mode
+            if ($fm -eq "All")     { $fb.Content = "All ($($wtState.Rows.Count))" }
+            elseif ($fm -eq "Applied") { $fb.Content = "Applied ($appliedCnt)" }
+            $onNow = ($fm -eq $mode)
+            $fb.Background  = Get-CachedBrush $(if ($onNow) { "#0D1722" } else { "#14141C" })
+            $fb.BorderBrush = Get-CachedBrush $(if ($onNow) { "#255A80" } else { "#2D2D3A" })
+            $fb.Foreground  = Get-CachedBrush $(if ($onNow) { "#BAE6FD" } else { "#B4B4C2" })
+            $fb.FontWeight  = if ($onNow) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+        }
+        $visCount = 0
+        foreach ($r in $wtState.Rows) {
+            $catOk = switch ($mode) {
+                "Applied" { ($r.IsApplied -or [bool]$r.Check.IsChecked) }
+                "Latency" { ($r.Category -eq "Latency") }
+                "Qol"     { ($r.Category -eq "Qol") }
+                default   { $true }
+            }
+            $qOk = if (-not $q) { $true } else { ($r.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) }
+            $show = ($catOk -and $qOk)
+            $r.Card.Visibility = if ($show) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            if ($show) {
+                $visCount++
+                if ($q) { & $setWtRowExpanded $r $true }
+                elseif (-not $r.UserToggled) { & $setWtRowExpanded $r ([bool]$wtState.AllDetails) }
+            }
+        }
+        # Show each section header only when at least one card under it is visible
+        $lastSec = $null; $secVis = $false
+        foreach ($ch in $panel.Children) {
+            if ($ch -is [System.Windows.Controls.TextBlock] -and $ch.Tag -eq "__WT_SEC__") {
+                if ($lastSec) { $lastSec.Visibility = if ($secVis) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+                $lastSec = $ch; $secVis = $false
+            } elseif ($ch -is [System.Windows.Controls.Border] -and $ch.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $secVis = $true
+            }
+        }
+        if ($lastSec) { $lastSec.Visibility = if ($secVis) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($wtEmptyState) { $wtEmptyState.Visibility = if ($visCount -eq 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        & $updateWtDetailsToggleLabel
+    }
+    if ($wtFilterBar) {
+        foreach ($fSpec in @(
+            @{ Mode = "All";     Label = "All" },
+            @{ Mode = "Applied"; Label = "Applied (0)" },
+            @{ Mode = "Latency"; Label = "Latency & Power" },
+            @{ Mode = "Qol";     Label = "Windows & QoL" }
+        )) {
+            $fb = New-Object System.Windows.Controls.Button
+            $fb.Content = $fSpec.Label; $fb.Height = 26; $fb.FontSize = 11.5
+            $fb.Padding = [System.Windows.Thickness]::new(10, 0, 10, 0)
+            $fb.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+            $fb.Tag = [PSCustomObject]@{ Mode = $fSpec.Mode; State = $wtState; ApplyCb = $applyWtFilter }
+            $fb.Add_Click({
+                param($s)
+                $s.Tag.State.FilterMode = [string]$s.Tag.Mode
+                & $s.Tag.ApplyCb
+            })
+            [void]$wtFilterBar.Children.Add($fb)
+            [void]$wtState.FilterBtns.Add($fb)
+        }
+    }
     # A short note cut off with "..." shows whole in its tooltip; no tooltip opens while it fits
     $wtNoteTipOpening = {
         param($s, $e)
@@ -84145,12 +87748,48 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $fastStartupInfo = Get-FastStartupStatus
         $wtState.Selected = $selected
         $wtState.Targets  = $targets
+        $wtState.LoadedAt = [DateTime]::UtcNow
         $build = Get-WindowsBuildNumber
+        $wtByCat = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($t in $targets) {
+            $ck = Get-OptionalCategoryKey -Kind $t.Kind -Item $t.RawObject
+            if (-not $ck) { continue }
+            $lst = $null
+            if (-not $wtByCat.TryGetValue($ck, [ref]$lst)) { $lst = [System.Collections.Generic.List[object]]::new(); $wtByCat[$ck] = $lst }
+            [void]$lst.Add($t)
+        }
+        $wtCardBg   = Get-CachedBrush "#0F0F14"
+        $wtCardBr   = Get-CachedBrush "#2D2D3A"
+        $wtCardBrOk = Get-CachedBrush "#226B44"
+        $wtDetBg    = Get-CachedBrush "#14141C"
+        $wtDetFg    = Get-CachedBrush "#BAE6FD"
+        $wtMutFg    = Get-CachedBrush "#B4B4C2"
+        $wtDescFg   = Get-CachedBrush "#D4D4D8"
+        $wtTh1      = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+        $wtCr8      = if ($null -ne $Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+        $wtCr4      = if ($null -ne $Script:Cr4) { $Script:Cr4 } else { [System.Windows.CornerRadius]::new(4) }
+        $wtCardPad  = [System.Windows.Thickness]::new(12, 8, 12, 8)
+        $wtCardM    = [System.Windows.Thickness]::new(0, 0, 0, 8)
+        $wtStPad    = [System.Windows.Thickness]::new(8, 2, 8, 2)
+        $wtStM      = [System.Windows.Thickness]::new(10, 0, 0, 0)
+        $wtTagM     = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        $wtDescM    = [System.Windows.Thickness]::new(24, 6, 0, 0)
+        $wtDetPad   = [System.Windows.Thickness]::new(8, 0, 8, 0)
 
-        foreach ($key in $WindowsTweakProfiles.Keys) {
+        $orderedKeys = @(@($WindowsTweakProfiles.Keys | Where-Object { $latencyKeys -contains $_ }) + @($WindowsTweakProfiles.Keys | Where-Object { $latencyKeys -notcontains $_ }))
+        $lastGroupTag = ""
+        foreach ($key in $orderedKeys) {
         $prof = $WindowsTweakProfiles[$key]
+        $catBucket = if ($latencyKeys -contains $key) { "Latency" } else { "Qol" }
+        if ($catBucket -ne $lastGroupTag) {
+            $secLbl = if ($catBucket -eq "Latency") { "LATENCY & POWER" } else { "WINDOWS & QUALITY OF LIFE" }
+            $secTb = New-UiText -Text $secLbl -Color "#8A8A9A" -Size 10.5 -Bold -Margin $(if ($lastGroupTag) { "2,10,0,6" } else { "2,0,0,6" })
+            $secTb.Tag = "__WT_SEC__"
+            [void]$panel.Children.Add($secTb)
+            $lastGroupTag = $catBucket
+        }
         $catKey = "TWEAK_$key"
-        $mine = @($targets | Where-Object { (Get-OptionalCategoryKey -Kind $_.Kind -Item $_.RawObject) -eq $catKey })
+        $mLst = $null; $mine = @(if ($wtByCat.TryGetValue($catKey, [ref]$mLst)) { $mLst.ToArray() })
         # For the restart note below the list: ticking changes nothing when every item already is the way the tweak
         # sets it (or is kept by an exclusion), and unticking changes nothing when ZeroHook changed none of them
         $nothingToApply = $false
@@ -84160,16 +87799,16 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $nothingToRestore = (@($mine | Where-Object { $_.IsBlocked -and (Test-TargetChangedByZeroHook -Target $_) }).Count -eq 0)
         }
 
-        $card = New-Object System.Windows.Controls.Border
-        $card.Background = (Get-CachedBrush "#0F0F14")
-        $card.BorderBrush = (Get-CachedBrush "#2D2D3A")
-        $card.BorderThickness = [System.Windows.Thickness]::new(1)
-        $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
-        $card.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
-        $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
-        $stack = New-Object System.Windows.Controls.StackPanel
+        $card = [System.Windows.Controls.Border]::new()
+        $card.Background = $wtCardBg
+        $card.BorderBrush = $wtCardBr
+        $card.BorderThickness = $wtTh1
+        $card.CornerRadius = $wtCr8
+        $card.Padding = $wtCardPad
+        $card.Margin = $wtCardM
+        $stack = [System.Windows.Controls.StackPanel]::new()
 
-        $head = New-Object System.Windows.Controls.DockPanel
+        $head = [System.Windows.Controls.DockPanel]::new()
         $head.LastChildFill = $true
 
         $stateText = "Windows default"
@@ -84208,19 +87847,19 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $stateText = "Partially applied"
             $stateColor = "#FBBF24"
         }
-        if ($stateColor -eq "#4ADE80") { $card.BorderBrush = (Get-CachedBrush "#226B44") }
+        if ($stateColor -eq "#4ADE80") { $card.BorderBrush = $wtCardBrOk }
 
         $stBgHex = if ($stateColor -eq "#4ADE80") { "#14351F" } elseif ($stateColor -eq "#FBBF24") { "#2A2410" } else { "#17171F" }
         $stBrHex = if ($stateColor -eq "#4ADE80") { "#226B44" } elseif ($stateColor -eq "#FBBF24") { "#854D0E" } else { "#3D3D4C" }
-        $stBlock = New-Object System.Windows.Controls.Border
+        $stBlock = [System.Windows.Controls.Border]::new()
         $stBlock.Background = (Get-CachedBrush $stBgHex)
         $stBlock.BorderBrush = (Get-CachedBrush $stBrHex)
-        $stBlock.BorderThickness = [System.Windows.Thickness]::new(1)
-        $stBlock.CornerRadius = [System.Windows.CornerRadius]::new(4)
-        $stBlock.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
+        $stBlock.BorderThickness = $wtTh1
+        $stBlock.CornerRadius = $wtCr4
+        $stBlock.Padding = $wtStPad
         $stBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $stBlock.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
-        $stTxt = New-Object System.Windows.Controls.TextBlock
+        $stBlock.Margin = $wtStM
+        $stTxt = [System.Windows.Controls.TextBlock]::new()
         $stTxt.Text = $stateText
         $stTxt.FontSize = 10.5
         $stTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
@@ -84228,18 +87867,18 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $stBlock.Child = $stTxt
         [System.Windows.Controls.DockPanel]::SetDock($stBlock, [System.Windows.Controls.Dock]::Right)
 
-        $tagBlock = New-Object System.Windows.Controls.TextBlock
+        $tagBlock = [System.Windows.Controls.TextBlock]::new()
         $tagBlock.FontSize = 11.5
-        $tagBlock.Foreground = (Get-CachedBrush "#B4B4C2")
+        $tagBlock.Foreground = $wtMutFg
         $tagBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $tagBlock.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        $tagBlock.Margin = $wtTagM
         $shortNote = [string]$prof.ShortNote
         $nrMatch = [regex]::Match($shortNote, '(?i)needs restart')
         if ($nrMatch.Success) {
-            $rPre = New-Object System.Windows.Documents.Run ("(" + $shortNote.Substring(0, $nrMatch.Index))
-            $rMid = New-Object System.Windows.Documents.Run $nrMatch.Value
+            $rPre = [System.Windows.Documents.Run]::new(("(" + $shortNote.Substring(0, $nrMatch.Index)))
+            $rMid = [System.Windows.Documents.Run]::new($nrMatch.Value)
             $rMid.Foreground = (Get-CachedBrush "#FBBF24")
-            $rPost = New-Object System.Windows.Documents.Run ($shortNote.Substring($nrMatch.Index + $nrMatch.Length) + ")")
+            $rPost = [System.Windows.Documents.Run]::new(($shortNote.Substring($nrMatch.Index + $nrMatch.Length) + ")"))
             [void]$tagBlock.Inlines.Add($rPre)
             [void]$tagBlock.Inlines.Add($rMid)
             [void]$tagBlock.Inlines.Add($rPost)
@@ -84251,8 +87890,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $tagBlock.ToolTip = "($shortNote)"
         $tagBlock.Add_ToolTipOpening($wtNoteTipOpening)
 
-        $chk = New-Object System.Windows.Controls.CheckBox
-        $chkText = New-Object System.Windows.Controls.TextBlock
+        $chk = [System.Windows.Controls.CheckBox]::new()
+        $chkText = [System.Windows.Controls.TextBlock]::new()
         $chkText.Text = $prof.Name
         $chkText.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $chk.Content = $chkText
@@ -84271,12 +87910,38 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         [void]$head.Children.Add($tagBlock)
         [void]$stack.Children.Add($head)
 
-        $desc = New-Object System.Windows.Controls.TextBlock
+        $descRow = [System.Windows.Controls.DockPanel]::new()
+        $descRow.Margin = $wtDescM
+        $descRow.LastChildFill = $true
+        $btnDet = [System.Windows.Controls.Button]::new()
+        $btnDet.Content = "Details $([string][char]0x25BE)"
+        $btnDet.Height = 24
+        $btnDet.FontSize = 11
+        $btnDet.Padding = $wtDetPad
+        $btnDet.Margin = $wtStM
+        $btnDet.Background = $wtDetBg
+        $btnDet.BorderBrush = $wtCardBr
+        $btnDet.Foreground = $wtDetFg
+        $btnDet.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [System.Windows.Controls.DockPanel]::SetDock($btnDet, [System.Windows.Controls.Dock]::Right)
+        $descSum = [System.Windows.Controls.TextBlock]::new()
+        $descSum.Text = ($prof.Description -replace '\s+', ' ').Trim()
+        $descSum.FontSize = 12
+        $descSum.Foreground = $wtMutFg
+        $descSum.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+        $descSum.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$descRow.Children.Add($btnDet)
+        [void]$descRow.Children.Add($descSum)
+        [void]$stack.Children.Add($descRow)
+
+        $desc = [System.Windows.Controls.TextBlock]::new()
         $desc.Text = $prof.Description
         $desc.FontSize = 12
-        $desc.Foreground = (Get-CachedBrush "#D4D4D8")
+        $desc.LineHeight = 18
+        $desc.Foreground = $wtDescFg
         $desc.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $desc.Margin = [System.Windows.Thickness]::new(24, 5, 0, 0)
+        $desc.Margin = $wtDescM
+        $desc.Visibility = [System.Windows.Visibility]::Collapsed
         [void]$stack.Children.Add($desc)
 
         $wtExtraText = ""
@@ -84377,7 +88042,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         [void]$stack.Children.Add($tail)
         $card.Child = $stack
         [void]$panel.Children.Add($card)
-        $rowObj = [PSCustomObject]@{ Key = $key; Name = $prof.Name; Check = $chk; Available = $available; NothingToApply = $nothingToApply; NothingToRestore = $nothingToRestore }
+        $rowObj = [PSCustomObject]@{
+            Key = $key; Name = $prof.Name; Check = $chk; Available = $available
+            NothingToApply = $nothingToApply; NothingToRestore = $nothingToRestore
+            Card = $card; Category = $catBucket; IsApplied = ($stateText -eq "Applied")
+            Desc = $desc; Summary = $descSum; DetailsBtn = $btnDet; Expanded = $false; UserToggled = $false
+            SearchText = "$($prof.Name) $($prof.ShortNote) $($prof.Description) $wtExtraText $stateText"
+        }
+        $btnDet.Tag = [PSCustomObject]@{ Row = $rowObj; SetCb = $setWtRowExpanded; UpdateLblCb = $updateWtDetailsToggleLabel }
+        $btnDet.Add_Click({
+            param($s)
+            $s.Tag.Row.UserToggled = $true
+            & $s.Tag.SetCb $s.Tag.Row (-not [bool]$s.Tag.Row.Expanded)
+            & $s.Tag.UpdateLblCb
+        })
         [void]$wtState.Rows.Add($rowObj)
         if ($rowObj.Available -and ($restartKeys -contains $rowObj.Key)) {
             $rowObj.Check.Add_Checked($updateWtRestartNotice)
@@ -84385,8 +88063,54 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         }
     }
         $wtState.Loaded = $true
+        & $applyWtFilter
         if ($btnWtSave) { $btnWtSave.IsEnabled = $true }
     }
+
+    if ($btnWtToggleDetails) {
+        $btnWtToggleDetails.Add_Click({
+            if (-not $wtState.Loaded) { return }
+            $visRows = @($wtState.Rows | Where-Object { $_.Card.Visibility -eq [System.Windows.Visibility]::Visible })
+            $open = (@($visRows | Where-Object { -not $_.Expanded }).Count -gt 0)
+            $wtState.AllDetails = $open
+            foreach ($r in $visRows) { $r.UserToggled = $false; & $setWtRowExpanded $r $open }
+            & $updateWtDetailsToggleLabel
+        })
+    }
+    if ($txtWtSearch) {
+        $txtWtSearch.Add_TextChanged({
+            $emp = [string]::IsNullOrEmpty($txtWtSearch.Text)
+            if ($txtWtHint) { $txtWtHint.Visibility = if ($emp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            if ($btnWtSearchClear) { $btnWtSearchClear.Visibility = if ($emp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+            if ($wtState.Loaded) { & $applyWtFilter }
+        })
+    }
+    if ($btnWtSearchClear) {
+        $btnWtSearchClear.Add_Click({
+            if ($txtWtSearch) { $txtWtSearch.Text = ""; [void]$txtWtSearch.Focus() }
+        })
+    }
+    if ($btnWtClearFilters) {
+        $btnWtClearFilters.Add_Click({
+            $wtState.FilterMode = "All"
+            if ($txtWtSearch) { $txtWtSearch.Text = "" }
+            & $applyWtFilter
+        })
+    }
+    $win.Add_PreviewKeyDown({
+        $ev = $args[1]
+        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control -and $txtWtSearch) {
+            [void]$txtWtSearch.Focus(); $txtWtSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape) {
+            $hasQ = ($txtWtSearch -and -not [string]::IsNullOrEmpty($txtWtSearch.Text))
+            if ($hasQ -or $wtState.FilterMode -ne "All") {
+                $wtState.FilterMode = "All"
+                if ($txtWtSearch) { $txtWtSearch.Text = "" }
+                if ($wtState.Loaded) { & $applyWtFilter }
+                $ev.Handled = $true
+            }
+        }
+    })
 
     $wtSaveState = @{ Saved = $false; After = @(); Kept = @() }
     if ($btnWtSave) {
@@ -84411,11 +88135,45 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     [void]$win.ShowDialog()
 
     if (-not $wtSaveState.Saved -or -not $wtState.Loaded) { return }
-    $targets = @(Get-BlockTargets -Kinds @("SVC", "TASK", "REG") -ExcludedIds @(Get-SavedExclusions) -IncludeOptional)
     Invoke-UiAction "Save Windows tweaks" {
         $before = @(Get-EnabledWindowsTweaks)
         $after = @($wtSaveState.After)
         $kept = @($wtSaveState.Kept)
+        $wtTargetsFresh = ($wtState.Targets -and $wtState.LoadedAt -and ([DateTime]::UtcNow - $wtState.LoadedAt).TotalSeconds -lt 60)
+        $needKinds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $selChanged = $false
+        foreach ($key in $WindowsTweakProfiles.Keys) {
+            if ($kept -contains $key) { continue }
+            $inB = ($before -contains $key); $inA = ($after -contains $key)
+            if ($inB -ne $inA) {
+                $selChanged = $true
+                foreach ($kk in @(Get-OptionalCategoryKinds -Key "TWEAK_$key")) { [void]$needKinds.Add([string]$kk) }
+            }
+        }
+        $targets = $null
+        if ($wtTargetsFresh) {
+            $preDrifted = @{}
+            foreach ($t in @($wtState.Targets)) {
+                $optKey = Get-OptionalCategoryKey -Kind $t.Kind -Item $t.RawObject
+                if ("$optKey" -notlike "TWEAK_*" -or $t.IsExcluded) { continue }
+                $svcStillRunning = ($t.Kind -eq "SVC" -and "$($t.RawObject.Status)" -eq "Running")
+                if ($t.IsBlocked -and -not $svcStillRunning) { continue }
+                $dk = "$optKey".Substring(6)
+                if ($after -contains $dk -and $kept -notcontains $dk) {
+                    $preDrifted[$dk] = $true
+                    foreach ($kk in @(Get-OptionalCategoryKinds -Key "TWEAK_$dk")) { [void]$needKinds.Add([string]$kk) }
+                }
+            }
+            if (-not $selChanged -and $preDrifted.Count -eq 0) {
+                $targets = @($wtState.Targets)
+            } elseif ($needKinds.Count -gt 0) {
+                $targets = @(Get-BlockTargets -Kinds @($needKinds) -ExcludedIds @(Get-SavedExclusions) -IncludeOptional)
+            } else {
+                $targets = @($wtState.Targets)
+            }
+        } else {
+            $targets = @(Get-BlockTargets -Kinds @("SVC", "TASK", "REG") -ExcludedIds @(Get-SavedExclusions) -IncludeOptional)
+        }
         Set-EnabledWindowsTweaks -Keys $after
         if (-not $Script:LastSettingsSaveOk) {
             Clear-Log "ACTIVITY LOG - WINDOWS TWEAKS"
@@ -84621,7 +88379,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             <TextBlock x:Name="TxtSfNotice" FontSize="12" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
             <DockPanel LastChildFill="False">
                 <Button x:Name="BtnSfClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" IsCancel="True"/>
-                <Button x:Name="BtnSfSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
+                <Button x:Name="BtnSfSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"
+                        Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC"/>
                 <TextBlock Text="Each change takes effect after a restart (Restart, not Shut down)." FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
             </DockPanel>
         </StackPanel>
@@ -85084,23 +88843,23 @@ function Get-PowerPlanWindowData {
 # where that one isn't offered), and what they mean
 function Add-PowerPlanReviewCard {
     param($Panel, $Data)
-    $card = New-Object System.Windows.Controls.Border
+    $card = [System.Windows.Controls.Border]::new()
     $card.Background = Get-CachedBrush "#08080C"; $card.BorderBrush = Get-CachedBrush "#2D2D3A"
     $card.BorderThickness = [System.Windows.Thickness]::new(1); $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
     $card.Padding = [System.Windows.Thickness]::new(18, 13, 18, 8)
-    $stack = New-Object System.Windows.Controls.StackPanel
+    $stack = [System.Windows.Controls.StackPanel]::new()
     $card.Child = $stack
-    $warn = @($Data.Rows | Where-Object { $_.Level -eq "Warn" }).Count
-    $info = @($Data.Rows | Where-Object { $_.Level -eq "Info" }).Count
+    $warn = 0; $info = 0
+    foreach ($rw0 in $Data.Rows) { if ($rw0.Level -eq "Warn") { $warn++ } elseif ($rw0.Level -eq "Info") { $info++ } }
     $pill = if ($warn -gt 0) { New-UiPill -Text "$warn THING$(if ($warn -ne 1) { 'S' }) TO FIX" -Background "#2B1418" -Foreground "#F87171" -Width 0 }
         elseif ($info -gt 0) { New-UiPill -Text "$info THING$(if ($info -ne 1) { 'S' }) TO KNOW" -Background "#2A2410" -Foreground "#FBBF24" -Width 0 }
         else { New-UiPill -Text "GOOD FOR GAMES" -Background "#14351F" -Foreground "#4ADE80" -Width 0 }
-    $head = New-Object System.Windows.Controls.DockPanel
+    $head = [System.Windows.Controls.DockPanel]::new()
     [System.Windows.Controls.DockPanel]::SetDock($pill, [System.Windows.Controls.Dock]::Right)
     $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
     [void]$head.Children.Add($pill)
     $by = if ($Data.Pc.Maker) { "Windows and $($Data.Pc.Maker) have" } else { "Windows has" }
-    $headText = New-Object System.Windows.Controls.StackPanel
+    $headText = [System.Windows.Controls.StackPanel]::new()
     $title = New-UiText -Text "The plan you use now: `"$($Data.Name)`"" -Color "#FFFFFF" -Size 14
     $title.FontWeight = [System.Windows.FontWeights]::SemiBold
     [void]$headText.Children.Add($title)
@@ -85108,10 +88867,10 @@ function Add-PowerPlanReviewCard {
     [void]$head.Children.Add($headText)
     [void]$stack.Children.Add($head)
 
-    $grid = New-Object System.Windows.Controls.Grid
+    $grid = [System.Windows.Controls.Grid]::new()
     $grid.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
     foreach ($w in 2.7, 1.7, 1.45, 6.2) {
-        $c = New-Object System.Windows.Controls.ColumnDefinition
+        $c = [System.Windows.Controls.ColumnDefinition]::new()
         $c.Width = [System.Windows.GridLength]::new($w, [System.Windows.GridUnitType]::Star)
         [void]$grid.ColumnDefinitions.Add($c)
     }
@@ -85123,11 +88882,11 @@ function Add-PowerPlanReviewCard {
     }
     $line = {
         param([int]$Row, [string]$Color)
-        $ln = New-Object System.Windows.Controls.Border
+        $ln = [System.Windows.Controls.Border]::new()
         $ln.Height = 1; $ln.Background = Get-CachedBrush $Color; $ln.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
         & $put $ln $Row 0 4
     }
-    $newRow = { $r = New-Object System.Windows.Controls.RowDefinition; $r.Height = [System.Windows.GridLength]::Auto; [void]$grid.RowDefinitions.Add($r) }
+    $newRow = { $r = [System.Windows.Controls.RowDefinition]::new(); $r.Height = [System.Windows.GridLength]::Auto; [void]$grid.RowDefinitions.Add($r) }
     & $newRow
     $col = 0
     foreach ($h in "Setting", "In use", $(if ($Data.WithOwn) { "ZeroHook plan" } else { "Balanced" }), "What it means") {
@@ -85135,13 +88894,15 @@ function Add-PowerPlanReviewCard {
         & $put $t 0 $col; $col++
     }
     & $line 0 "#23232E"
+    $ppFirstMgn = [System.Windows.Thickness]::new(0, 7, 10, 7)
+    $ppDotMgn = [System.Windows.Thickness]::new(0, 5, 9, 0)
     $n = 0
     foreach ($row in $Data.Rows) {
         $n++
         & $newRow
         $color = switch ($row.Level) { "Warn" { "#F87171" } "Info" { "#FBBF24" } "Good" { "#4ADE80" } default { "#8E8E9C" } }
-        $first = New-Object System.Windows.Controls.StackPanel
-        $first.Margin = [System.Windows.Thickness]::new(0, 7, 10, 7)
+        $first = [System.Windows.Controls.StackPanel]::new()
+        $first.Margin = $ppFirstMgn
         $name = New-UiText -Text $row.Name -Color "#E4E4E7" -Size 12.5; $name.FontWeight = [System.Windows.FontWeights]::SemiBold
         [void]$first.Children.Add($name)
         [void]$first.Children.Add((New-UiText -Text $row.Hint -Color "#8E8E9C" -Size 10.5))
@@ -85152,11 +88913,11 @@ function Add-PowerPlanReviewCard {
         $other = New-UiText -Text $row.Own -Color "#D4D4D8" -Size 12.5 -Margin "0,0,10,0"
         $other.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         & $put $other $n 2
-        $means = New-Object System.Windows.Controls.DockPanel
+        $means = [System.Windows.Controls.DockPanel]::new()
         $means.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $dot = New-Object System.Windows.Shapes.Ellipse
+        $dot = [System.Windows.Shapes.Ellipse]::new()
         $dot.Width = 8; $dot.Height = 8; $dot.Fill = Get-CachedBrush $color
-        $dot.Margin = [System.Windows.Thickness]::new(0, 5, 9, 0); $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+        $dot.Margin = $ppDotMgn; $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
         [System.Windows.Controls.DockPanel]::SetDock($dot, [System.Windows.Controls.Dock]::Left)
         [void]$means.Children.Add($dot)
         [void]$means.Children.Add((New-UiText -Text $row.Text -Color "#D4D4D8" -Size 12))
@@ -85255,24 +89016,31 @@ function Get-PowerPlanCards {
 function Add-PowerPlanChoiceCards {
     param($Panel, $Cards)
     $cards = @($Cards)
-    $grid = New-Object System.Windows.Controls.Grid
+    $grid = [System.Windows.Controls.Grid]::new()
     for ($i = 0; $i -lt $cards.Count; $i++) {
-        if ($i -gt 0) { $gap = New-Object System.Windows.Controls.ColumnDefinition; $gap.Width = [System.Windows.GridLength]::new(12); [void]$grid.ColumnDefinitions.Add($gap) }
-        $col = New-Object System.Windows.Controls.ColumnDefinition; $col.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star); [void]$grid.ColumnDefinitions.Add($col)
+        if ($i -gt 0) { $gap = [System.Windows.Controls.ColumnDefinition]::new(); $gap.Width = [System.Windows.GridLength]::new(12); [void]$grid.ColumnDefinitions.Add($gap) }
+        $col = [System.Windows.Controls.ColumnDefinition]::new(); $col.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star); [void]$grid.ColumnDefinitions.Add($col)
     }
-    for ($i = 0; $i -lt 4; $i++) { $r = New-Object System.Windows.Controls.RowDefinition; $r.Height = [System.Windows.GridLength]::Auto; [void]$grid.RowDefinitions.Add($r) }
+    for ($i = 0; $i -lt 4; $i++) { $r = [System.Windows.Controls.RowDefinition]::new(); $r.Height = [System.Windows.GridLength]::Auto; [void]$grid.RowDefinitions.Add($r) }
     $put = { param($What, [int]$Row, [int]$Col) [System.Windows.Controls.Grid]::SetRow($What, $Row); [System.Windows.Controls.Grid]::SetColumn($What, $Col); [void]$grid.Children.Add($What) }
     $labels = @("Average FPS in three real games", "1% low in a CPU test program", "Its slowest frames are ready", "CPU power while you play")
+    $ppBg = Get-CachedBrush "#08080C"; $ppCr8 = [System.Windows.CornerRadius]::new(8)
+    $ppHeadMgn = [System.Windows.Thickness]::new(18, 13, 18, 8); $ppListMgn = [System.Windows.Thickness]::new(18, 0, 18, 10)
+    $ppLiMgn = [System.Windows.Thickness]::new(0, 0, 0, 4); $ppDotMgn = [System.Windows.Thickness]::new(2, 7, 9, 0)
+    $ppDotAmb = Get-CachedBrush "#FBBF24"; $ppDotMut = Get-CachedBrush "#68687A"
+    $ppNumsMgn = [System.Windows.Thickness]::new(18, 0, 18, 8); $ppLnBg = Get-CachedBrush "#23232E"; $ppLnMgn = [System.Windows.Thickness]::new(0, 0, 0, 8)
+    $ppNrMgn = [System.Windows.Thickness]::new(0, 2, 0, 2); $ppBtnPad = [System.Windows.Thickness]::new(14, 0, 14, 0); $ppBtnMgn = [System.Windows.Thickness]::new(18, 4, 18, 15)
+    $onPpBtnClick = { param($s, $e) Invoke-UiAction "Power plan: $($s.Tag)" { Invoke-PowerPlanWindowChoice -Choice $s.Tag } }
     $k = -2
     foreach ($c in $cards) {
         $k += 2
-        $b = New-Object System.Windows.Controls.Border
-        $b.Background = Get-CachedBrush "#08080C"; $b.BorderBrush = Get-CachedBrush $c.Border
-        $b.BorderThickness = [System.Windows.Thickness]::new($(if ($c.Border -eq "#2D2D3A") { 1.0 } else { 1.6 })); $b.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $b = [System.Windows.Controls.Border]::new()
+        $b.Background = $ppBg; $b.BorderBrush = Get-CachedBrush $c.Border
+        $b.BorderThickness = [System.Windows.Thickness]::new($(if ($c.Border -eq "#2D2D3A") { 1.0 } else { 1.6 })); $b.CornerRadius = $ppCr8
         [System.Windows.Controls.Grid]::SetRowSpan($b, 4)
         & $put $b 0 $k
-        $head = New-Object System.Windows.Controls.DockPanel
-        $head.Margin = [System.Windows.Thickness]::new(18, 13, 18, 8)
+        $head = [System.Windows.Controls.DockPanel]::new()
+        $head.Margin = $ppHeadMgn
         if ($c.Pill) {
             $pill = New-UiPill -Text $c.Pill[0] -Background $c.Pill[1] -Foreground $c.Pill[2] -Width 0
             $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
@@ -85282,22 +89050,22 @@ function Add-PowerPlanChoiceCards {
         $title = New-UiText -Text $c.Title -Color "#FFFFFF" -Size 13.5 -Margin "0,0,8,0"; $title.FontWeight = [System.Windows.FontWeights]::SemiBold
         [void]$head.Children.Add($title)
         & $put $head 0 $k
-        $list = New-Object System.Windows.Controls.StackPanel
-        $list.Margin = [System.Windows.Thickness]::new(18, 0, 18, 10)
+        $list = [System.Windows.Controls.StackPanel]::new()
+        $list.Margin = $ppListMgn
         foreach ($pt in @($c.Points)) {
             $amber = "$pt".StartsWith("! ")
-            $li = New-Object System.Windows.Controls.DockPanel
-            $li.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
-            $dot = New-Object System.Windows.Shapes.Ellipse
-            $dot.Width = 4; $dot.Height = 4; $dot.Fill = Get-CachedBrush $(if ($amber) { "#FBBF24" } else { "#68687A" })
-            $dot.Margin = [System.Windows.Thickness]::new(2, 7, 9, 0); $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+            $li = [System.Windows.Controls.DockPanel]::new()
+            $li.Margin = $ppLiMgn
+            $dot = [System.Windows.Shapes.Ellipse]::new()
+            $dot.Width = 4; $dot.Height = 4; $dot.Fill = if ($amber) { $ppDotAmb } else { $ppDotMut }
+            $dot.Margin = $ppDotMgn; $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
             [System.Windows.Controls.DockPanel]::SetDock($dot, [System.Windows.Controls.Dock]::Left)
             [void]$li.Children.Add($dot)
             [void]$li.Children.Add((New-UiText -Text "$pt".TrimStart('!', ' ') -Color $(if ($amber) { "#FBBF24" } else { "#D4D4D8" }) -Size 12))
             [void]$list.Children.Add($li)
         }
         if ($c.Option) {
-            $box = New-Object System.Windows.Controls.CheckBox
+            $box = [System.Windows.Controls.CheckBox]::new()
             $box.Content = $c.Option.Text; $box.IsChecked = [bool]$c.Option.On; $box.ToolTip = $c.Option.Tip
             $box.FontSize = 12; $box.FontWeight = [System.Windows.FontWeights]::SemiBold; $box.Margin = [System.Windows.Thickness]::new(-6, 3, 0, 0)
             $box.Add_Click({ param($s, $e) Invoke-UiAction "Power plan: short tasks" { Invoke-PowerPlanWindowChoice -Choice $(if ($s.IsChecked) { "ShortOn" } else { "ShortOff" }) } })
@@ -85307,16 +89075,16 @@ function Add-PowerPlanChoiceCards {
         }
         & $put $list 1 $k
         if (@($c.Numbers).Count -gt 0) {
-            $nums = New-Object System.Windows.Controls.StackPanel
-            $nums.Margin = [System.Windows.Thickness]::new(18, 0, 18, 8)
-            $ln = New-Object System.Windows.Controls.Border
-            $ln.Height = 1; $ln.Background = Get-CachedBrush "#23232E"; $ln.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
+            $nums = [System.Windows.Controls.StackPanel]::new()
+            $nums.Margin = $ppNumsMgn
+            $ln = [System.Windows.Controls.Border]::new()
+            $ln.Height = 1; $ln.Background = $ppLnBg; $ln.Margin = $ppLnMgn
             [void]$nums.Children.Add($ln)
             $cap = New-UiText -Text "AGAINST WINDOWS' BALANCED, ON MY PC" -Color "#8E8E9C" -Size 9.5 -Margin "0,0,0,3"; $cap.FontWeight = [System.Windows.FontWeights]::SemiBold
             [void]$nums.Children.Add($cap)
             for ($i = 0; $i -lt $labels.Count; $i++) {
-                $nr = New-Object System.Windows.Controls.DockPanel
-                $nr.Margin = [System.Windows.Thickness]::new(0, 2, 0, 2)
+                $nr = [System.Windows.Controls.DockPanel]::new()
+                $nr.Margin = $ppNrMgn
                 $num = New-UiText -Text $c.Numbers[$i] -Color "#FFFFFF" -Size 12.5 -Margin "8,0,0,0"; $num.FontWeight = [System.Windows.FontWeights]::SemiBold
                 [System.Windows.Controls.DockPanel]::SetDock($num, [System.Windows.Controls.Dock]::Right)
                 [void]$nr.Children.Add($num)
@@ -85326,13 +89094,13 @@ function Add-PowerPlanChoiceCards {
             & $put $nums 2 $k
         }
         if ($c.Button) {
-            $btn = New-Object System.Windows.Controls.Button
+            $btn = [System.Windows.Controls.Button]::new()
             $btn.Content = $c.Button; $btn.Tag = $c.Action
-            $btn.Height = 28; $btn.Padding = [System.Windows.Thickness]::new(14, 0, 14, 0); $btn.Margin = [System.Windows.Thickness]::new(18, 4, 18, 15)
+            $btn.Height = 28; $btn.Padding = $ppBtnPad; $btn.Margin = $ppBtnMgn
             $btn.FontSize = 12; $btn.FontWeight = [System.Windows.FontWeights]::SemiBold
             $btn.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left; $btn.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
             if ($c.Border -in "#38BDF8", "#854D0E") { $btn.Background = Get-CachedBrush "#0F293A"; $btn.BorderBrush = Get-CachedBrush "#1E4361"; $btn.Foreground = Get-CachedBrush "#7DD3FC" }
-            $btn.Add_Click({ param($s, $e) Invoke-UiAction "Power plan: $($s.Tag)" { Invoke-PowerPlanWindowChoice -Choice $s.Tag } })
+            $btn.Add_Click($onPpBtnClick)
             if ($Script:PowerPlanUi) { [void]$Script:PowerPlanUi.Buttons.Add($btn) }
             & $put $btn 3 $k
         }
@@ -85454,12 +89222,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
     $changed = $false
     try {
-        Start-UiProgress -Text "Reading your power plan..."
-        try {
-            # A comparison that was cut short earlier is put right first
-            try { if (Restore-PowerPlanAfterCompare) { Update-PowerPlanButton } } catch { [void](Write-DiagnosticError -Source "POWERPLAN" -Context "Put back the power plan after a comparison" -Target "Power plan" -ErrorRecord $_) }
-            Update-PowerPlanWindow
-        } finally { Stop-UiProgress }
+        # A comparison that was cut short earlier is put right first
+        try { if (Restore-PowerPlanAfterCompare) { Update-PowerPlanButton } } catch { [void](Write-DiagnosticError -Source "POWERPLAN" -Context "Put back the power plan after a comparison" -Target "Power plan" -ErrorRecord $_) }
+        Update-PowerPlanWindow
         $win.FindName("BtnPpClose").Add_Click({ $Script:PowerPlanUi.Win.Close() })
         $win.Add_Closing({ param($s, $e) if (-not (Test-PowerPlanWindowCloses)) { $e.Cancel = $true } })
         [void]$win.ShowDialog()
@@ -86296,7 +90061,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         </ScrollViewer>
         <DockPanel Grid.Row="2" Margin="0,12,0,0">
             <Button x:Name="BtnOcClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" VerticalAlignment="Center" IsCancel="True"/>
-            <Button x:Name="BtnOcSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" VerticalAlignment="Center"/>
+            <Button x:Name="BtnOcSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" VerticalAlignment="Center" FontWeight="SemiBold"
+                    Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC"/>
             <TextBlock x:Name="TxtOcStatus" Text="Checkboxes save right away. Click Save after changing the minimum wait seconds." FontSize="11.5" Foreground="{StaticResource Muted}"
                        TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,14,0"/>
         </DockPanel>
@@ -86483,13 +90249,41 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         & $syncAutoRunNote
         [void]$panel.Children.Add($autoRunNote)
 
+    $anyOcOnNow = [bool]((Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup))
     $ocGuideCard = & $mkOcCard "#2D2D3A" 10
+    $ocGuideOuter = New-Object System.Windows.Controls.StackPanel
+    $ocGuideHdr = New-Object System.Windows.Controls.Border
+    $ocGuideHdr.Background = [System.Windows.Media.Brushes]::Transparent
+    $ocGuideHdr.Cursor = [System.Windows.Input.Cursors]::Hand
+    $ocGuideHdrRow = New-Object System.Windows.Controls.DockPanel
+    $ocGuideHdrRow.LastChildFill = $true
+    $ocGuideChev = New-Object System.Windows.Controls.TextBlock
+    $ocGuideChev.Text = if ($anyOcOnNow) { [string][char]0x25B8 } else { [string][char]0x25BE }
+    $ocGuideChev.Width = 16; $ocGuideChev.FontSize = 11; $ocGuideChev.Foreground = (Get-CachedBrush "#9CA3AF")
+    $ocGuideChev.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [System.Windows.Controls.DockPanel]::SetDock($ocGuideChev, [System.Windows.Controls.Dock]::Left)
+    $ocGuideTitle = New-Object System.Windows.Controls.TextBlock
+    $ocGuideTitle.Text = "HOW SIGN-IN AUTO-CLOSE WORKS"; $ocGuideTitle.FontSize = 11; $ocGuideTitle.FontWeight = [System.Windows.FontWeights]::Bold
+    $ocGuideTitle.Foreground = (Get-CachedBrush "#38BDF8"); $ocGuideTitle.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [void]$ocGuideHdrRow.Children.Add($ocGuideChev); [void]$ocGuideHdrRow.Children.Add($ocGuideTitle)
+    $ocGuideHdr.Child = $ocGuideHdrRow
+    [void]$ocGuideOuter.Children.Add($ocGuideHdr)
     $ocGuideStack = New-Object System.Windows.Controls.StackPanel
-    & $addOcCardHeading $ocGuideStack "HOW SIGN-IN AUTO-CLOSE WORKS" "#38BDF8"
+    $ocGuideStack.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    $ocGuideStack.Visibility = if ($anyOcOnNow) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
     & $addOcBullet $ocGuideStack "Passive and reversible: ZeroHook never disables your tuning tool's own Windows startup task or shortcut, and never closes it when you open it manually later or click Block Everything."
     & $addOcBullet $ocGuideStack "During Auto-Run (~60 s after sign-in), any ticked tool below is closed once it has been running for at least the chosen wait seconds so applied clocks, undervolt curves and power limits stay active with zero polling overhead."
     & $addOcBullet $ocGuideStack "Keep in mind: OSD and software fan curves stop once closed (fans revert to your GPU's built-in BIOS curve), and waking from Sleep can reset clocks back to stock on some GPUs."
-    $ocGuideCard.Child = $ocGuideStack
+    [void]$ocGuideOuter.Children.Add($ocGuideStack)
+    $ocGuideHdr.Tag = [PSCustomObject]@{ Body = $ocGuideStack; Chev = $ocGuideChev; Open = (-not $anyOcOnNow) }
+    $ocGuideHdr.Add_MouseLeftButtonUp({
+        param($s, $e)
+        $s.Tag.Open = (-not $s.Tag.Open)
+        $s.Tag.Body.Visibility = if ($s.Tag.Open) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $s.Tag.Chev.Text = if ($s.Tag.Open) { [string][char]0x25BE } else { [string][char]0x25B8 }
+        $e.Handled = $true
+    })
+    $ocGuideCard.Child = $ocGuideOuter
     [void]$panel.Children.Add($ocGuideCard)
 
     $secAcHdr = New-Object System.Windows.Controls.TextBlock
@@ -86873,19 +90667,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         @{ Name = "HWiNFO / HWMonitor / GPU-Z / AIDA64"; Pill = "CLOSE FOR GAMING"; Bg = "#17171F"; Fg = "#D4D4D8"; Found = ($hwRunning.Count -gt 0); Running = ($hwRunning.Count -gt 0)
            Desc = "Best closed while playing (HWMonitor, GPU-Z and AIDA64 keep polling in the background even when sections are collapsed). If you keep HWiNFO64 open for safety alerts (such as GPU temperatures or 12V-2x6 per-pin current on supported cards), right-click unused/GPU Power sensors > Disable Monitoring, raise the polling interval (2000-5000 ms), and set an alert threshold." }
     )
-    $orderedOcInfo = @(@($infoSpecs | Where-Object { $_.Found }) + @($infoSpecs | Where-Object { -not $_.Found }))
-    for ($oi = 0; $oi -lt $orderedOcInfo.Count; $oi++) {
-        $is = $orderedOcInfo[$oi]
-        if ($oi -gt 0) { [void]$ocOtherStack.Children.Add((& $mkOcDiv 8 8)) }
+    $foundOcInfo = @($infoSpecs | Where-Object { $_.Found })
+    $missingOcInfo = @($infoSpecs | Where-Object { -not $_.Found })
+    $addOcInfoRow = {
+        param($HostStack, $IsSpec, [bool]$NeedDiv)
+        if ($NeedDiv) { [void]$HostStack.Children.Add((& $mkOcDiv 8 8)) }
         $ib = New-Object System.Windows.Controls.StackPanel
         $idock = New-Object System.Windows.Controls.DockPanel
         $idock.LastChildFill = $true
-        if ($is.Running) {
+        if ($IsSpec.Running) {
             $rpPill = New-UiPill -Text "Running" -Background "#0D1722" -Foreground "#BAE6FD" -Width 0
             $rpPill.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
             [System.Windows.Controls.DockPanel]::SetDock($rpPill, [System.Windows.Controls.Dock]::Right)
             [void]$idock.Children.Add($rpPill)
-        } elseif ($is.Found) {
+        } elseif ($IsSpec.Found) {
             $fdPill = New-UiPill -Text "Installed" -Background "#14351F" -Foreground "#4ADE80" -Width 0
             $fdPill.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
             [System.Windows.Controls.DockPanel]::SetDock($fdPill, [System.Windows.Controls.Dock]::Right)
@@ -86900,21 +90695,49 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $ih = New-Object System.Windows.Controls.StackPanel
         $ih.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $ih.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $inm = New-Object System.Windows.Controls.TextBlock
-        $inm.Text = $is.Name; $inm.FontSize = 13; $inm.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $inm.Foreground = (Get-CachedBrush $(if ($is.Found) { "#FFFFFF" } else { "#B4B4C2" }))
+        $inm.Text = $IsSpec.Name; $inm.FontSize = 13; $inm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $inm.Foreground = (Get-CachedBrush $(if ($IsSpec.Found) { "#FFFFFF" } else { "#B4B4C2" }))
         $inm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$ih.Children.Add($inm)
-        $ip = New-UiPill -Text $is.Pill -Background $is.Bg -Foreground $is.Fg -Width 0
+        $ip = New-UiPill -Text $IsSpec.Pill -Background $IsSpec.Bg -Foreground $IsSpec.Fg -Width 0
         $ip.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
         [void]$ih.Children.Add($ip)
         [void]$idock.Children.Add($ih)
         [void]$ib.Children.Add($idock)
         $id = New-Object System.Windows.Controls.TextBlock
-        $id.Text = $is.Desc; $id.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $id.FontSize = 11.5; $id.LineHeight = 16.5; $id.Foreground = (Get-CachedBrush $(if ($is.Found) { "#D4D4D8" } else { "#9CA3AF" }))
+        $id.Text = $IsSpec.Desc; $id.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $id.FontSize = 11.5; $id.LineHeight = 18; $id.Foreground = (Get-CachedBrush $(if ($IsSpec.Found) { "#D4D4D8" } else { "#9CA3AF" }))
         $id.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
         [void]$ib.Children.Add($id)
-        [void]$ocOtherStack.Children.Add($ib)
+        [void]$HostStack.Children.Add($ib)
+    }
+    for ($oi = 0; $oi -lt $foundOcInfo.Count; $oi++) {
+        & $addOcInfoRow $ocOtherStack $foundOcInfo[$oi] ($oi -gt 0)
+    }
+    if ($missingOcInfo.Count -gt 0) {
+        $ocMissBtn = New-Object System.Windows.Controls.Button
+        $ocMissShow = "Show $($missingOcInfo.Count) tools not found on this PC $([string][char]0x25BE)"
+        $ocMissHide = "Hide tools not found on this PC $([string][char]0x25B4)"
+        $ocMissBtn.Content = $ocMissShow
+        $ocMissBtn.Height = 26; $ocMissBtn.FontSize = 11.5; $ocMissBtn.Padding = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $ocMissBtn.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+        $ocMissBtn.Margin = [System.Windows.Thickness]::new(0, $(if ($foundOcInfo.Count -gt 0) { 10 } else { 2 }), 0, 0)
+        $ocMissBtn.Background = (Get-CachedBrush "#14141C"); $ocMissBtn.BorderBrush = (Get-CachedBrush "#2D2D3A"); $ocMissBtn.Foreground = (Get-CachedBrush "#BAE6FD")
+        $ocMissStack = New-Object System.Windows.Controls.StackPanel
+        $ocMissStack.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $ocMissStack.Visibility = [System.Windows.Visibility]::Collapsed
+        for ($mi = 0; $mi -lt $missingOcInfo.Count; $mi++) {
+            & $addOcInfoRow $ocMissStack $missingOcInfo[$mi] ($mi -gt 0)
+        }
+        $ocMissBtn.Tag = [PSCustomObject]@{ Stack = $ocMissStack; Open = $false; ShowText = $ocMissShow; HideText = $ocMissHide }
+        $ocMissBtn.Add_Click({
+            param($s)
+            $s.Tag.Open = (-not $s.Tag.Open)
+            $s.Tag.Stack.Visibility = if ($s.Tag.Open) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            $s.Content = if ($s.Tag.Open) { $s.Tag.HideText } else { $s.Tag.ShowText }
+        })
+        [void]$ocOtherStack.Children.Add($ocMissBtn)
+        [void]$ocOtherStack.Children.Add($ocMissStack)
     }
     $ocOtherCard.Child = $ocOtherStack
     [void]$panel.Children.Add($ocOtherCard)
@@ -87150,7 +90973,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         </ScrollViewer>
         <DockPanel Grid.Row="2" Margin="0,12,0,0">
             <Button x:Name="BtnRgbClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" VerticalAlignment="Center" IsCancel="True"/>
-            <Button x:Name="BtnRgbSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            <Button x:Name="BtnRgbSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold"
+                    Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC"/>
             <Button x:Name="BtnRgbTest" DockPanel.Dock="Right" Content="Test now" Height="32" MinWidth="88" Padding="18,4" VerticalAlignment="Center" Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD"
                     ToolTip="Saves, then starts the ticked apps, waits, and closes them, just like at sign-in"/>
             <TextBlock x:Name="TxtRgbStatus" Text="Ticked apps are saved right away. Click Save after changing the seconds." FontSize="11.5" Foreground="{StaticResource Muted}"
@@ -87336,22 +91160,50 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $onBox.Child = $onStack
         [void]$panel.Children.Add($onBox)
 
+        $rgbGuideCollapse = [bool]$chkOn.IsChecked
         $guideCard = & $mkRgbCard
+        $guideOuter = New-Object System.Windows.Controls.StackPanel
+        $rgbGuideHdr = New-Object System.Windows.Controls.Border
+        $rgbGuideHdr.Background = [System.Windows.Media.Brushes]::Transparent
+        $rgbGuideHdr.Cursor = [System.Windows.Input.Cursors]::Hand
+        $rgbGuideHdrRow = New-Object System.Windows.Controls.DockPanel
+        $rgbGuideHdrRow.LastChildFill = $true
+        $rgbGuideChev = New-Object System.Windows.Controls.TextBlock
+        $rgbGuideChev.Text = if ($rgbGuideCollapse) { [string][char]0x25B8 } else { [string][char]0x25BE }
+        $rgbGuideChev.Width = 16; $rgbGuideChev.FontSize = 11; $rgbGuideChev.Foreground = (Get-CachedBrush "#9CA3AF")
+        $rgbGuideChev.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [System.Windows.Controls.DockPanel]::SetDock($rgbGuideChev, [System.Windows.Controls.Dock]::Left)
+        $rgbGuideTitle = New-Object System.Windows.Controls.TextBlock
+        $rgbGuideTitle.Text = "HOW RGB PROTECTOR WORKS"; $rgbGuideTitle.FontSize = 11; $rgbGuideTitle.FontWeight = [System.Windows.FontWeights]::Bold
+        $rgbGuideTitle.Foreground = (Get-CachedBrush "#38BDF8"); $rgbGuideTitle.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$rgbGuideHdrRow.Children.Add($rgbGuideChev); [void]$rgbGuideHdrRow.Children.Add($rgbGuideTitle)
+        $rgbGuideHdr.Child = $rgbGuideHdrRow
+        [void]$guideOuter.Children.Add($rgbGuideHdr)
         $guideStack = New-Object System.Windows.Controls.StackPanel
-        & $addCardHeading $guideStack "HOW IT WORKS" "#38BDF8"
+        $guideStack.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+        $guideStack.Visibility = if ($rgbGuideCollapse) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
         & $addCardBullet $guideStack "Your RGB apps stay blocked, so they don't run in the background while you play. While running, they keep polling sensors and talking to your RAM, motherboard and fans to update lighting and temperatures. Those small, constant interruptions can cost 1% lows and cause uneven frame pacing."
         & $addCardBullet $guideStack "About a minute after you sign in, Auto-Run starts the apps ticked below, waits while they send your lighting to your devices, then closes them and their services again."
         & $addCardBullet $guideStack "Their startup entries stay off the whole time, so a crash or power cut changes nothing."
-        [void]$guideStack.Children.Add((& $mkRgbDivider 7 7))
+        [void]$guideStack.Children.Add((& $mkRgbDivider 8 8))
         & $addCardHeading $guideStack "WHAT TO EXPECT" "#FBBF24"
         & $addCardBullet $guideStack "Lighting your devices can hold on their own stays, usually a static colour on motherboard headers, RAM and fans. That is also how it looks until RGB protector starts your apps after sign-in."
         & $addCardBullet $guideStack "Animated effects, and devices that need the app running (many keyboards and mice), go back to their own default when the app closes."
         & $addCardBullet $guideStack "Your lighting appears about a minute after sign-in, not straight away."
-        [void]$guideStack.Children.Add((& $mkRgbDivider 7 7))
+        [void]$guideStack.Children.Add((& $mkRgbDivider 8 8))
         & $addCardHeading $guideStack "TIP" "#4ADE80"
         & $addCardBullet $guideStack "If your devices have onboard memory (Corsair Device Memory Mode, Logitech On-Board Memory Mode), save your lighting there. Then they keep it without the app."
         & $addCardBullet $guideStack "Click Test now to see the result before your next restart. It works whether RGB protector is on or off."
-        $guideCard.Child = $guideStack
+        [void]$guideOuter.Children.Add($guideStack)
+        $rgbGuideHdr.Tag = [PSCustomObject]@{ Body = $guideStack; Chev = $rgbGuideChev; Open = (-not $rgbGuideCollapse) }
+        $rgbGuideHdr.Add_MouseLeftButtonUp({
+            param($s, $e)
+            $s.Tag.Open = (-not $s.Tag.Open)
+            $s.Tag.Body.Visibility = if ($s.Tag.Open) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            $s.Tag.Chev.Text = if ($s.Tag.Open) { [string][char]0x25BE } else { [string][char]0x25B8 }
+            $e.Handled = $true
+        })
+        $guideCard.Child = $guideOuter
         [void]$panel.Children.Add($guideCard)
 
         $appsCard = & $mkRgbCard
@@ -87480,15 +91332,16 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $hit += @($ia.Exes | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }).Count
             [PSCustomObject]@{ App = $ia; Found = ($hit -gt 0) }
         }
-        $orderedInfoRows = @(@($infoRows | Where-Object { $_.Found }) + @($infoRows | Where-Object { -not $_.Found }))
-        for ($ii = 0; $ii -lt $orderedInfoRows.Count; $ii++) {
-            $ir = $orderedInfoRows[$ii]
-            $ia = $ir.App
-            if ($ii -gt 0) { [void]$otherStack.Children.Add((& $mkRgbDivider 8 8)) }
+        $foundInfoRows = @($infoRows | Where-Object { $_.Found })
+        $missingInfoRows = @($infoRows | Where-Object { -not $_.Found })
+        $addRgbInfoRow = {
+            param($HostStack, $Ir, [bool]$NeedDiv)
+            $ia = $Ir.App
+            if ($NeedDiv) { [void]$HostStack.Children.Add((& $mkRgbDivider 8 8)) }
             $infoBox = New-Object System.Windows.Controls.StackPanel
             $infoDock = New-Object System.Windows.Controls.DockPanel
             $infoDock.LastChildFill = $true
-            if ($ir.Found) {
+            if ($Ir.Found) {
                 $fdPill = New-UiPill -Text "Found on this PC" -Background "#14351F" -Foreground "#4ADE80" -Width 0
                 $fdPill.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
                 [System.Windows.Controls.DockPanel]::SetDock($fdPill, [System.Windows.Controls.Dock]::Right)
@@ -87506,7 +91359,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $infoHead.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             $nm = New-Object System.Windows.Controls.TextBlock
             $nm.Text = $ia.Name; $nm.FontSize = 13; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nm.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#FFFFFF" } else { "#B4B4C2" })); $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $nm.Foreground = (Get-CachedBrush $(if ($Ir.Found) { "#FFFFFF" } else { "#B4B4C2" })); $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$infoHead.Children.Add($nm)
             $kc = $kindColors[$ia.Kind]
             $kp = New-UiPill -Text $ia.Kind -Background $kc.Bg -Foreground $kc.Fg -Width 0
@@ -87515,11 +91368,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             [void]$infoDock.Children.Add($infoHead)
             [void]$infoBox.Children.Add($infoDock)
             $why = New-Object System.Windows.Controls.TextBlock
-            $why.Text = $ia.Text; $why.TextWrapping = [System.Windows.TextWrapping]::Wrap; $why.FontSize = 11.5; $why.LineHeight = 16.5
-            $why.Foreground = (Get-CachedBrush $(if ($ir.Found) { "#D4D4D8" } else { "#9CA3AF" })); $why.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+            $why.Text = $ia.Text; $why.TextWrapping = [System.Windows.TextWrapping]::Wrap; $why.FontSize = 11.5; $why.LineHeight = 18
+            $why.Foreground = (Get-CachedBrush $(if ($Ir.Found) { "#D4D4D8" } else { "#9CA3AF" })); $why.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
             [void]$infoBox.Children.Add($why)
             # Opt-in block for an app ZeroHook leaves alone by default (NZXT CAM)
-            if ($ia.OptKey -and $ir.Found) {
+            if ($ia.OptKey -and $Ir.Found) {
                 $optChk = New-Object System.Windows.Controls.CheckBox
                 $optChk.Content = $OptionalBlockCategories[$ia.OptKey].Label
                 $optChk.IsChecked = [bool](Get-OptionalCategoryEnabled $ia.OptKey)
@@ -87549,7 +91402,35 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 })
                 [void]$infoBox.Children.Add($optChk)
             }
-            [void]$otherStack.Children.Add($infoBox)
+            [void]$HostStack.Children.Add($infoBox)
+        }
+        for ($ii = 0; $ii -lt $foundInfoRows.Count; $ii++) {
+            & $addRgbInfoRow $otherStack $foundInfoRows[$ii] ($ii -gt 0)
+        }
+        if ($missingInfoRows.Count -gt 0) {
+            $rgbMissBtn = New-Object System.Windows.Controls.Button
+            $rgbMissShow = "Show $($missingInfoRows.Count) apps not found on this PC $([string][char]0x25BE)"
+            $rgbMissHide = "Hide apps not found on this PC $([string][char]0x25B4)"
+            $rgbMissBtn.Content = $rgbMissShow
+            $rgbMissBtn.Height = 26; $rgbMissBtn.FontSize = 11.5; $rgbMissBtn.Padding = [System.Windows.Thickness]::new(10, 0, 10, 0)
+            $rgbMissBtn.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+            $rgbMissBtn.Margin = [System.Windows.Thickness]::new(0, $(if ($foundInfoRows.Count -gt 0) { 10 } else { 2 }), 0, 0)
+            $rgbMissBtn.Background = (Get-CachedBrush "#14141C"); $rgbMissBtn.BorderBrush = (Get-CachedBrush "#2D2D3A"); $rgbMissBtn.Foreground = (Get-CachedBrush "#BAE6FD")
+            $rgbMissStack = New-Object System.Windows.Controls.StackPanel
+            $rgbMissStack.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+            $rgbMissStack.Visibility = [System.Windows.Visibility]::Collapsed
+            for ($mi = 0; $mi -lt $missingInfoRows.Count; $mi++) {
+                & $addRgbInfoRow $rgbMissStack $missingInfoRows[$mi] ($mi -gt 0)
+            }
+            $rgbMissBtn.Tag = [PSCustomObject]@{ Stack = $rgbMissStack; Open = $false; ShowText = $rgbMissShow; HideText = $rgbMissHide }
+            $rgbMissBtn.Add_Click({
+                param($s)
+                $s.Tag.Open = (-not $s.Tag.Open)
+                $s.Tag.Stack.Visibility = if ($s.Tag.Open) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+                $s.Content = if ($s.Tag.Open) { $s.Tag.HideText } else { $s.Tag.ShowText }
+            })
+            [void]$otherStack.Children.Add($rgbMissBtn)
+            [void]$otherStack.Children.Add($rgbMissStack)
         }
         $otherCard.Child = $otherStack
         [void]$panel.Children.Add($otherCard)
@@ -87782,10 +91663,10 @@ function New-DefenderCompactPill {
         [string]$Background,
         [string]$Foreground
     )
-    $pill = New-Object System.Windows.Controls.Border
-    $pill.CornerRadius = New-Object System.Windows.CornerRadius(4)
-    $pill.Padding = New-Object System.Windows.Thickness(6, 1, 6, 1)
-    $pill.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+    $pill = [System.Windows.Controls.Border]::new()
+    $pill.CornerRadius = if ($null -ne $Script:Cr4) { $Script:Cr4 } else { [System.Windows.CornerRadius]::new(4) }
+    $pill.Padding = [System.Windows.Thickness]::new(6, 1, 6, 1)
+    $pill.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
     $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $pill.Background = Get-CachedBrush $Background
     $borderHex = switch ($Background.ToUpperInvariant()) {
@@ -87800,8 +91681,8 @@ function New-DefenderCompactPill {
         default   { "#3D3D4C" }
     }
     $pill.BorderBrush = Get-CachedBrush $borderHex
-    $pill.BorderThickness = New-Object System.Windows.Thickness(1)
-    $lbl = New-Object System.Windows.Controls.TextBlock
+    $pill.BorderThickness = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $lbl = [System.Windows.Controls.TextBlock]::new()
     $lbl.Text = $Text
     $lbl.FontSize = 10
     $lbl.FontWeight = [System.Windows.FontWeights]::Bold
@@ -87811,13 +91692,13 @@ function New-DefenderCompactPill {
 }
 
 function New-DefenderRowBorder {
-    $b = New-Object System.Windows.Controls.Border
+    $b = [System.Windows.Controls.Border]::new()
     $b.Background = Get-CachedBrush "#08080C"
     $b.BorderBrush = Get-CachedBrush "#2D2D3A"
-    $b.BorderThickness = New-Object System.Windows.Thickness(1)
-    $b.CornerRadius = New-Object System.Windows.CornerRadius(8)
-    $b.Padding = New-Object System.Windows.Thickness(10, 7, 10, 7)
-    $b.Margin = New-Object System.Windows.Thickness(0, 0, 6, 6)
+    $b.BorderThickness = if ($null -ne $Script:Th1) { $Script:Th1 } else { [System.Windows.Thickness]::new(1) }
+    $b.CornerRadius = if ($null -ne $Script:Cr8) { $Script:Cr8 } else { [System.Windows.CornerRadius]::new(8) }
+    $b.Padding = [System.Windows.Thickness]::new(10, 7, 10, 7)
+    $b.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
     return $b
 }
 
@@ -87826,7 +91707,7 @@ function Get-DefenderGamesInFolders {
     param([string[]]$FolderPaths)
     $roots = @($FolderPaths | ForEach-Object { Normalize-DefenderPath $_ } | Where-Object { $_ })
     $found = [System.Collections.Generic.List[object]]::new()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($g in @($Script:DetectedStoreGames)) {
         if (-not $g -or [string]::IsNullOrWhiteSpace($g.InstallPath)) { continue }
         $gp = Normalize-DefenderPath $g.InstallPath
@@ -88400,28 +92281,38 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock Text="Exclude game executables" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
             <TextBlock Text="Tick the games whose executable (.exe) you want excluded. Windows Defender then doesn't scan the files that game opens while it runs, also outside its folder, such as shader caches and saved games."
-                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
             <TextBlock Text="Each game is listed with its most likely executable. For a different one, use that game's Executables button. Defender no longer checks what an excluded game opens, so for security only tick games you trust and play now."
-                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
         </StackPanel>
-        <WrapPanel x:Name="GexPresetPanel" Grid.Row="1" Margin="0,0,0,4">
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <TextBox x:Name="TxtGexSearch" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
+                     ToolTip="Filter games by name, store or .exe path (Ctrl+F)"/>
+            <TextBlock x:Name="TxtGexSearchHint" Text="Search games or executables..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
+            <Button x:Name="BtnGexSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
+        </Grid>
+        <WrapPanel x:Name="GexPresetPanel" Grid.Row="2" Margin="0,0,0,4">
             <TextBlock Text="Quick select:" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,6"/>
         </WrapPanel>
-        <Border Grid.Row="2" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
+        <Border Grid.Row="3" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel x:Name="GexListPanel"/>
+                <StackPanel>
+                    <StackPanel x:Name="GexListPanel"/>
+                    <TextBlock x:Name="TxtGexEmpty" Text="No games match your search." Foreground="#B4B4C2" FontSize="12.5" Margin="8,12,8,8" Visibility="Collapsed"/>
+                </StackPanel>
             </ScrollViewer>
         </Border>
-        <CheckBox x:Name="ChkGexAlsoFile" Grid.Row="3" Content="Also exclude the ticked .exe files themselves (not needed when the game's folder is excluded)"
+        <CheckBox x:Name="ChkGexAlsoFile" Grid.Row="4" Content="Also exclude the ticked .exe files themselves (not needed when the game's folder is excluded)"
                   FontSize="12" Foreground="#D4D4D8" Margin="2,10,0,0"/>
-        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="False">
+        <DockPanel Grid.Row="5" Margin="0,12,0,0" LastChildFill="False">
             <Button x:Name="BtnGexCancel" DockPanel.Dock="Right" Content="Cancel" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" IsCancel="True"/>
             <Button x:Name="BtnGexApply" DockPanel.Dock="Right" Content="Exclude ticked" Height="32" MinWidth="88" Padding="18,4" Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC" FontWeight="SemiBold"/>
             <Button x:Name="BtnGexUntick" Content="Untick all" Height="28" Padding="10,0" FontSize="12"/>
@@ -88441,50 +92332,63 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $btnApply    = $win.FindName("BtnGexApply")
     $txtCount    = $win.FindName("TxtGexCount")
     $chkAlsoFile = $win.FindName("ChkGexAlsoFile")
+    $txtGexSearch = $win.FindName("TxtGexSearch")
+    $txtGexHint   = $win.FindName("TxtGexSearchHint")
+    $btnGexClear  = $win.FindName("BtnGexSearchClear")
+    $txtGexEmpty  = $win.FindName("TxtGexEmpty")
     $chkAlsoFile.IsChecked = [bool]$ChkDefAlsoExcludeFile.IsChecked
-    # Only the games that can be ticked get a row object
+    # Only the games that can be ticked get a row object; $allGexRows tracks every rendered row for search filtering
     $rows = [System.Collections.Generic.List[object]]::new()
+    $allGexRows = [System.Collections.Generic.List[object]]::new()
     $chosen = [PSCustomObject]@{ Items = @(); AlsoFile = $false }
 
     $updateCount = {
-        $ticked = @($rows | Where-Object { $_.Check.IsChecked }).Count
+        $ticked = 0
+        foreach ($r in $rows) { if ($r.Check.IsChecked) { $ticked++ } }
         $btnApply.Content = if ($ticked -gt 0) { "Exclude ticked ($ticked)" } else { "Exclude ticked" }
         $btnApply.IsEnabled = ($ticked -gt 0)
         $txtCount.Text = "$ticked of $($rows.Count) ticked"
     }
+    $listPanel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        if ($e.OriginalSource -is [System.Windows.Controls.CheckBox]) { & $updateCount }
+    })
 
     $sections = @(
         [PSCustomObject]@{ Group = 0; Title = "NOT EXCLUDED YET"; Color = "#38BDF8" },
         [PSCustomObject]@{ Group = 1; Title = "EXECUTABLE ALREADY EXCLUDED"; Color = "#4ADE80" },
         [PSCustomObject]@{ Group = 2; Title = "NO EXECUTABLE FOUND"; Color = "#B4B4C2" }
     )
+    $gexWhtBr = Get-CachedBrush "#FFFFFF"; $gexMutBr = Get-CachedBrush "#B4B4C2"; $gexPathM = [System.Windows.Thickness]::new(0, 2, 0, 0)
     foreach ($section in $sections) {
         $sectionEntries = @($entries | Where-Object { $_.Group -eq $section.Group } | Sort-Object Name)
         if ($sectionEntries.Count -eq 0) { continue }
-        [void]$listPanel.Children.Add((New-UiText -Text "$($section.Title) ($($sectionEntries.Count))" -Color $section.Color -Size 11 -Bold -Margin "2,6,0,6"))
+        $gexHdr = New-UiText -Text "$($section.Title) ($($sectionEntries.Count))" -Color $section.Color -Size 11 -Bold -Margin "2,6,0,6"
+        $gexHdr.Tag = "__DEF_SEC__"
+        [void]$listPanel.Children.Add($gexHdr)
         foreach ($entry in $sectionEntries) {
             $rowBorder = New-DefenderRowBorder
-            $chk = New-Object System.Windows.Controls.CheckBox
+            $chk = [System.Windows.Controls.CheckBox]::new()
             $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $info = New-Object System.Windows.Controls.StackPanel
-            $pills = New-Object System.Windows.Controls.WrapPanel
+            $info = [System.Windows.Controls.StackPanel]::new()
+            $pills = [System.Windows.Controls.WrapPanel]::new()
             [void]$pills.Children.Add((New-DefenderCompactPill ([string]$entry.Store).ToUpperInvariant() "#17171F" "#D4D4D8"))
             if ($entry.Group -eq 1) { [void]$pills.Children.Add((New-DefenderCompactPill "EXE EXCLUDED" "#14351F" "#4ADE80")) }
             if ($entry.FolderExcluded) { [void]$pills.Children.Add((New-DefenderCompactPill "FOLDER EXCLUDED" "#0D1722" "#BAE6FD")) }
-            $nameTb = New-Object System.Windows.Controls.TextBlock
+            $nameTb = [System.Windows.Controls.TextBlock]::new()
             $nameTb.Text = $entry.Name
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
+            $nameTb.Foreground = $gexWhtBr
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$pills.Children.Add($nameTb)
             [void]$info.Children.Add($pills)
 
-            $lineTb = New-Object System.Windows.Controls.TextBlock
+            $lineTb = [System.Windows.Controls.TextBlock]::new()
             $lineTb.FontSize = 11
-            $lineTb.Foreground = (Get-CachedBrush "#B4B4C2")
+            $lineTb.Foreground = $gexMutBr
             $lineTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-            $lineTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+            $lineTb.Margin = $gexPathM
             if ($null -ne $entry.Exe) {
                 $moreText = if ($entry.More -gt 0) { "   +$($entry.More) more .exe in this game" } else { "" }
                 $lineTb.Text = "$($entry.Exe.RelativePath)  ($($entry.Exe.SizeMB) MB)$moreText"
@@ -88497,16 +92401,55 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $chk.Content = $info
 
             if ($entry.Group -eq 0) {
-                $chk.Add_Click({ & $updateCount })
                 [void]$rows.Add([PSCustomObject]@{ Entry = $entry; Check = $chk })
             } else {
                 $chk.IsEnabled = $false
                 $chk.IsChecked = ($entry.Group -eq 1)
             }
             $rowBorder.Child = $chk
+            $gexHay = "$($entry.Name) $($entry.Store) $(if ($entry.Exe) { $entry.Exe.RelativePath + ' ' + $entry.Exe.FullPath }) $($entry.GamePath)"
+            [void]$allGexRows.Add([PSCustomObject]@{ Border = $rowBorder; SearchText = $gexHay })
             [void]$listPanel.Children.Add($rowBorder)
         }
     }
+
+    $applyGexFilter = {
+        $q = if ($txtGexSearch) { $txtGexSearch.Text.Trim() } else { "" }
+        $vis = 0
+        foreach ($gr in $allGexRows) {
+            $ok = (-not $q) -or ($gr.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+            $gr.Border.Visibility = if ($ok) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            if ($ok) { $vis++ }
+        }
+        $lastSec = $null; $secHas = $false
+        foreach ($ch in $listPanel.Children) {
+            if ($ch -is [System.Windows.Controls.TextBlock] -and $ch.Tag -eq "__DEF_SEC__") {
+                if ($lastSec) { $lastSec.Visibility = if ($secHas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+                $lastSec = $ch; $secHas = $false
+            } elseif ($ch -is [System.Windows.Controls.Border] -and $ch.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $secHas = $true
+            }
+        }
+        if ($lastSec) { $lastSec.Visibility = if ($secHas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($txtGexEmpty) { $txtGexEmpty.Visibility = if ($q -and $vis -eq 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+    }
+    if ($txtGexSearch) {
+        $txtGexSearch.Add_TextChanged({
+            $emp = [string]::IsNullOrEmpty($txtGexSearch.Text)
+            if ($txtGexHint)  { $txtGexHint.Visibility  = if ($emp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            if ($btnGexClear) { $btnGexClear.Visibility = if ($emp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+            & $applyGexFilter
+        })
+    }
+    if ($btnGexClear) { $btnGexClear.Add_Click({ if ($txtGexSearch) { $txtGexSearch.Text = ""; [void]$txtGexSearch.Focus() } }) }
+    $win.Add_PreviewKeyDown({
+        $ev = $args[1]
+        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control -and $txtGexSearch) {
+            [void]$txtGexSearch.Focus(); $txtGexSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and $txtGexSearch -and -not [string]::IsNullOrEmpty($txtGexSearch.Text)) {
+            $txtGexSearch.Text = ""; $ev.Handled = $true
+        }
+    })
 
     # Quick select: one button that ticks every game that can be ticked, left out when there is none
     if ($rows.Count -gt 0) {
@@ -88616,20 +92559,27 @@ function Show-DefenderCfgPicker {
     $policy = $false
     $sysOff = $false
     $notes = @()
-    Start-UiProgress -Text "Reading Control Flow Guard per game" -Total $toSearch.Count
-    try {
-        $done = 0
-        foreach ($g in $toSearch) {
-            Step-UiProgress -Text "Looking for game executables" -Done $done
-            $gp = Normalize-DefenderPath $g.InstallPath
-            $Script:DefenderGameExeCache[$gp.ToLowerInvariant()] = @(Get-DetectedGameExecutables -GamePath $gp)
-            $done++
-        }
+    if ($toSearch.Count -gt 0) {
+        Start-UiProgress -Text "Reading Control Flow Guard per game" -Total $toSearch.Count
+        try {
+            $done = 0
+            foreach ($g in $toSearch) {
+                Step-UiProgress -Text "Looking for game executables" -Done $done
+                $gp = Normalize-DefenderPath $g.InstallPath
+                $Script:DefenderGameExeCache[$gp.ToLowerInvariant()] = @(Get-DetectedGameExecutables -GamePath $gp)
+                $done++
+            }
+            $sec = Get-SecurityFeatureState -SkipLive
+            $policy = [bool]$sec.CfgPolicy
+            $sysOff = ([int]$sec.CfgMode -eq 2)
+            $notes = @(Get-ProgramCfgNotes)
+        } finally { Stop-UiProgress }
+    } else {
         $sec = Get-SecurityFeatureState -SkipLive
         $policy = [bool]$sec.CfgPolicy
         $sysOff = ([int]$sec.CfgMode -eq 2)
         $notes = @(Get-ProgramCfgNotes)
-    } finally { Stop-UiProgress }
+    }
 
     # Every .exe of each game; a game's most likely one (the first) is always shown, its others only when CFG isn't at
     # Windows' default for them or they are excluded as processes
@@ -88693,23 +92643,33 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock Text="Control Flow Guard (CFG) off per game" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
             <TextBlock Text="Tick a game to turn Control Flow Guard off for its .exe only, from the game's next start, without a restart. It is the entry Windows Security makes in App &amp; browser control, Exploit protection, Program settings for an exact file path, so it shows there too. Untick a game ZeroHook turned it off for to turn it back on; Restore Everything turns them all back on."
-                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
             <TextBlock Text="What to expect: about 0% difference to average FPS in most games, and slightly smoother 1% lows in a few stutter-prone DX12 games. Riot Vanguard games can't be ticked (Vanguard won't run them without CFG: error VAN 9002), and other anti-cheats might not like it either: if a game won't start or kicks you, untick it here."
                        FontSize="12" Foreground="#FBBF24" Margin="0,4,0,0" TextWrapping="Wrap"/>
         </StackPanel>
         <TextBlock x:Name="TxtCfgNotice" Grid.Row="1" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
-        <Border Grid.Row="2" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
+        <Grid Grid.Row="2" Margin="0,0,0,8">
+            <TextBox x:Name="TxtCfgSearch" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
+                     ToolTip="Filter games or programs by name or .exe path (Ctrl+F)"/>
+            <TextBlock x:Name="TxtCfgSearchHint" Text="Search games or executables..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
+            <Button x:Name="BtnCfgSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
+        </Grid>
+        <Border Grid.Row="3" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel x:Name="CfgListPanel"/>
+                <StackPanel>
+                    <StackPanel x:Name="CfgListPanel"/>
+                    <TextBlock x:Name="TxtCfgEmpty" Text="No games or programs match your search." Foreground="#B4B4C2" FontSize="12.5" Margin="8,12,8,8" Visibility="Collapsed"/>
+                </StackPanel>
             </ScrollViewer>
         </Border>
-        <DockPanel Grid.Row="3" Margin="0,12,0,0" LastChildFill="False">
+        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="False">
             <Button x:Name="BtnCfgCancel" DockPanel.Dock="Right" Content="Cancel" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" IsCancel="True"/>
             <Button x:Name="BtnCfgApply" DockPanel.Dock="Right" Content="Apply" Height="32" MinWidth="88" Padding="18,4" Background="#14351F" BorderBrush="#226B44" Foreground="#86EFAC" FontWeight="SemiBold"/>
             <Button x:Name="BtnCfgBrowse" Content="Browse .exe" Height="28" Padding="10,0" FontSize="12"
@@ -88730,6 +92690,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $btnBrowse = $win.FindName("BtnCfgBrowse")
     $txtCount  = $win.FindName("TxtCfgCount")
     $txtNotice = $win.FindName("TxtCfgNotice")
+    $txtCfgSearch = $win.FindName("TxtCfgSearch")
+    $txtCfgHint   = $win.FindName("TxtCfgSearchHint")
+    $btnCfgClear  = $win.FindName("BtnCfgSearchClear")
+    $txtCfgEmpty  = $win.FindName("TxtCfgEmpty")
     # $rows: the rows whose box can be clicked; $allRows also has the ones that are only shown
     $rows = [System.Collections.Generic.List[object]]::new()
     $allRows = [System.Collections.Generic.List[object]]::new()
@@ -88748,8 +92712,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
 
     $updateCount = {
-        $offN = @($rows | Where-Object { $_.State -eq "Default" -and $_.Check.IsChecked }).Count
-        $onN = @($rows | Where-Object { $_.State -eq "ByZeroHook" -and -not $_.Check.IsChecked }).Count
+        $offN = 0; $onN = 0
+        foreach ($r in $rows) {
+            if ($r.State -eq "Default" -and $r.Check.IsChecked) { $offN++ }
+            elseif ($r.State -eq "ByZeroHook" -and -not $r.Check.IsChecked) { $onN++ }
+        }
         $btnApply.Content = if (($offN + $onN) -gt 0) { "Apply ($($offN + $onN))" } else { "Apply" }
         $btnApply.IsEnabled = (($offN + $onN) -gt 0)
         $parts = @()
@@ -88757,8 +92724,13 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         if ($onN -gt 0) { $parts += "$onN to turn back on" }
         $txtCount.Text = if ($parts.Count -gt 0) { $parts -join ", " } else { "Nothing to change yet" }
     }
+    $listPanel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        if ($e.OriginalSource -is [System.Windows.Controls.CheckBox]) { & $updateCount }
+    })
 
     # One row: tick box, pills, the game and its .exe, and a line saying why the box can't be clicked. Returns the row.
+    $cfgWhtBr = Get-CachedBrush "#FFFFFF"; $cfgMutBr = Get-CachedBrush "#B4B4C2"; $cfgPathM = [System.Windows.Thickness]::new(0, 2, 0, 0)
     $addRow = {
         param($Cand, $St, [bool]$Tick)
         $stName = if ($St) { [string]$St.State } else { "Invalid" }
@@ -88766,10 +92738,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $canTick = ((-not $policy) -and ($stName -eq "ByZeroHook" -or ($stName -eq "Default" -and -not $anti)))
         $leaf = [System.IO.Path]::GetFileName([string]$Cand.Path)
         $rowBorder = New-DefenderRowBorder
-        $chk = New-Object System.Windows.Controls.CheckBox
+        $chk = [System.Windows.Controls.CheckBox]::new()
         $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        $info = New-Object System.Windows.Controls.StackPanel
-        $pills = New-Object System.Windows.Controls.WrapPanel
+        $info = [System.Windows.Controls.StackPanel]::new()
+        $pills = [System.Windows.Controls.WrapPanel]::new()
         if ($Cand.Store) { [void]$pills.Children.Add((New-DefenderCompactPill ([string]$Cand.Store).ToUpperInvariant() "#17171F" "#D4D4D8")) }
         $why = ""
         switch ($stName) {
@@ -88782,20 +92754,20 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         if ($anti) { [void]$pills.Children.Add((New-DefenderCompactPill "ANTI-CHEAT" "#2A2410" "#FBBF24")); $why = "An anti-cheat's own program keeps Control Flow Guard." }
         if ($St -and $stName -ne "Invalid" -and -not $St.FileExists) { [void]$pills.Children.Add((New-DefenderCompactPill "FILE NOT FOUND" "#2A2410" "#FBBF24")) }
         if ($procLookup -and $procLookup.Contains([string]$Cand.Path)) { [void]$pills.Children.Add((New-DefenderCompactPill "EXE EXCLUDED" "#14351F" "#4ADE80")) }
-        $nameTb = New-Object System.Windows.Controls.TextBlock
+        $nameTb = [System.Windows.Controls.TextBlock]::new()
         $nameTb.Text = [string]$Cand.Title
         $nameTb.FontSize = 12.5
         $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
+        $nameTb.Foreground = $cfgWhtBr
         $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$pills.Children.Add($nameTb)
         [void]$info.Children.Add($pills)
-        $lineTb = New-Object System.Windows.Controls.TextBlock
+        $lineTb = [System.Windows.Controls.TextBlock]::new()
         $lineTb.Text = [string]$Cand.Sub
         $lineTb.FontSize = 11
-        $lineTb.Foreground = (Get-CachedBrush "#B4B4C2")
+        $lineTb.Foreground = $cfgMutBr
         $lineTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-        $lineTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+        $lineTb.Margin = $cfgPathM
         $lineTb.ToolTip = (Get-UserNameDisplayText ([string]$Cand.Path))
         [void]$info.Children.Add($lineTb)
         if ($why) { [void]$info.Children.Add((New-UiText -Text $why -Color "#B4B4C2" -Size 11 -Margin "0,2,0,0")) }
@@ -88805,25 +92777,63 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $chk.IsEnabled = $canTick
         $rowBorder.Child = $chk
         [void]$listPanel.Children.Add($rowBorder)
-        $row = [PSCustomObject]@{ Path = [string]$Cand.Path; Label = [string]$Cand.Label; State = $stName; Check = $chk; Border = $rowBorder; NotGame = [bool]$Cand.NotGame }
+        $row = [PSCustomObject]@{ Path = [string]$Cand.Path; Label = [string]$Cand.Label; State = $stName; Check = $chk; Border = $rowBorder; NotGame = [bool]$Cand.NotGame; SearchText = "$($Cand.Title) $($Cand.Label) $($Cand.Store) $($Cand.Path) $($Cand.Sub)" }
         [void]$allRows.Add($row)
-        if ($canTick) {
-            $chk.Add_Click({ & $updateCount })
-            [void]$rows.Add($row)
-        }
+        if ($canTick) { [void]$rows.Add($row) }
         return $row
     }
 
     $emptyNoticeCtrl = $null
     if ($gameCands.Count -gt 0) {
         $gameCount = @($gameCands | ForEach-Object { $_.Title } | Sort-Object -Unique).Count
-        [void]$listPanel.Children.Add((New-UiText -Text "GAMES ($gameCount)" -Color "#38BDF8" -Size 11 -Bold -Margin "2,6,0,6"))
+        $cfgSec1 = New-UiText -Text "GAMES ($gameCount)" -Color "#38BDF8" -Size 11 -Bold -Margin "2,6,0,6"
+        $cfgSec1.Tag = "__DEF_SEC__"
+        [void]$listPanel.Children.Add($cfgSec1)
         foreach ($c in $gameCands) { [void](& $addRow $c $states[$c.Path] $false) }
     }
     if ($otherCands.Count -gt 0) {
-        [void]$listPanel.Children.Add((New-UiText -Text "OTHER PROGRAMS ZEROHOOK TURNED CFG OFF FOR ($($otherCands.Count))" -Color "#38BDF8" -Size 11 -Bold -Margin "2,10,0,6"))
+        $cfgSec2 = New-UiText -Text "OTHER PROGRAMS ZEROHOOK TURNED CFG OFF FOR ($($otherCands.Count))" -Color "#38BDF8" -Size 11 -Bold -Margin "2,10,0,6"
+        $cfgSec2.Tag = "__DEF_SEC__"
+        [void]$listPanel.Children.Add($cfgSec2)
         foreach ($c in $otherCands) { [void](& $addRow $c $states[$c.Path] $false) }
     }
+    $applyCfgFilter = {
+        $q = if ($txtCfgSearch) { $txtCfgSearch.Text.Trim() } else { "" }
+        $vis = 0
+        foreach ($cr in $allRows) {
+            $ok = (-not $q) -or ($cr.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+            $cr.Border.Visibility = if ($ok) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            if ($ok) { $vis++ }
+        }
+        $lastSec = $null; $secHas = $false
+        foreach ($ch in $listPanel.Children) {
+            if ($ch -is [System.Windows.Controls.TextBlock] -and $ch.Tag -eq "__DEF_SEC__") {
+                if ($lastSec) { $lastSec.Visibility = if ($secHas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+                $lastSec = $ch; $secHas = $false
+            } elseif ($ch -is [System.Windows.Controls.Border] -and $ch.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $secHas = $true
+            }
+        }
+        if ($lastSec) { $lastSec.Visibility = if ($secHas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($txtCfgEmpty) { $txtCfgEmpty.Visibility = if ($q -and $vis -eq 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+    }
+    if ($txtCfgSearch) {
+        $txtCfgSearch.Add_TextChanged({
+            $emp = [string]::IsNullOrEmpty($txtCfgSearch.Text)
+            if ($txtCfgHint)  { $txtCfgHint.Visibility  = if ($emp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            if ($btnCfgClear) { $btnCfgClear.Visibility = if ($emp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+            & $applyCfgFilter
+        })
+    }
+    if ($btnCfgClear) { $btnCfgClear.Add_Click({ if ($txtCfgSearch) { $txtCfgSearch.Text = ""; [void]$txtCfgSearch.Focus() } }) }
+    $win.Add_PreviewKeyDown({
+        $ev = $args[1]
+        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control -and $txtCfgSearch) {
+            [void]$txtCfgSearch.Focus(); $txtCfgSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and $txtCfgSearch -and -not [string]::IsNullOrEmpty($txtCfgSearch.Text)) {
+            $txtCfgSearch.Text = ""; $ev.Handled = $true
+        }
+    })
     if ($noExe -gt 0) {
         [void]$listPanel.Children.Add((New-UiText -Text "No .exe was found for $noExe game$(if ($noExe -ne 1) { 's' }) here: Browse .exe below chooses one yourself." -Color "#B4B4C2" -Size 11.5 -Margin "4,8,4,4"))
     } elseif ($allRows.Count -eq 0) {
@@ -88854,7 +92864,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 $emptyNoticeCtrl = $null
             }
             if (-not $flags.BrowseHeader) {
-                [void]$listPanel.Children.Add((New-UiText -Text "CHOSEN BY YOU" -Color "#FBBF24" -Size 11 -Bold -Margin "2,10,0,6"))
+                $cfgSec3 = New-UiText -Text "CHOSEN BY YOU" -Color "#FBBF24" -Size 11 -Bold -Margin "2,10,0,6"
+                $cfgSec3.Tag = "__DEF_SEC__"
+                [void]$listPanel.Children.Add($cfgSec3)
                 $flags.BrowseHeader = $true
             }
             $game = Get-DetectedGameForPath -FilePath $cp
@@ -88866,6 +92878,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $st = @(Get-ProgramCfgState -Paths @($cp) -Notes $notes) | Select-Object -First 1
             $last = & $addRow $cand $st ([bool]$game)
         }
+        if ($txtCfgSearch -and -not [string]::IsNullOrEmpty($txtCfgSearch.Text)) { $txtCfgSearch.Text = "" }
         & $updateCount
         if ($last) { $last.Border.BringIntoView() }
     })
@@ -88913,8 +92926,19 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             }
         }
         if (($offOk + $onOk) -gt 0) { $Script:PcHealthTabLoaded = $false }
-        Set-UiProgressWaiting -Text "Refreshing Defender tab..."
-        Refresh-DefenderExclusionsTab -Sync
+        # CFG only touches IFEO registry keys (never Defender exclusions), so refresh only CFG badges & count (0 CIM calls)
+        if ($Script:DefenderState -and $Script:DefenderState.Available) {
+            $Script:DefenderCfgOffPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            try { foreach ($cfgPath in @((Get-ProgramCfgChanges).Paths)) { if ($cfgPath) { [void]$Script:DefenderCfgOffPaths.Add([string]$cfgPath) } } } catch { }
+            $cfgOffCnt = $Script:DefenderCfgOffPaths.Count
+            $cfgOffTxt = if ($cfgOffCnt -gt 0) { "  |  CFG off for $cfgOffCnt" } else { "" }
+            $TxtDefProcSub.Text = "$($Script:DefenderState.ManagedProcessCount) added by ZeroHook$cfgOffTxt"
+            $TxtDefProcSub.ToolTip = if ($cfgOffCnt -gt 0) { "Control Flow Guard (CFG) is off for $cfgOffCnt program$(if ($cfgOffCnt -ne 1) { 's' }) ZeroHook turned it off for: CFG off per game above the installed games lists them." } else { $null }
+            Render-DefenderActivePanel
+        } else {
+            Set-UiProgressWaiting -Text "Refreshing Defender tab..."
+            Refresh-DefenderExclusionsTab -Sync
+        }
         $what = ""
         if ($offOk -gt 0 -and $onOk -gt 0) { $what = "off for $offOk executable$(if ($offOk -ne 1) { 's' }) and back on for $onOk" }
         elseif ($offOk -gt 0) { $what = "off for $offOk executable$(if ($offOk -ne 1) { 's' })" }
@@ -89356,6 +93380,37 @@ function Render-DefenderGamesPanel {
         return
     }
 
+    if (-not $Script:DefGamesClickWired -or $Script:DefGamesClickWired -ne $DefGamesPanel) {
+        $Script:DefGamesClickWired = $DefGamesPanel
+        $DefGamesPanel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+            param($s, $e)
+            $btn = $e.OriginalSource
+            while ($btn -and -not ($btn -is [System.Windows.Controls.Button])) {
+                $btn = [System.Windows.Media.VisualTreeHelper]::GetParent($btn)
+            }
+            if (-not $btn -or -not $btn.Tag -or -not $btn.Tag.PSObject.Properties['DefAction']) { return }
+            $tg = $btn.Tag
+            $e.Handled = $true
+            switch ($tg.DefAction) {
+                "RemoveLib" {
+                    Invoke-UiAction "Remove Defender library exclusion" { Invoke-DefenderRemoveAction -Kind "Path" -Value $tg.Path -ManagedByZeroHook:$tg.Managed }
+                }
+                "AddLib" {
+                    Invoke-UiAction "Exclude game library in Defender" { Invoke-DefenderAddFolderAction -FolderPath $tg.Path -Label $tg.Name -WithGameExecutables }
+                }
+                "GameExes" {
+                    Invoke-UiAction "Choose game executables for Defender" { Show-GameExecutablesWindow -GameName $tg.Name -GamePath $tg.Path }
+                }
+                "RemoveGame" {
+                    Invoke-UiAction "Remove Defender game folder exclusion" { Invoke-DefenderRemoveAction -Kind "Path" -Value $tg.Path -ManagedByZeroHook:$tg.Managed }
+                }
+                "AddGame" {
+                    Invoke-UiAction "Exclude game folder in Defender" { Invoke-DefenderAddFolderAction -FolderPath $tg.Path -Label $tg.Name -WithGameExecutables }
+                }
+            }
+        })
+    }
+
     $DefGamesPanel.Children.Clear()
     $Script:DefGamesUiCache = $null
 
@@ -89514,63 +93569,56 @@ function Render-DefenderGamesPanel {
         [void]$libHead.Children.Add($libHdrTxt)
         [void]$DefGamesPanel.Children.Add($libHead)
 
+        $defLibBtnPad = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $defInfoM     = [System.Windows.Thickness]::new(0, 0, 10, 0)
+        $defPathM     = [System.Windows.Thickness]::new(0, 2, 0, 0)
+        $defRedBr     = Get-CachedBrush "#F87171"; $defGrnBr = Get-CachedBrush "#4ADE80"
+        $defWhtBr     = Get-CachedBrush "#FFFFFF"; $defMutBr = Get-CachedBrush "#B4B4C2"
         foreach ($lib in $libs) {
             $isDirect = ($canModify -and $state.PathLookup.Contains($lib.Path))
             $coveredBy = if ($canModify -and -not $isDirect) { Test-DefenderPathCoveredByParent -TargetPath $lib.Path -PathLookup $state.PathLookup } else { "" }
 
             $row = New-DefenderRowBorder
-            $dp = New-Object System.Windows.Controls.DockPanel
+            $dp = [System.Windows.Controls.DockPanel]::new()
 
-            $btn = New-Object System.Windows.Controls.Button
-            $btn.Height = 26; $btn.FontSize = 11.5; $btn.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+            $btn = [System.Windows.Controls.Button]::new()
+            $btn.Height = 26; $btn.FontSize = 11.5; $btn.Padding = $defLibBtnPad
             $btn.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [System.Windows.Controls.DockPanel]::SetDock($btn, [System.Windows.Controls.Dock]::Right)
             if (-not $canModify) {
                 $btn.Content = "Unavailable"; $btn.IsEnabled = $false
             } elseif ($isDirect) {
                 $isManaged = $managedPathSet.Contains($lib.Path)
-                $btn.Content = "Remove"; $btn.Foreground = (Get-CachedBrush "#F87171")
-                $btn.Tag = [PSCustomObject]@{ Path = $lib.Path; Managed = $isManaged }
-                $btn.Add_Click({
-                    param($clicked)
-                    Invoke-UiAction "Remove Defender library exclusion" {
-                        Invoke-DefenderRemoveAction -Kind "Path" -Value $clicked.Tag.Path -ManagedByZeroHook:$clicked.Tag.Managed
-                    }
-                })
+                $btn.Content = "Remove"; $btn.Foreground = $defRedBr
+                $btn.Tag = [PSCustomObject]@{ DefAction = "RemoveLib"; Path = $lib.Path; Managed = $isManaged }
             } elseif ($coveredBy) {
                 $btn.Content = "Excluded"; $btn.IsEnabled = $false; $btn.ToolTip = "Already excluded: it is inside $(Get-UserNameDisplayText $coveredBy)"
                 [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($btn, $true)
             } else {
-                $btn.Content = "+ Exclude Folder"; $btn.Foreground = (Get-CachedBrush "#4ADE80")
-                $btn.Tag = $lib
-                $btn.Add_Click({
-                    param($clicked)
-                    Invoke-UiAction "Exclude game library in Defender" {
-                        Invoke-DefenderAddFolderAction -FolderPath $clicked.Tag.Path -Label $clicked.Tag.Name -WithGameExecutables
-                    }
-                })
+                $btn.Content = "+ Exclude Folder"; $btn.Foreground = $defGrnBr
+                $btn.Tag = [PSCustomObject]@{ DefAction = "AddLib"; Path = $lib.Path; Name = $lib.Name }
             }
             [void]$dp.Children.Add($btn)
 
-            $info = New-Object System.Windows.Controls.StackPanel
-            $info.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-            $top = New-Object System.Windows.Controls.WrapPanel
+            $info = [System.Windows.Controls.StackPanel]::new()
+            $info.Margin = $defInfoM
+            $top = [System.Windows.Controls.WrapPanel]::new()
             [void]$top.Children.Add((New-DefenderCompactPill "LIBRARY" "#17171F" "#D4D4D8"))
             if ($isDirect) { [void]$top.Children.Add((New-DefenderCompactPill "EXCLUDED" "#14351F" "#4ADE80")) }
             elseif ($coveredBy) { [void]$top.Children.Add((New-DefenderCompactPill "IN EXCLUDED FOLDER" "#0D1722" "#BAE6FD")) }
-            $titleTb = New-Object System.Windows.Controls.TextBlock
+            $titleTb = [System.Windows.Controls.TextBlock]::new()
             $gameWord = if ($lib.GameCount -eq 1) { "1 game" } else { "$($lib.GameCount) games" }
             $titleTb.Text = "$($lib.Name)  ($gameWord)"
-            $titleTb.FontSize = 12.5; $titleTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $titleTb.Foreground = (Get-CachedBrush "#FFFFFF")
+            $titleTb.FontSize = 12.5; $titleTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $titleTb.Foreground = $defWhtBr
             $titleTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($titleTb)
             [void]$info.Children.Add($top)
 
-            $pathTb = New-Object System.Windows.Controls.TextBlock
-            $pathTb.FontSize = 11; $pathTb.Foreground = (Get-CachedBrush "#B4B4C2")
+            $pathTb = [System.Windows.Controls.TextBlock]::new()
+            $pathTb.FontSize = 11; $pathTb.Foreground = $defMutBr
             $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             Set-UserNameText -TextBlock $pathTb -Text $lib.Path -WithToolTip
-            $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+            $pathTb.Margin = $defPathM
             [void]$info.Children.Add($pathTb)
 
             [void]$dp.Children.Add($info)
@@ -89650,6 +93698,14 @@ function Render-DefenderGamesPanel {
     [void]$DefGamesPanel.Children.Add($gamesHead)
 
     if ($validGames.Count -gt 0) {
+        $defGmBtnPad = [System.Windows.Thickness]::new(9, 0, 9, 0)
+        $defGmBtnM   = [System.Windows.Thickness]::new(0, 0, 6, 0)
+        $defGmInfoM  = [System.Windows.Thickness]::new(0, 0, 10, 0)
+        $defGmPathM  = [System.Windows.Thickness]::new(0, 2, 0, 0)
+        $defBr226B   = Get-CachedBrush "#226B44"; $defFg86EF = Get-CachedBrush "#86EFAC"
+        $defBg0D17   = Get-CachedBrush "#0D1722"; $defBr1E43 = Get-CachedBrush "#1E4361"; $defFgBAE6 = Get-CachedBrush "#BAE6FD"
+        $defFgRed    = Get-CachedBrush "#F87171"; $defFgGrn  = Get-CachedBrush "#4ADE80"
+        $defFgWht    = Get-CachedBrush "#FFFFFF"; $defFgMut  = Get-CachedBrush "#B4B4C2"
 
         foreach ($g in $validGames) {
             $gp = Normalize-DefenderPath $g.InstallPath
@@ -89659,87 +93715,69 @@ function Render-DefenderGamesPanel {
             if ($canModify) { [void]$procCountByFolder.TryGetValue($gp, [ref]$exeCount) }
 
             $row = New-DefenderRowBorder
-            $dp = New-Object System.Windows.Controls.DockPanel
+            $dp = [System.Windows.Controls.DockPanel]::new()
 
-            $actions = New-Object System.Windows.Controls.StackPanel
+            $actions = [System.Windows.Controls.StackPanel]::new()
             $actions.Orientation = [System.Windows.Controls.Orientation]::Horizontal
             $actions.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [System.Windows.Controls.DockPanel]::SetDock($actions, [System.Windows.Controls.Dock]::Right)
 
-            $btnExes = New-Object System.Windows.Controls.Button
+            $btnExes = [System.Windows.Controls.Button]::new()
             $btnExes.Content = if ($exeCount -gt 0) { "Executables ($exeCount)" } else { "Executables" }
-            $btnExes.Height = 26; $btnExes.FontSize = 11; $btnExes.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
-            $btnExes.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+            $btnExes.Height = 26; $btnExes.FontSize = 11; $btnExes.Padding = $defGmBtnPad
+            $btnExes.Margin = $defGmBtnM
             if ($exeCount -gt 0) {
-                $btnExes.BorderBrush = (Get-CachedBrush "#226B44")
-                $btnExes.Foreground = (Get-CachedBrush "#86EFAC")
+                $btnExes.BorderBrush = $defBr226B
+                $btnExes.Foreground = $defFg86EF
             } else {
-                $btnExes.Background = (Get-CachedBrush "#0D1722")
-                $btnExes.BorderBrush = (Get-CachedBrush "#1E4361")
-                $btnExes.Foreground = (Get-CachedBrush "#BAE6FD")
+                $btnExes.Background = $defBg0D17
+                $btnExes.BorderBrush = $defBr1E43
+                $btnExes.Foreground = $defFgBAE6
             }
             $btnExes.IsEnabled = $canModify
             $btnExes.ToolTip = "Choose which of this game's .exe files to exclude"
-            $btnExes.Tag = [PSCustomObject]@{ Name = $g.Name; Path = $gp }
-            $btnExes.Add_Click({
-                param($clicked)
-                Invoke-UiAction "Choose game executables for Defender" {
-                    Show-GameExecutablesWindow -GameName $clicked.Tag.Name -GamePath $clicked.Tag.Path
-                }
-            })
+            $btnExes.Tag = [PSCustomObject]@{ DefAction = "GameExes"; Name = $g.Name; Path = $gp }
             [void]$actions.Children.Add($btnExes)
 
-            $btnFolder = New-Object System.Windows.Controls.Button
-            $btnFolder.Height = 26; $btnFolder.FontSize = 11; $btnFolder.Padding = New-Object System.Windows.Thickness(9, 0, 9, 0)
+            $btnFolder = [System.Windows.Controls.Button]::new()
+            $btnFolder.Height = 26; $btnFolder.FontSize = 11; $btnFolder.Padding = $defGmBtnPad
             if (-not $canModify) {
                 $btnFolder.Content = "Unavailable"; $btnFolder.IsEnabled = $false
             } elseif ($isDirect) {
                 $isManaged = $managedPathSet.Contains($gp)
-                $btnFolder.Content = "Remove"; $btnFolder.Foreground = (Get-CachedBrush "#F87171")
-                $btnFolder.Tag = [PSCustomObject]@{ Path = $gp; Managed = $isManaged }
-                $btnFolder.Add_Click({
-                    param($clicked)
-                    Invoke-UiAction "Remove Defender game folder exclusion" {
-                        Invoke-DefenderRemoveAction -Kind "Path" -Value $clicked.Tag.Path -ManagedByZeroHook:$clicked.Tag.Managed
-                    }
-                })
+                $btnFolder.Content = "Remove"; $btnFolder.Foreground = $defFgRed
+                $btnFolder.Tag = [PSCustomObject]@{ DefAction = "RemoveGame"; Path = $gp; Managed = $isManaged }
             } elseif ($coveredBy) {
                 $btnFolder.Content = "Excluded"; $btnFolder.IsEnabled = $false; $btnFolder.ToolTip = "Already excluded: it is inside $(Get-UserNameDisplayText $coveredBy)"
                 [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($btnFolder, $true)
             } else {
-                $btnFolder.Content = "+ Folder"; $btnFolder.Foreground = (Get-CachedBrush "#4ADE80")
+                $btnFolder.Content = "+ Folder"; $btnFolder.Foreground = $defFgGrn
                 $btnFolder.ToolTip = "Exclude this game's install folder in Windows Defender"
-                $btnFolder.Tag = [PSCustomObject]@{ Name = $g.Name; Path = $gp }
-                $btnFolder.Add_Click({
-                    param($clicked)
-                    Invoke-UiAction "Exclude game folder in Defender" {
-                        Invoke-DefenderAddFolderAction -FolderPath $clicked.Tag.Path -Label $clicked.Tag.Name -WithGameExecutables
-                    }
-                })
+                $btnFolder.Tag = [PSCustomObject]@{ DefAction = "AddGame"; Name = $g.Name; Path = $gp }
             }
             [void]$actions.Children.Add($btnFolder)
             [void]$dp.Children.Add($actions)
 
-            $info = New-Object System.Windows.Controls.StackPanel
-            $info.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-            $top = New-Object System.Windows.Controls.WrapPanel
+            $info = [System.Windows.Controls.StackPanel]::new()
+            $info.Margin = $defGmInfoM
+            $top = [System.Windows.Controls.WrapPanel]::new()
             [void]$top.Children.Add((New-DefenderCompactPill ([string]$g.Store).ToUpperInvariant() "#17171F" "#D4D4D8"))
             if ($isDirect) { [void]$top.Children.Add((New-DefenderCompactPill "EXCLUDED" "#14351F" "#4ADE80")) }
             elseif ($coveredBy) { [void]$top.Children.Add((New-DefenderCompactPill "IN EXCLUDED FOLDER" "#0D1722" "#BAE6FD")) }
             if ($exeCount -gt 0) { [void]$top.Children.Add((New-DefenderCompactPill "$exeCount EXE" "#14351F" "#4ADE80")) }
 
-            $nameTb = New-Object System.Windows.Controls.TextBlock
+            $nameTb = [System.Windows.Controls.TextBlock]::new()
             $nameTb.Text = $g.Name
-            $nameTb.FontSize = 12.5; $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
+            $nameTb.FontSize = 12.5; $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $nameTb.Foreground = $defFgWht
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$top.Children.Add($nameTb)
             [void]$info.Children.Add($top)
 
-            $pathTb = New-Object System.Windows.Controls.TextBlock
-            $pathTb.FontSize = 11; $pathTb.Foreground = (Get-CachedBrush "#B4B4C2")
+            $pathTb = [System.Windows.Controls.TextBlock]::new()
+            $pathTb.FontSize = 11; $pathTb.Foreground = $defFgMut
             $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             Set-UserNameText -TextBlock $pathTb -Text $gp -WithToolTip
-            $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+            $pathTb.Margin = $defGmPathM
             [void]$info.Children.Add($pathTb)
 
             [void]$dp.Children.Add($info)
@@ -89821,6 +93859,24 @@ function Render-DefenderActivePanel {
         return
     }
 
+    if (-not $Script:DefActiveClickWired -or $Script:DefActiveClickWired -ne $DefActivePanel) {
+        $Script:DefActiveClickWired = $DefActivePanel
+        $DefActivePanel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+            param($s, $e)
+            $btn = $e.OriginalSource
+            while ($btn -and -not ($btn -is [System.Windows.Controls.Button])) {
+                $btn = [System.Windows.Media.VisualTreeHelper]::GetParent($btn)
+            }
+            if (-not $btn -or -not $btn.Tag) { return }
+            $t = $btn.Tag
+            if (-not $t.PSObject.Properties['DefenderKind']) { return }
+            $e.Handled = $true
+            Invoke-UiAction "Remove Windows Defender exclusion" {
+                Invoke-DefenderRemoveAction -Kind $t.DefenderKind -Value $t.Normalized -ManagedByZeroHook:([bool]$t.ManagedByZeroHook)
+            }
+        })
+    }
+
     $DefActivePanel.Children.Clear()
     $Script:DefActiveUiCache = $null
 
@@ -89837,29 +93893,26 @@ function Render-DefenderActivePanel {
     foreach ($pr in @($state.Processes)) { [void]$all.Add($pr) }
 
     $activeRows = [System.Collections.Generic.List[object]]::new()
+    $daBtnPad = [System.Windows.Thickness]::new(10, 0, 10, 0)
+    $daInfoM  = [System.Windows.Thickness]::new(0, 0, 10, 0)
+    $daSubM   = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    $daRedBr  = Get-CachedBrush "#F87171"; $daWhtBr = Get-CachedBrush "#FFFFFF"; $daMutBr = Get-CachedBrush "#B4B4C2"
     foreach ($item in $all) {
         $row = New-DefenderRowBorder
-        $dp = New-Object System.Windows.Controls.DockPanel
+        $dp = [System.Windows.Controls.DockPanel]::new()
 
-        $btnRem = New-Object System.Windows.Controls.Button
+        $btnRem = [System.Windows.Controls.Button]::new()
         $btnRem.Content = "Remove"
-        $btnRem.Height = 26; $btnRem.FontSize = 11; $btnRem.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
-        $btnRem.Foreground = (Get-CachedBrush "#F87171")
+        $btnRem.Height = 26; $btnRem.FontSize = 11; $btnRem.Padding = $daBtnPad
+        $btnRem.Foreground = $daRedBr
         $btnRem.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $btnRem.Tag = $item
         [System.Windows.Controls.DockPanel]::SetDock($btnRem, [System.Windows.Controls.Dock]::Right)
-        $btnRem.Add_Click({
-            param($clicked)
-            $t = $clicked.Tag
-            Invoke-UiAction "Remove Windows Defender exclusion" {
-                Invoke-DefenderRemoveAction -Kind $t.DefenderKind -Value $t.Normalized -ManagedByZeroHook:([bool]$t.ManagedByZeroHook)
-            }
-        })
         [void]$dp.Children.Add($btnRem)
 
-        $info = New-Object System.Windows.Controls.StackPanel
-        $info.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
-        $pills = New-Object System.Windows.Controls.WrapPanel
+        $info = [System.Windows.Controls.StackPanel]::new()
+        $info.Margin = $daInfoM
+        $pills = [System.Windows.Controls.WrapPanel]::new()
         switch ($item.Kind) {
             "Folder"  { [void]$pills.Children.Add((New-DefenderCompactPill "FOLDER" "#17171F" "#D4D4D8")) }
             "File"    { [void]$pills.Children.Add((New-DefenderCompactPill "FILE" "#17171F" "#D4D4D8")) }
@@ -89880,19 +93933,19 @@ function Render-DefenderActivePanel {
         $leaf = ""
         try { $leaf = [System.IO.Path]::GetFileName($item.Normalized) } catch {}
         if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = $item.Normalized }
-        $primaryTb = New-Object System.Windows.Controls.TextBlock
+        $primaryTb = [System.Windows.Controls.TextBlock]::new()
         $primaryTb.Text = (Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)
-        $primaryTb.FontSize = 12.5; $primaryTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $primaryTb.Foreground = (Get-CachedBrush "#FFFFFF")
+        $primaryTb.FontSize = 12.5; $primaryTb.FontWeight = [System.Windows.FontWeights]::SemiBold; $primaryTb.Foreground = $daWhtBr
         $primaryTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         [void]$pills.Children.Add($primaryTb)
         [void]$info.Children.Add($pills)
 
         if ($item.Normalized -ne $leaf) {
-            $subTb = New-Object System.Windows.Controls.TextBlock
-            $subTb.FontSize = 11; $subTb.Foreground = (Get-CachedBrush "#B4B4C2")
+            $subTb = [System.Windows.Controls.TextBlock]::new()
+            $subTb.FontSize = 11; $subTb.Foreground = $daMutBr
             $subTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
             Set-UserNameText -TextBlock $subTb -Text $item.Normalized -WithToolTip
-            $subTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+            $subTb.Margin = $daSubM
             [void]$info.Children.Add($subTb)
         }
 
@@ -89957,7 +94010,9 @@ function Refresh-DefenderExclusionsTab {
                 [void]$DefActivePanel.Children.Add((New-UiText -Text "Reading Windows Defender exclusions..." -Color "#B4B4C2" -Size 12.5 -Margin "6,10,6,6"))
             }
         }
+        $defCompCached = if ($Script:DefenderComputerStatusCache -and ([DateTime]::UtcNow - $Script:DefenderComputerStatusCache.Time).TotalSeconds -lt 60) { $Script:DefenderComputerStatusCache } else { $null }
         $defWork = {
+            param($cachedComp)
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $out = [PSCustomObject]@{
                 HasCmds = $false; PrefOk = $false; PrefErr = ""
@@ -89981,25 +94036,34 @@ function Refresh-DefenderExclusionsTab {
                 $out.ReadMs = [int]$sw.ElapsedMilliseconds
                 return $out
             }
-            try {
-                $wd = Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue
-                $out.DefService = if ($wd) { "$($wd.StartType)" } else { "missing" }
-                if ($wd) { try { $wd.Dispose() } catch { } }
-            } catch { }
-            try {
-                if (Get-Command -Name "Get-MpComputerStatus" -ErrorAction SilentlyContinue) {
-                    $comp = Get-MpComputerStatus -ErrorAction Stop
-                    if ($comp) {
-                        $out.CompOk = $true
-                        $out.CompRtp = [bool]$comp.RealTimeProtectionEnabled
-                        $out.CompAm  = [bool]$comp.AntivirusEnabled
-                        if ($comp.PSObject.Properties['AMRunningMode'] -and $comp.AMRunningMode) { $out.CompMode = [string]$comp.AMRunningMode }
-                        if ($comp.PSObject.Properties['IsTamperProtected'] -and $null -ne $comp.IsTamperProtected) {
-                            $out.CompTamper = if ([bool]$comp.IsTamperProtected) { "on" } else { "off" }
+            if ($null -ne $cachedComp) {
+                $out.DefService = [string]$cachedComp.DefService
+                $out.CompOk     = [bool]$cachedComp.CompOk
+                $out.CompRtp    = [bool]$cachedComp.CompRtp
+                $out.CompAm     = [bool]$cachedComp.CompAm
+                $out.CompMode   = [string]$cachedComp.CompMode
+                $out.CompTamper = [string]$cachedComp.CompTamper
+            } else {
+                try {
+                    $wd = Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue
+                    $out.DefService = if ($wd) { "$($wd.StartType)" } else { "missing" }
+                    if ($wd) { try { $wd.Dispose() } catch { } }
+                } catch { }
+                try {
+                    if (Get-Command -Name "Get-MpComputerStatus" -ErrorAction SilentlyContinue) {
+                        $comp = Get-MpComputerStatus -ErrorAction Stop
+                        if ($comp) {
+                            $out.CompOk = $true
+                            $out.CompRtp = [bool]$comp.RealTimeProtectionEnabled
+                            $out.CompAm  = [bool]$comp.AntivirusEnabled
+                            if ($comp.PSObject.Properties['AMRunningMode'] -and $comp.AMRunningMode) { $out.CompMode = [string]$comp.AMRunningMode }
+                            if ($comp.PSObject.Properties['IsTamperProtected'] -and $null -ne $comp.IsTamperProtected) {
+                                $out.CompTamper = if ([bool]$comp.IsTamperProtected) { "on" } else { "off" }
+                            }
                         }
                     }
-                }
-            } catch { }
+                } catch { }
+            }
             $normFn = {
                 param([string]$s)
                 if ([string]::IsNullOrWhiteSpace($s)) { return "" }
@@ -90045,11 +94109,17 @@ function Refresh-DefenderExclusionsTab {
             $out.ReadMs = [int]$sw.ElapsedMilliseconds
             return $out
         }
-        $defSt = [PSCustomObject]@{ Rescan = [bool]$RescanGames; DoneBanner = $DoneBanner; DoneBannerKind = $DoneBannerKind }
-        Start-UiAsyncJob -Slot "Defender" -Work $defWork -TimeoutMs 25000 -State $defSt -OnComplete {
+        $defSt = [PSCustomObject]@{ Rescan = [bool]$RescanGames; DoneBanner = $DoneBanner; DoneBannerKind = $DoneBannerKind; UsedCompCache = ($null -ne $defCompCached) }
+        Start-UiAsyncJob -Slot "Defender" -Work $defWork -ArgumentList @($defCompCached) -TimeoutMs 25000 -State $defSt -OnComplete {
             param($rawRes, $st)
             if ($Script:WindowClosed) { return }
             $resObj = if ($rawRes -is [array]) { $rawRes | Select-Object -Last 1 } else { $rawRes }
+            if ($resObj -and $resObj.PrefOk -and -not $st.UsedCompCache) {
+                $Script:DefenderComputerStatusCache = [PSCustomObject]@{
+                    DefService = [string]$resObj.DefService; CompOk = [bool]$resObj.CompOk; CompRtp = [bool]$resObj.CompRtp
+                    CompAm = [bool]$resObj.CompAm; CompMode = [string]$resObj.CompMode; CompTamper = [string]$resObj.CompTamper; Time = [DateTime]::UtcNow
+                }
+            }
             $Script:DefenderInitialLoading = $false
             Refresh-DefenderExclusionsTab -RescanGames:([bool]$st.Rescan) -PreloadedRaw $resObj -DoneBanner ([string]$st.DoneBanner) -DoneBannerKind ([string]$st.DoneBannerKind)
         } -OnError {
@@ -90151,23 +94221,33 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock Text="Remove selected exclusions" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
             <TextBlock Text="Tick the Windows Defender exclusions to remove. The ones with a ZeroHook badge were added through ZeroHook. The others were added by you or another program."
-                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                       FontSize="12" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
         </StackPanel>
-        <WrapPanel x:Name="RemPresetPanel" Grid.Row="1" Margin="0,0,0,4">
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <TextBox x:Name="TxtRemSearch" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
+                     ToolTip="Filter exclusions by folder, file or executable name (Ctrl+F)"/>
+            <TextBlock x:Name="TxtRemSearchHint" Text="Search exclusions..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
+            <Button x:Name="BtnRemSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
+        </Grid>
+        <WrapPanel x:Name="RemPresetPanel" Grid.Row="2" Margin="0,0,0,4">
             <TextBlock Text="Quick select:" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,6"/>
         </WrapPanel>
-        <Border Grid.Row="2" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
+        <Border Grid.Row="3" Background="#0F0F14" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="8">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel x:Name="RemListPanel"/>
+                <StackPanel>
+                    <StackPanel x:Name="RemListPanel"/>
+                    <TextBlock x:Name="TxtRemEmpty" Text="No exclusions match your search." Foreground="#B4B4C2" FontSize="12.5" Margin="8,12,8,8" Visibility="Collapsed"/>
+                </StackPanel>
             </ScrollViewer>
         </Border>
-        <DockPanel Grid.Row="3" Margin="0,12,0,0" LastChildFill="False">
+        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="False">
             <Button x:Name="BtnRemCancel" DockPanel.Dock="Right" Content="Cancel" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0" IsCancel="True"/>
             <Button x:Name="BtnRemApply" DockPanel.Dock="Right" Content="Remove selected" Height="32" MinWidth="88" Padding="18,4" Foreground="#F87171" BorderBrush="#7F1D1D" FontWeight="SemiBold"/>
             <Button x:Name="BtnRemUntick" Content="Untick all" Height="28" Padding="10,0" FontSize="12"/>
@@ -90186,29 +94266,41 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $presetPanel = $win.FindName("RemPresetPanel")
     $btnApply    = $win.FindName("BtnRemApply")
     $txtCount    = $win.FindName("TxtRemCount")
+    $txtRemSearch = $win.FindName("TxtRemSearch")
+    $txtRemHint   = $win.FindName("TxtRemSearchHint")
+    $btnRemClear  = $win.FindName("BtnRemSearchClear")
+    $txtRemEmpty  = $win.FindName("TxtRemEmpty")
     $rows = [System.Collections.Generic.List[object]]::new()
     $chosen = [PSCustomObject]@{ Items = @() }
 
     $updateCount = {
-        $ticked = @($rows | Where-Object { $_.Check.IsChecked }).Count
+        $ticked = 0
+        foreach ($r in $rows) { if ($r.Check.IsChecked) { $ticked++ } }
         $btnApply.Content = if ($ticked -gt 0) { "Remove selected ($ticked)" } else { "Remove selected" }
         $btnApply.IsEnabled = ($ticked -gt 0)
         $txtCount.Text = "$ticked of $($rows.Count) ticked"
     }
+    $listPanel.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        if ($e.OriginalSource -is [System.Windows.Controls.CheckBox]) { & $updateCount }
+    })
 
     $sections = @(
         [PSCustomObject]@{ Title = "ADDED THROUGH ZEROHOOK"; Color = "#4ADE80"; Items = @($allItems | Where-Object { $_.ManagedByZeroHook }) },
         [PSCustomObject]@{ Title = "ADDED BY YOU OR ANOTHER PROGRAM"; Color = "#38BDF8"; Items = @($allItems | Where-Object { -not $_.ManagedByZeroHook }) }
     )
+    $remWhtBr = Get-CachedBrush "#FFFFFF"; $remMutBr = Get-CachedBrush "#B4B4C2"; $remPathM = [System.Windows.Thickness]::new(0, 2, 0, 0)
     foreach ($section in $sections) {
         if (@($section.Items).Count -eq 0) { continue }
-        [void]$listPanel.Children.Add((New-UiText -Text "$($section.Title) ($(@($section.Items).Count))" -Color $section.Color -Size 11 -Bold -Margin "2,6,0,6"))
+        $remSec = New-UiText -Text "$($section.Title) ($(@($section.Items).Count))" -Color $section.Color -Size 11 -Bold -Margin "2,6,0,6"
+        $remSec.Tag = "__DEF_SEC__"
+        [void]$listPanel.Children.Add($remSec)
         foreach ($item in @($section.Items)) {
             $rowBorder = New-DefenderRowBorder
-            $chk = New-Object System.Windows.Controls.CheckBox
+            $chk = [System.Windows.Controls.CheckBox]::new()
             $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $info = New-Object System.Windows.Controls.StackPanel
-            $pills = New-Object System.Windows.Controls.WrapPanel
+            $info = [System.Windows.Controls.StackPanel]::new()
+            $pills = [System.Windows.Controls.WrapPanel]::new()
             switch ($item.Kind) {
                 "Folder"  { [void]$pills.Children.Add((New-DefenderCompactPill "FOLDER" "#17171F" "#D4D4D8")) }
                 "File"    { [void]$pills.Children.Add((New-DefenderCompactPill "FILE" "#17171F" "#D4D4D8")) }
@@ -90220,31 +94312,69 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $leaf = ""
             try { $leaf = [System.IO.Path]::GetFileName($item.Normalized) } catch {}
             if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = $item.Normalized }
-            $nameTb = New-Object System.Windows.Controls.TextBlock
+            $nameTb = [System.Windows.Controls.TextBlock]::new()
             $nameTb.Text = (Get-UserNameDisplayLeaf -Path $item.Normalized -Leaf $leaf)
             $nameTb.FontSize = 12.5
             $nameTb.FontWeight = [System.Windows.FontWeights]::SemiBold
-            $nameTb.Foreground = (Get-CachedBrush "#FFFFFF")
+            $nameTb.Foreground = $remWhtBr
             $nameTb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
             [void]$pills.Children.Add($nameTb)
             [void]$info.Children.Add($pills)
             if ($item.Normalized -ne $leaf) {
-                $pathTb = New-Object System.Windows.Controls.TextBlock
-                $pathTb.Text = (Get-UserNameDisplayText $item.Normalized)
+                $pathTb = [System.Windows.Controls.TextBlock]::new()
+                $dispNorm = Get-UserNameDisplayText $item.Normalized
+                $pathTb.Text = $dispNorm
                 $pathTb.FontSize = 11
-                $pathTb.Foreground = (Get-CachedBrush "#B4B4C2")
+                $pathTb.Foreground = $remMutBr
                 $pathTb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-                $pathTb.ToolTip = (Get-UserNameDisplayText $item.Normalized)
-                $pathTb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+                $pathTb.ToolTip = $dispNorm
+                $pathTb.Margin = $remPathM
                 [void]$info.Children.Add($pathTb)
             }
             $chk.Content = $info
-            $chk.Add_Click({ & $updateCount })
             $rowBorder.Child = $chk
             [void]$listPanel.Children.Add($rowBorder)
-            [void]$rows.Add([PSCustomObject]@{ Item = $item; Check = $chk })
+            [void]$rows.Add([PSCustomObject]@{ Item = $item; Check = $chk; Border = $rowBorder; SearchText = "$leaf $($item.Normalized) $($item.Kind) $(if ($item.ManagedByZeroHook) { 'ZeroHook' }) $(if (-not $item.Exists) { 'missing' })" })
         }
     }
+
+    $applyRemFilter = {
+        $q = if ($txtRemSearch) { $txtRemSearch.Text.Trim() } else { "" }
+        $vis = 0
+        foreach ($rr in $rows) {
+            $ok = (-not $q) -or ($rr.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+            $rr.Border.Visibility = if ($ok) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            if ($ok) { $vis++ }
+        }
+        $lastSec = $null; $secHas = $false
+        foreach ($ch in $listPanel.Children) {
+            if ($ch -is [System.Windows.Controls.TextBlock] -and $ch.Tag -eq "__DEF_SEC__") {
+                if ($lastSec) { $lastSec.Visibility = if ($secHas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+                $lastSec = $ch; $secHas = $false
+            } elseif ($ch -is [System.Windows.Controls.Border] -and $ch.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $secHas = $true
+            }
+        }
+        if ($lastSec) { $lastSec.Visibility = if ($secHas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($txtRemEmpty) { $txtRemEmpty.Visibility = if ($q -and $vis -eq 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+    }
+    if ($txtRemSearch) {
+        $txtRemSearch.Add_TextChanged({
+            $emp = [string]::IsNullOrEmpty($txtRemSearch.Text)
+            if ($txtRemHint)  { $txtRemHint.Visibility  = if ($emp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            if ($btnRemClear) { $btnRemClear.Visibility = if ($emp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+            & $applyRemFilter
+        })
+    }
+    if ($btnRemClear) { $btnRemClear.Add_Click({ if ($txtRemSearch) { $txtRemSearch.Text = ""; [void]$txtRemSearch.Focus() } }) }
+    $win.Add_PreviewKeyDown({
+        $ev = $args[1]
+        if ($ev.Key -eq [System.Windows.Input.Key]::F -and [System.Windows.Input.Keyboard]::Modifiers -eq [System.Windows.Input.ModifierKeys]::Control -and $txtRemSearch) {
+            [void]$txtRemSearch.Focus(); $txtRemSearch.SelectAll(); $ev.Handled = $true
+        } elseif ($ev.Key -eq [System.Windows.Input.Key]::Escape -and $txtRemSearch -and -not [string]::IsNullOrEmpty($txtRemSearch.Text)) {
+            $txtRemSearch.Text = ""; $ev.Handled = $true
+        }
+    })
 
     # Quick select: each button shows how many exclusions it ticks, and is left out when it would tick none.
     # "Missing on disk" skips paths on disconnected/offline drives so unplugged external SSDs stay safe.
@@ -92129,6 +96259,7 @@ function Invoke-RestoreEverything {
         }
         try { Clear-AutoRunSelectedKeys } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Clear Auto-Run selected items" -Target $SettingsFile -ErrorRecord $_ }
         try { Set-AutoRunScope -Scope "Everything" } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Reset Auto-Run scope" -Target $SettingsFile -ErrorRecord $_ }
+        try { Clear-AllAutoRunExpected } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Clear expected Auto-Run flags" -Target $SettingsFile -ErrorRecord $_ }
 
         # The power plan first: what the USB, PCIe and disk tweaks changed then goes back on the plan that is in use
         if ($planBack) {
@@ -92367,6 +96498,9 @@ function Register-AutoBlockTask {
         $who = $CurrentUser
     }
     $Script:LastAutoRunTaskName = $name
+    if ($Mode -ne "ForUser") {
+        try { Set-AutoRunExpected -Expected $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save expected Auto-Run flag" -Target $SettingsFile -ErrorRecord $_ }
+    }
     $Script:LastLauncherReapplyRegistered = $false
     $Script:LastLauncherReapplyLabels = @()
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Registered scheduled task '$name' (User=$who, Target=$(Hide-Username $targetPath), Delay=60s)." -ForceTrim
@@ -92960,6 +97094,18 @@ function Repair-AutoBlockTaskTarget {
         return
     }
     $newTarget = if ($mode -eq "ForUser") { Register-AutoBlockTask -Mode ForUser -Sid $taskInfo.ForUser -DataFolder $taskInfo.DataDir -TargetIsAdmin:$taskInfo.UserIsAdmin -Tasks $Tasks } else { Register-AutoBlockTask -Mode $mode -Tasks $Tasks }
+    # Refresh cached root tasks so Show-TaskStatus immediately sees the repaired target (never stale Target MISSING)
+    try {
+        $freshRoot = @(Get-ScheduledTask -TaskPath "\" -ErrorAction SilentlyContinue)
+        $freshAr   = @(Get-AutoRunTasks -AllTasks $freshRoot)
+        $freshOwn  = Get-AccountAutoRunTask -Tasks $freshAr
+        if ($Script:ScanData -and $Script:ScanData.Count -gt 0) {
+            $Script:ScanData.AllTasks     = $freshRoot
+            $Script:ScanData.AutoRunTasks = $freshAr
+            $Script:ScanData.Task         = $freshOwn
+        }
+        Update-AutoRunToggleButton -ExistingTask $freshOwn -Known
+    } catch { }
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Auto-Run updated: now starts $(Hide-Username $newTarget) (was $(Hide-Username $taskTarget); $reason)." -ForceTrim
     $copyDir = Hide-Username ([IO.Path]::GetDirectoryName($newTarget))
     $msg = if ($hiddenReason -and $reason -eq $hiddenReason) {
@@ -92973,13 +97119,42 @@ function Repair-AutoBlockTaskTarget {
     } elseif ($refreshOnly) {
         "Auto-Run's copy of ZeroHook in $copyDir now matches this version."
     } elseif ($reason -eq "its file no longer exists") {
-        "Auto-Run's ZeroHook file was missing, so Auto-Run was set up again. It now starts its own copy in $copyDir."
+        "Auto-Run's ZeroHook file was missing (antivirus may have quarantined it), so Auto-Run was set up again. It now starts its own copy in $copyDir."
     } elseif ($reason -like "it started ZeroHook.ps1*") {
         "Auto-Run now starts ZeroHook.exe in $copyDir instead of the ZeroHook.ps1 script."
     } else {
         "Auto-Run now starts its own copy of ZeroHook in $copyDir, a folder only admins can change. Before, it started this ZeroHook.exe directly, so another program could have replaced the file to get admin rights. Nothing else changes: keep using ZeroHook.exe as before."
     }
+    # Clear any stale [AUTO-RUN MISSING] launch banner now that Auto-Run has been repaired
+    $hadMissingNotice = $false
+    if ($Script:DashNotices) {
+        for ($ni = $Script:DashNotices.Count - 1; $ni -ge 0; $ni--) {
+            if ([string]$Script:DashNotices[$ni].Badge -eq "[AUTO-RUN MISSING]") {
+                $Script:DashNotices.RemoveAt($ni)
+                $hadMissingNotice = $true
+            }
+        }
+    }
     Add-Log -Badge "[AUTO-RUN UPDATED] " -Message $msg -BadgeColor "Green" -NoScroll -NoDiag
+    if ($reason -eq "its file no longer exists" -and $Script:DashNotices) {
+        for ($ni = $Script:DashNotices.Count - 1; $ni -ge 0; $ni--) {
+            if ([string]$Script:DashNotices[$ni].Badge -eq "[AUTO-RUN UPDATED]") {
+                $Script:DashNotices[$ni] = [PSCustomObject]@{
+                    Badge       = "[AUTO-RUN UPDATED]"
+                    Message     = $msg
+                    Color       = "Green"
+                    ActionLabel = "Protection history"
+                    ActionUri   = "windowsdefender://history/"
+                    ActionWhere = "Windows Security > Virus & threat protection > Protection history"
+                    ActionTip   = "Open Protection history in Windows Security to check whether antivirus quarantined Auto-Run (read-only)"
+                }
+                break
+            }
+        }
+    }
+    if ($hadMissingNotice -and $Script:DashViewMode -eq "Overview") {
+        try { Update-DashOverviewDisplay -PreserveScroll } catch { }
+    }
 }
 
 # The Auto-Run button: turns Auto-Run on or off for the account ZeroHook works for. Other accounts' Auto-Run tasks
@@ -93032,6 +97207,7 @@ function Invoke-ToggleTask {
                 }
                 Update-AutoRunToggleButton -ExistingTask $null -Known
                 try { Set-AutoRunOffByUser -Off $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
+                try { Set-AutoRunExpected -Expected $false } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Clear expected Auto-Run flag" -Target $SettingsFile -ErrorRecord $_ }
                 Clear-Log "ACTIVITY LOG - STARTUP TASK REMOVED"
                 foreach ($removedName in $removedNames) {
                     Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$(Hide-Username $removedName)' deleted." -BadgeColor "Yellow"
@@ -93169,7 +97345,8 @@ function Invoke-ResetLogAndFilters {
     }
     Set-DashViewMode -Mode "Overview"
     Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Reset log & filters to ALL APPS / ALL."
-    Render-PerAppSummary -AppFilter "ALL APPS" -CategoryFilter "ALL" -SearchFilter ""
+    $Script:DashHasActionLog = $false
+    Render-PerAppSummary -AppFilter "ALL APPS" -CategoryFilter "ALL" -SearchFilter "" -OverviewOnly
 }
 
 # Runs a button or timer action and logs any failure with the action's name. PowerShell does not
@@ -93396,7 +97573,7 @@ $ChkStartMenu.Add_Click({
     $ChkStartMenu.IsChecked = [bool](Test-StartMenuShortcut)
 })
 $BtnDebugMode.Add_Click({ Invoke-UiAction "Toggle debug mode" { Invoke-ToggleDebugMode } })
-$BtnAboutInfo.Add_Click({ Invoke-UiAction "Open guide" { Show-AboutInfoWindow } })
+$BtnAboutInfo.Add_Click({ Invoke-UiAction "Open guide" { Show-AboutInfoWindow -Modeless } })
 $BtnFpsCost.Add_Click({ Invoke-UiAction "Open FPS cost" { Show-KeepCostInfoWindow -Owner $Window } })
 $BtnDiagExportProfile.Add_Click({ Invoke-UiAction "Export profile" { Invoke-ExportProfile } })
 $BtnDiagImportProfile.Add_Click({ Invoke-UiAction "Import profile" { Invoke-ImportProfile } })
@@ -93458,7 +97635,8 @@ function Show-DashboardCategory {
     }
     $Script:CurrentCategoryFilter = $Filter
     $app = if ($CmbAppFilter.SelectedItem) { [string]$CmbAppFilter.SelectedItem } else { "ALL APPS" }
-    Render-PerAppSummary -AppFilter $app -CategoryFilter $Filter
+    $Script:DashHasActionLog = $false
+    Render-PerAppSummary -AppFilter $app -CategoryFilter $Filter -OverviewOnly:($Script:DashViewMode -eq "Overview")
 }
 
 $CardTask.Add_Click({ Invoke-UiAction "Show task status" { Show-TaskStatus } })
@@ -93672,7 +97850,8 @@ $CmbAppFilter.Add_SelectionChanged({
     if ($Script:SuppressFilterEvent) { return }
     if ($Script:LogSearchTimer) { try { $Script:LogSearchTimer.Stop() } catch { } }
     $SelectedApp = if ($CmbAppFilter.SelectedItem) { [string]$CmbAppFilter.SelectedItem } else { "ALL APPS" }
-    Render-PerAppSummary -AppFilter $SelectedApp -CategoryFilter $Script:CurrentCategoryFilter
+    $Script:DashHasActionLog = $false
+    Render-PerAppSummary -AppFilter $SelectedApp -CategoryFilter $Script:CurrentCategoryFilter -OverviewOnly:($Script:DashViewMode -eq "Overview")
 })
 
 $Script:LogSearchTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -94332,7 +98511,7 @@ function Invoke-TabLazyLoad {
                 if (Get-Command -Name 'Update-HookOverviewDisplay' -ErrorAction SilentlyContinue) { Update-HookOverviewDisplay }
                 Add-HookLog -Badge "[READY] " -Message "Choose a game from the list, or click 'Pick game window (3s)' and switch to the game. Then click 'Start watching' or 'Scan once'." -BadgeColor "Cyan"
             }
-            if (-not $Script:HookListLoaded) { Refresh-HookProcessList }
+            if (-not $Script:HookListLoaded) { Refresh-HookProcessList -Async }
         }
     } elseif ($MainTabs.SelectedItem -eq $TabDpcLatency) {
         Initialize-DpcLatencyTab
@@ -94383,7 +98562,13 @@ $Window.Add_PreviewKeyDown({
         if ($MainTabs.SelectedIndex -eq 0 -and $TxtLogSearch) {
             [void]$TxtLogSearch.Focus(); $TxtLogSearch.SelectAll(); $ev.Handled = $true
         } elseif ($MainTabs.SelectedItem -eq $TabDefender -and $TxtDefGameSearch) {
-            [void]$TxtDefGameSearch.Focus(); $TxtDefGameSearch.SelectAll(); $ev.Handled = $true
+            $goActive = ($TxtDefActiveSearch -and (($DefActivePane -and $DefActivePane.IsKeyboardFocusWithin -and -not $TxtDefActiveSearch.IsKeyboardFocusWithin) -or $TxtDefGameSearch.IsKeyboardFocusWithin))
+            if ($goActive) {
+                [void]$TxtDefActiveSearch.Focus(); $TxtDefActiveSearch.SelectAll()
+            } else {
+                [void]$TxtDefGameSearch.Focus(); $TxtDefGameSearch.SelectAll()
+            }
+            $ev.Handled = $true
         } elseif ($MainTabs.SelectedItem -eq $TabWindowsErrors -and $TxtEvSearch) {
             [void]$TxtEvSearch.Focus(); $TxtEvSearch.SelectAll(); $ev.Handled = $true
         }
@@ -94590,6 +98775,7 @@ $Window.Add_ContentRendered({
                 Add-Log -Badge "[TEST] " -Message "-ShowAllApps: the options, quick selects and keep-window groups of programs this PC doesn't have are shown too. What isn't on this PC is never blocked or kept." -BadgeColor "Yellow" -NoScroll -NoDiag
             }
             try { Show-AutoRunOtherAccountsNotice -Task $Script:ScanData.Task -Tasks $launchAutoRunTasks } catch { Write-DiagnosticSkip -Source "APP" -Context "Say that Auto-Run is on for another account only" -Target "Activity log" -ErrorRecord $_ }
+            try { Show-AutoRunMissingNotice -Task $Script:ScanData.Task -FirstLaunch:$firstLaunch } catch { Write-DiagnosticSkip -Source "APP" -Context "Check whether Auto-Run went missing" -Target "Activity log" -ErrorRecord $_ }
         } finally {
             $Script:DeferDashOverviewNotices = $false
             if ($Script:DashViewMode -eq "Overview" -and $Script:DashNotices.Count -gt 0) {

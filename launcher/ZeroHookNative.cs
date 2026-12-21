@@ -3815,7 +3815,11 @@ namespace ZeroHook.DpcBench
                                 }
                                 else if (group == 0x0F && (etype == 0x43 || etype == 0x32) && plLen >= 16)
                                 {
-                                    if (events.Count < MaxEvents)
+                                    // With VBS/HVCI off, Windows delivers an unpinned MSI interrupt to one of the last 4 CPUs
+                                    // and hands it on to CPU 0 ~0.5-1 us later. Both log an ISR event for the same routine;
+                                    // the handoff carries ReturnValue 2 (payload byte 16), while ReturnValue 1 (claimed) and 0
+                                    // (unclaimed/shared) are real ISR work. Skip handoff events so calls/s and averages stay exact.
+                                    if ((plLen < 17 || data[plOff + 16] != 2) && events.Count < MaxEvents)
                                     {
                                         Ev ev;
                                         ev.Kind = 1; // ISR
@@ -5348,6 +5352,9 @@ namespace ZeroHook.DpcBench
         public double AvgFps;
         public double Low1Fps;
         public double Low01Fps;
+        public double P95Fps;
+        public double P1Fps;
+        public double P01Fps;
         public double MedianMs;
         public double WorstMs;
         public int StutterCount;
@@ -5767,6 +5774,13 @@ namespace ZeroHook.DpcBench
         public bool OnScreen;   // the line has the times the frames reached the screen, as in ZhFrameGraph
         public double MedianMs;
         public double MaxMs;
+        public double AvgFps;
+        public double Low1Fps;
+        public double Low01Fps;
+        public double P95Fps;
+        public double P1Fps;
+        public double P01Fps;
+        public double RenderedFps;
         // The line, as the FPS figures count it: when each frame began and how long it took
         public double[] LineAt = new double[0];
         public double[] LineMs = new double[0];
@@ -6375,6 +6389,14 @@ namespace ZeroHook.DpcBench
             return (n > 0 && sum > 0.0) ? 1000.0 * n / sum : 0.0;
         }
 
+        // The FPS at a single frame-time percentile (tau 0.05: P95 FPS, tau 0.99: P1 FPS, tau 0.999: P0.1 FPS)
+        public static double PercentileFps(double[] sorted, double tau)
+        {
+            if (sorted.Length == 0) return 0.0;
+            double ms = Quantile(sorted, tau);
+            return ms > 0.0 ? 1000.0 / ms : 0.0;
+        }
+
         // CapFrameX's moving average: over the last sqrt(average) * 10 frames, where a frame more than three times as long
         // as the one before it counts with that one's length
         public static double[] MovingAverage(double[] v)
@@ -6771,6 +6793,9 @@ namespace ZeroHook.DpcBench
                 res.AvgFps = 1000.0 * v.Length / sum;
                 res.Low1Fps = LowFps(v, 0.99);
                 res.Low01Fps = LowFps(v, 0.999);
+                res.P95Fps = PercentileFps(v, 0.05);
+                res.P1Fps = PercentileFps(v, 0.99);
+                res.P01Fps = PercentileFps(v, 0.999);
                 res.MedianMs = Quantile(v, 0.5);
                 res.WorstMs = v[v.Length - 1];
                 res.RenderedFps = 1000.0 * ft.Length / ftSum;
@@ -7043,6 +7068,17 @@ namespace ZeroHook.DpcBench
             else { res.LineAt = res.FrameAt; res.LineMs = res.FrameMs; }
             double[] sorted = (double[])res.LineMs.Clone();
             Array.Sort(sorted);
+            double lineSum = 0.0;
+            for (int i = 0; i < sorted.Length; i++) lineSum += sorted[i];
+            if (lineSum > 0.0) res.AvgFps = 1000.0 * sorted.Length / lineSum;
+            res.Low1Fps = LowFps(sorted, 0.99);
+            res.Low01Fps = LowFps(sorted, 0.999);
+            res.P95Fps = PercentileFps(sorted, 0.05);
+            res.P1Fps = PercentileFps(sorted, 0.99);
+            res.P01Fps = PercentileFps(sorted, 0.999);
+            double renSum = 0.0;
+            for (int i = 0; i < res.FrameMs.Length; i++) renSum += res.FrameMs[i];
+            if (renSum > 0.0) res.RenderedFps = 1000.0 * res.FrameMs.Length / renSum;
             res.MedianMs = Quantile(sorted, 0.5);
             res.MaxMs = sorted[sorted.Length - 1];
             if (res.HasPc)
