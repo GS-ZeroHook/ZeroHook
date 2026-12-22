@@ -3083,7 +3083,7 @@ $DpcHistoryDir          = Join-Path $UserConfigDir "DpcHistory"
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.4.5"
+$AppVersion             = "1.4.6"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -3113,6 +3113,25 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.4.6"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "FPS & Latency Check - redesigned tabbed frame-time graph: the Frame times card now opens on a cleaner single-plot canvas with quick view tabs (Frame Time, FPS, CPU & GPU, PC Latency, All tracks), a Y-axis scale selector (Auto-fit, Tight, Full 0-based), and clickable legend pills to toggle individual series, Display time, Rendered FPS, CPU/GPU busy, Moving avg, shaders and driver spikes.",
+                "FPS & Latency Check - always-available Display time overlay: PresentMon display times now plot alongside present frame times even when Frame Generation is off, making compositor or frame-pacing differences visible directly on the Frame Time tab.",
+                "FPS & Latency Check - clearer Share picture and Past checks buttons: Share is now labeled Share picture with a clearer accent, and Past checks shows your live saved check count (for example, Past checks (5)) with a subtle highlight matching Live Interrupts & DPCs."
+            )
+            "Improved" = @(
+                "FPS & Latency Check - sharper graph readability and Frame Generation layout: the Frame Time and FPS lines now draw a crisp core line over a subtle jitter halo, Moving avg is off by default and draws cleanly on top when enabled, stutters use coral-red threshold lines, spike tips and markers with a fixed-width Next stutter button (cycling back to default) and Reset view on its left, and All tracks / Share pictures show a green Display time lane when Frame Generation is active.",
+                "FPS & Latency Check - cleaner hover popup and axis scaling: hovering over the graph now shows a compact color-coded table without duplicating Frame and Display rows when Frame Generation is on, FPS Auto-fit caps single post-hitch catch-up frames so gameplay stays readable (Full 0-based still shows raw peaks), compact All tracks and Share lanes always keep both top and bottom Y-axis bounds, and driver spikes over 250 us scale proportionally to the worst spike."
+            )
+            "Fixed" = @(
+                "FPS & Latency Check - removed upward fuzz on CPU & GPU and PC Latency tracks: single-tab and stacked CPU & GPU and PC Latency lines no longer draw an asymmetric column-max halo above the mean curve, and shaded area fills now align with the column mean.",
+                "FPS & Latency Check - overlapping shader markers no longer turn hollow: compiled shader bursts that land at the same millisecond now use non-zero winding fill with 2 px deduplication so diamonds stay solid instead of canceling each other out."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.4.5"
         Date     = "December 2026"
@@ -34035,7 +34054,7 @@ $ThemeResources
                                 <ComboBox x:Name="CmbDpcRuns" DockPanel.Dock="Left" Width="80" VerticalAlignment="Center" IsEnabled="{Binding IsEnabled, ElementName=CmbDpcSeconds}"
                                           ToolTip="Run the check several times in a row: the report shows every run, their average and their range (lowest to highest). Auto-Optimize's check on the desktop and Verify Now always run once, its test in your game 4 times 30 seconds."/>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                                    <Button x:Name="BtnDpcShare" Content="Share" Height="30" Padding="12,4" Margin="0,0,8,0" Background="#0D1722" BorderBrush="#1E4361" Foreground="#BAE6FD" IsEnabled="{Binding IsEnabled, ElementName=BtnDpcCopy}"
+                                    <Button x:Name="BtnDpcShare" Content="Share picture" Height="30" Padding="12,4" Margin="0,0,8,0" Background="#0E2740" BorderBrush="#38BDF8" Foreground="#E0F2FE" IsEnabled="{Binding IsEnabled, ElementName=BtnDpcCopy}"
                                             ToolTip="The whole check on one picture, copied and ready to paste into Discord"/>
                                     <Button x:Name="BtnDpcCopy" Content="Copy report" Height="30" Padding="12,4" IsEnabled="False"
                                             ToolTip="The whole report as text, for example to paste into an AI"/>
@@ -34132,6 +34151,7 @@ $ThemeResources
                                 </Button>
                                 <Button x:Name="BtnDpcHistory" DockPanel.Dock="Left" Content="Past checks" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
                                         ToolTip="The checks you ran before: open one to see its whole report again, or export its frame times for CapFrameX"/>
+                                <Border DockPanel.Dock="Left" Width="1" Height="18" Background="#2D2D3A" Margin="10,0,2,0" VerticalAlignment="Center"/>
                                 <Button x:Name="BtnDpcHotkey" DockPanel.Dock="Left" Content="Hotkey" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"/>
                                 <Button x:Name="BtnDpcHowItWorks" DockPanel.Dock="Left" Content="How it works" Height="30" Padding="11,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
                                         ToolTip="Plain-English and technical guide: how ZeroHook measures frame times (Present vs. Display, Frame Gen, Flip Metering), DPC/ISR traces, stutter causes, and comparisons."/>
@@ -40348,12 +40368,12 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Kernel trace & metrics:", "measures active system timer resolution, timer wake-up jitter (opting the probe thread out of Windows 11 background Power Throttling / EcoQoS with a brief warm-up so in-game checks stay accurate on hybrid CPUs, and recording timestamps for the worst > 500 us wake-up stalls), per-CPU interrupt/DPC load (with the CPUs your devices are pinned to and those that do your wired network adapter's receive work, RSS; when one CPU does most of the work, a note says whether it was for the graphics card and points to Interrupt Affinity) and per-driver DPC/ISR times for 15, 30, 60 (default) or 120 seconds (after a 3-second hands-off countdown) using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR), preserving lower-ranked drivers spiking >= 250 us beyond the top 10, and flagging nested hardware ISR preemption on long DPC spikes (inclusive vs exclusive time). Records your CPU, motherboard/BIOS (with its date), RAM, the network adapter you're online with (Wi-Fi or Ethernet, with its driver's version and date), Windows build, active power plan (with Windows' Power mode on Balanced, plus battery status when unplugged and active VBS / Memory integrity (HVCI) state when on) and GPU driver version in the header (no serials or PC/user names).",
         "Plain-English Summary & built-in checks:", "appends a Plain-English Summary for drivers spiking >= 250 us (matching the top summary cards) plus read-only checks for laptop battery power (On battery), timer stalls matching a driver spike (Timer match), dropped ETW events/buffers (Trace drops), extreme > 1.0 s freezes (Long freeze), majority ISR-preempted DPC spikes (Nested ISR), lost saved interrupt pins (Saved pin, when a driver update resets a kept Interrupt Affinity layout), forced sub-1 ms idle timer resolution (naming the programs that hold it from Windows' own energy report, powercfg /energy, which then runs for 5 seconds after the measurement; otherwise running tools such as ISLC / SetTimerResolution / TimerTool), GlobalTimerResolutionRequests = 1 and forced HPET clocks, and a Hidden cause note when repeated timer stalls are longer than any single driver spike in the trace (confirming non-correlation with top driver spikes and tailoring advice to your actual VBS / Memory integrity state, pointing at BIOS / firmware interrupts, a hypervisor, or hardware-monitor and RGB apps polling the motherboard, instead of blaming a driver). If the kernel trace cannot start, the report says that the per-driver tables are missing and to close other tracing or profiling tools or restart Windows before running the check again. When Windows' boot-time kernel logger (GlobalLogger) is switched on and keeps the NT Kernel Logger busy, so the check has to trace through WPR, the summary says so and names the Windows tweak that switches it off. When a device on the motherboard or its cards has no working driver, or an AMD PC lacks AMD Chipset Software and the drivers it brings, the summary ends with a note pointing to PC Health Check > Device drivers.",
         "Baselines & multi-run checks:", "click Save as baseline before a GPU driver update or interrupt change (saved to dpc-baseline.json) so later runs automatically append a Comparison vs Saved Baseline table (an idle check compares kernel driver latency, not in-game FPS; for those, run the check with the game open). Set Runs to 3 or 5 to run the check that many times in a row, each with its own trace and countdown: the report starts with a table of every run (timer 99% / 99.9% / worst, delays over 500 us, the longest driver spike and its driver, the busiest CPU by DPC and interrupt time) with their average and range, marks unusual runs (> 2x the others) and runs with a game open, and judges baseline comparisons on whether the new average falls outside the baseline's range. The screen stays on and the PC awake during any check, Start check turns into Stop (keeping finished runs), and a falling beep signals completion. Auto-Optimize (Guided) and Verify Now always run once. Leave your PC idle for idle checks; if a game is open (from your store libraries, Windows' Game Mode list, or the foreground window when started with the hotkey), the report names the game and notes when only one side had a game open.",
-        "Overview & Past checks:", "results open in a visual Overview (Plain-English Summary at the top, baseline comparison table with a GPU driver change badge when versions differ, color-coded driver DPC/ISR latency bars with plain-English fix tips and each driver's load in % of one CPU in hover tooltips, timer and spikes cards, and collapsible per-CPU load with a 1-click Open Interrupt Affinity shortcut on imbalance warnings), with a 1-click Full text report toggle showing the exact plain-text report. Includes Share, Copy report, Save report (.txt), Clear and Clear baseline buttons, plus a Live Interrupts & DPCs shortcut. Past checks keeps the checks you finish, on your PC only (the newest 100, plus every one you gave a note): open one to see its whole report again next to your baseline, make it your baseline, or click Compare on two of them.",
+        "Overview & Past checks:", "results open in a visual Overview (Plain-English Summary at the top, baseline comparison table with a GPU driver change badge when versions differ, color-coded driver DPC/ISR latency bars with plain-English fix tips and each driver's load in % of one CPU in hover tooltips, timer and spikes cards, and collapsible per-CPU load with a 1-click Open Interrupt Affinity shortcut on imbalance warnings), with a 1-click Full text report toggle showing the exact plain-text report. Includes Share picture, Copy report, Save report (.txt), Clear and Clear baseline buttons, plus a Live Interrupts & DPCs shortcut. Past checks (N) shows your saved-check count and keeps the checks you finish on your PC only (the newest 100, plus every one you gave a note): open one to see its whole report again next to your baseline, make it your baseline, or click Compare on two of them.",
         "Compare two checks:", "click Compare on two of your Past checks. The tab then shows the later one against the earlier one, with the comparison at the top and the earlier frame times as a grey line in the graph. End comparison goes back to your baseline.",
-        "Share:", "puts the whole check on one picture (2560x1440) and copies it, so you can paste it into Discord right away; you can also save it as a PNG. It names the game, the drivers and, if you want, your PC's parts. With two past checks side by side, your notes on them are on it too. It never names your Windows account, your PC or other programs.",
+        "Share picture:", "puts the whole check on one picture (2560x1440) and copies it, so you can paste it into Discord right away; you can also save it as a PNG. With Frame Generation on, its graph uses green Display time (ms on screen) so it matches the headline FPS, median and longest-frame tiles. It names the game, the drivers and, if you want, your PC's parts. With two past checks side by side, your notes on them are on it too. It never names your Windows account, your PC or other programs.",
         "Frame times in your game:", "open a game (from your store libraries or More > Game Mode list), click Start check, switch back to the game (you get 10 seconds) and play - or press the hotkey inside any game (including standalone or custom games not on any list; the hotkey detects whichever game window is in front while skipping browsers, launchers and system tools): a rising beep tells you when it starts to record, and a falling one when it has ended. Next to the driver results, the report then shows the game's average FPS, 1% and 0.1% lows and stutters, worked out the same way as in CapFrameX, and the row of cards at the top gets a fourth one with the average FPS and stutters. It also shows whether the CPU, the graphics card, an FPS cap or VSync set the pace, and what helps in that case; how Windows showed the frames (present mode, VSync, tearing); and, in games with NVIDIA Reflex, the PC latency: roughly the time from your click reaching the PC to the frame going to the screen, and how much of it went to the game, the graphics card and the way to the screen. Your graphics driver works longer while it draws a game: if no frame stuttered, its spikes under 2 ms are blue and need no fix.",
         "What was behind each stutter:", "the check also records which programs ran, what was read from the disks and, in DirectX 12 games, which shaders were compiled. Every stutter then gets the cause that fits best: shaders being compiled, the game loading from the disk, another program (by name), a driver, the graphics card or the game itself, or Unknown when nothing fits. That is what fits, not proof, so run the check a second time before you blame a driver or a program. Windows doesn't report the shaders of DirectX 11 and Vulkan games, and the report says so.",
-        "The graph & charts:", "frame times, the CPU's and the graphics card's time, PC latency, compiled shaders and driver spikes on one time axis. PC latency is drawn without the ups and downs that are only chance (NVIDIA's test clicks land at random moments within a frame). The 12 longest stutters have a number, and the list under the graph says how long each one took and what was behind it. Open large shows the graph in a window of its own: turn the mouse wheel to zoom, down to a bar for every frame, drag to move, and use Page Up and Page Down to go from stutter to stutter. Save as picture saves what you see, and Export for CapFrameX saves the frame times as a CSV file that CapFrameX opens. The charts under it show a horizontal FPS breakdown bar chart (P95, Average, P1, 1% low, P0.1, 0.1% low, plus Rendered FPS with Frame Generation, with an FPS / ms toggle right on the card), the time lost by cause, your last checks of the same game (click a point to open that check), the time spent at each frame rate and where the PC latency went.",
+        "The graph & charts:", "five tabbed views (Frame Time, FPS, CPU & GPU, PC Latency, All tracks) with a Y-axis selector (Auto-fit, Tight, Full (0-based)). Frame Time shows both present/rendered frame time (blue) and on-screen display time (green) with clickable legend pills (showing stutter hit counts) and an optional Moving avg dashed overlay (off by default, drawn on top when toggled on). FPS defaults to a single green line (with a Rendered FPS pill when Frame Generation is on). CPU & GPU offers clickable CPU busy / GPU busy toggles (in DX12 / Reflex games, CPU busy can include frame-pacing wait). PC latency is drawn without the ups and downs that are only chance (NVIDIA's test clicks land at random moments within a frame). All tracks and Share picture stack frame pacing, CPU & GPU work, PC latency, other programs (large window) and events on one timeline - using green Display time - ms on screen when Frame Generation is on. Coral-red 2.5x threshold lines and numbered dots mark the 12 longest stutters, with a callout strip, Next stutter cycling, Reset view (Esc or Home), and a color-coded hover popup (no duplicate Frame row under Frame Gen). The list under the graph says how long each stutter took and what was behind it. Open large shows the graph in a window of its own: turn the mouse wheel to zoom down to a bar for every frame, drag to move, and use Page Up and Page Down to go from stutter to stutter. Save as picture saves what you see, and Export for CapFrameX saves the frame times as a CSV file that CapFrameX opens. The charts under it show a horizontal FPS breakdown bar chart (P95, Average, P1, 1% low, P0.1, 0.1% low, plus Rendered FPS with Frame Generation, with an FPS / ms toggle right on the card), the time lost by cause, your last checks of the same game (click a point to open that check), the time spent at each frame rate and where the PC latency went.",
         "Real or chance:", "Save as baseline keeps an in-game baseline of its own. Change one thing, check again in the same scene, and the report compares FPS, lows, stutters and PC latency. With at least two runs on each side (set Runs to 3 or 5) it also says which differences are real and which ones chance alone can explain. A real one also has to be larger than what restarting a game changes by itself: 2% of the average FPS, 5% of the 1% low and of PC latency, 10% of the 0.1% low and of the stutters. In Past checks, Several on each side puts more than one check of a game on the Before and the After side. The FPS cost window then shows the difference you measured yourself.",
         "PresentMon & how it works:", "the frame times come from Intel's free PresentMon, which reads them from Windows' own events; nothing is loaded into the game. PresentMon records both present time (MsBetweenPresents) and display time (MsBetweenDisplayChange). With Frame Generation off, FPS, lows and the graph use present times (matching CapFrameX's default); with Frame Generation on, ZeroHook switches automatically to display times so generated frames count with their real on-screen pacing, including NVIDIA hardware Flip Metering (read by PresentMon 2.4.1+ from the NVIDIA driver and added to display time). ZeroHook uses the copy that came with Intel's PresentMon or CapFrameX, if it's version 2.4.1 or newer (older ones can get on-screen times wrong with frame generation on RTX 50 cards). If you have no such copy, your first check with a game open asks whether ZeroHook should download one (about 1 MB, from Intel's GitHub page; ZeroHook checks its SHA-256 and Intel's signature before using it). Nothing gets installed: no service and no driver. It runs only during a check or a power plan comparison. Get PresentMon on the check's Overview downloads it at any time, Remove PresentMon deletes it again, and the How it works button next to Hotkey opens a full plain-English and technical breakdown.",
         "What the check costs:", "with a test program that keeps every core of my CPU busy, a check cost 1% of the FPS at most. The 1% and 0.1% lows showed no difference that chance can't explain. Every report has a line with the CPU time it used and the data it wrote (into a temporary file, 2 GB at most, which is deleted afterwards). While a check records, ZeroHook reads no sensors (temperatures, clocks, fan speeds) and asks PresentMon for none, keeping it lighter than CapFrameX's default setup.",
@@ -53574,6 +53594,63 @@ namespace ZeroHook.DpcBench
             return sb.ToString();
         }
 
+        // Shortest and longest positive values across Low/High; { 0, 0 } when empty.
+        public double[] BoundsRange()
+        {
+            double lo = 0.0, hi = 0.0;
+            Range(0, High.Length - 1, ref lo, ref hi);
+            return new double[] { lo, hi };
+        }
+
+        // Line or closed filled area mapped linearly onto [minMs, maxMs] (clamped).
+        public string LinePathRange(double width, double height, double minMs, double maxMs, bool area)
+        {
+            int cols = High.Length;
+            double ySpan = maxMs - minMs;
+            if (cols == 0 || !(width >= 2.0) || !(height >= 2.0) || !(ySpan > 0.0)) return "";
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            int n = Math.Min(cols, (int)width);
+            StringBuilder sb = new StringBuilder(n * 24);
+            bool open = false;
+            double lastY = 0.0, startX = 0.0, lastX = 0.0;
+            string bot = height.ToString("0.#", inv);
+            for (int i = 0; i < n; i++)
+            {
+                double lo = 0.0, hi = 0.0;
+                Range((int)((long)i * cols / n), (int)((long)(i + 1) * cols / n) - 1, ref lo, ref hi);
+                if (!(hi > 0.0))
+                {
+                    if (area && open) sb.Append(" L").Append(lastX.ToString("0.#", inv)).Append(',').Append(bot).Append(" L").Append(startX.ToString("0.#", inv)).Append(',').Append(bot).Append(" Z");
+                    open = false;
+                    continue;
+                }
+                double xd = (i + 0.5) * width / n;
+                string x = xd.ToString("0.#", inv);
+                double clo = Math.Max(minMs, Math.Min(maxMs, lo));
+                double chi = Math.Max(minMs, Math.Min(maxMs, hi));
+                double yLo = height * (1.0 - (clo - minMs) / ySpan);
+                double yHi = height * (1.0 - (chi - minMs) / ySpan);
+                if (area)
+                {
+                    double yMid = 0.5 * (yLo + yHi);
+                    if (!open) { sb.Append(" M").Append(x).Append(',').Append(bot).Append(" L").Append(x).Append(',').Append(yMid.ToString("0.#", inv)); startX = xd; }
+                    else sb.Append(" L").Append(x).Append(',').Append(yMid.ToString("0.#", inv));
+                    open = true;
+                    lastX = xd;
+                    continue;
+                }
+                bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                sb.Append(open ? " L" : " M").Append(x).Append(',').Append(first.ToString("0.#", inv));
+                if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(second.ToString("0.#", inv));
+                else if (!open) sb.Append(" h0.5");
+                open = true;
+                lastY = second;
+            }
+            if (area && open) sb.Append(" L").Append(lastX.ToString("0.#", inv)).Append(',').Append(bot).Append(" L").Append(startX.ToString("0.#", inv)).Append(',').Append(bot).Append(" Z");
+            return sb.ToString();
+        }
+
         static void Values(StringBuilder sb, double[] v)
         {
             for (int i = 0; i < v.Length; i++)
@@ -53762,6 +53839,10 @@ namespace ZeroHook.DpcBench
         // The line, as the FPS figures count it: when each frame began and how long it took
         public double[] LineAt = new double[0];
         public double[] LineMs = new double[0];
+        // Display-to-display intervals (MsUntilDisplayed / shown spans), even when Frame Generation is off
+        public double[] DispAt = new double[0];
+        public double[] DispMs = new double[0];
+        public bool HasDisp;
         // The frames the game rendered: when each began, how long it took, how long the CPU and the graphics card worked on
         // it, and its PC latency (0 without one; see SteadyLatency)
         public double[] FrameAt = new double[0];
@@ -53820,15 +53901,368 @@ namespace ZeroHook.DpcBench
         public double LongestPc(double from, double to) { return Highest(FrameAt, FrameMs, PcMs, from, to); }
 
         // The shortest and the longest frame of the line between two moments, both 0 where none was
-        public double[] RangeOf(double from, double to)
+        public double[] RangeOf(double from, double to) { return RangeSeries(LineAt, LineMs, from, to); }
+        public double[] FrameRangeOf(double from, double to) { return RangeSeries(FrameAt, FrameMs, from, to); }
+        public double[] DispRangeOf(double from, double to) { return RangeSeries(DispAt, DispMs, from, to); }
+
+        static double[] RangeSeries(double[] at, double[] ms, double from, double to)
         {
             double lo = 0.0, hi = 0.0;
-            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            for (int i = FirstAt(at, ms, from); i < at.Length && at[i] < to; i++)
             {
-                if (lo == 0.0 || LineMs[i] < lo) lo = LineMs[i];
-                if (LineMs[i] > hi) hi = LineMs[i];
+                if (lo == 0.0 || ms[i] < lo) lo = ms[i];
+                if (ms[i] > hi) hi = ms[i];
             }
             return new double[] { lo, hi };
+        }
+
+        void SeriesArrays(string kind, out double[] at, out double[] dur, out double[] val, out bool isFps, out bool useMinMax)
+        {
+            isFps = false;
+            useMinMax = true;
+            if (kind == "frame") { at = FrameAt; dur = FrameMs; val = FrameMs; }
+            else if (kind == "disp") { at = DispAt; dur = DispMs; val = DispMs; }
+            else if (kind == "fps") { at = LineAt; dur = LineMs; val = LineMs; isFps = true; }
+            else if (kind == "rendered_fps") { at = FrameAt; dur = FrameMs; val = FrameMs; isFps = true; }
+            else if (kind == "cpu") { at = FrameAt; dur = FrameMs; val = CpuMs; useMinMax = false; }
+            else if (kind == "gpu") { at = FrameAt; dur = FrameMs; val = GpuMs; useMinMax = false; }
+            else if (kind == "pc") { at = FrameAt; dur = FrameMs; val = PcMs; useMinMax = false; }
+            else { at = LineAt; dur = LineMs; val = LineMs; }
+        }
+
+        // Min and max positive values of a series over [from, to], converting ms -> FPS when isFps.
+        // capVal > 0 clamps hi (ms/latency modes only) so loading pauses don't flatten the chart.
+        public double[] SeriesBounds(string kind, double from, double to, double capVal)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            if (at.Length == 0) return new double[] { 0.0, 0.0 };
+            double lo = double.MaxValue, hi = 0.0;
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+            if (!(hi > 0.0)) return new double[] { 0.0, 0.0 };
+            if (!isFps && capVal > 0.0 && hi > capVal) hi = capVal;
+            if (lo > hi) lo = hi;
+            return new double[] { lo, hi };
+        }
+
+        // Quantile and raw bounds { qLo, qHi, rawLo, rawHi } over [from, to) so stray glitches don't flatten compact lanes.
+        public double[] SeriesQuantileBounds(string kind, double from, double to, double capVal, double lowQ, double highQ)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            if (at.Length == 0) return new double[] { 0.0, 0.0, 0.0, 0.0 };
+            System.Collections.Generic.List<double> list = new System.Collections.Generic.List<double>();
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                else if (capVal > 0.0 && v > capVal) v = capVal;
+                list.Add(v);
+            }
+            int count = list.Count;
+            if (count == 0) return new double[] { 0.0, 0.0, 0.0, 0.0 };
+            double[] vals = list.ToArray();
+            Array.Sort(vals);
+            double rawLo = vals[0], rawHi = vals[count - 1];
+            if (count < 20) return new double[] { rawLo, rawHi, rawLo, rawHi };
+            int iLo = Math.Max(0, Math.Min(count - 1, (int)(lowQ * (count - 1))));
+            int iHi = Math.Max(iLo, Math.Min(count - 1, (int)(highQ * (count - 1))));
+            return new double[] { vals[iLo], vals[iHi], rawLo, rawHi };
+        }
+
+        // Crisp core polyline for Option 2A: smooth column mean under dense jitter, jumping to true peaks/dips on hitches.
+        public string SeriesCorePath(string kind, double from, double to, double width, double height, double minVal, double maxVal)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            int n = (int)width;
+            double ySpan = maxVal - minVal;
+            if (at.Length == 0 || n < 2 || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double[] lo = new double[n], hi = new double[n], sum = new double[n];
+            int[] cnt = new int[n];
+            bool[] has = new bool[n];
+            for (int c = 0; c < n; c++) lo[c] = double.MaxValue;
+            double scale = n / (to - from);
+            int totalSamples = 0;
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                totalSamples++;
+                int a = Math.Max(0, (int)((at[i] - from) * scale));
+                int b = Math.Min(n - 1, (int)((at[i] + dur[i] / 1000.0 - from) * scale));
+                for (int c = a; c <= b; c++)
+                {
+                    has[c] = true;
+                    if (v < lo[c]) lo[c] = v;
+                    if (v > hi[c]) hi[c] = v;
+                    sum[c] += v;
+                    cnt[c]++;
+                }
+            }
+            int popCols = 0;
+            for (int c = 0; c < n; c++) { if (has[c]) popCols++; }
+            if (popCols == 0) return "";
+            double[] colMeans = new double[popCols];
+            int mi = 0;
+            for (int c = 0; c < n; c++) { if (has[c]) colMeans[mi++] = sum[c] / cnt[c]; }
+            Array.Sort(colMeans);
+            double refVal = colMeans[popCols / 2];
+            if (!(refVal > 0.0)) refVal = isFps ? AvgFps : MedianMs;
+            bool dense = (totalSamples > popCols * 1.5);
+            StringBuilder sb = new StringBuilder(n * 16);
+            bool open = false;
+            double lastY = 0.0;
+            for (int c = 0; c < n; c++)
+            {
+                if (!has[c]) { open = false; continue; }
+                double xd = (c + 0.5) * width / n;
+                string x = N(xd);
+                double mean = sum[c] / cnt[c];
+                if (dense && useMinMax)
+                {
+                    bool isPeak, isDip;
+                    if (isFps)
+                    {
+                        isDip = (lo[c] < mean - Math.Max(20.0, 0.25 * refVal) || lo[c] < 0.72 * refVal);
+                        isPeak = (hi[c] > mean + Math.Max(25.0, 0.28 * refVal));
+                    }
+                    else
+                    {
+                        isPeak = (hi[c] > mean + Math.Max(1.6, 0.22 * refVal) || hi[c] > 1.35 * refVal);
+                        isDip = (lo[c] < mean - Math.Max(1.2, 0.20 * refVal));
+                    }
+                    if (isPeak && isDip)
+                    {
+                        double yLo = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, lo[c])) - minVal) / ySpan);
+                        double yHi = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, hi[c])) - minVal) / ySpan);
+                        bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                        double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                        sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                        if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                        else if (!open) sb.Append(" h0.5");
+                        open = true;
+                        lastY = second;
+                    }
+                    else
+                    {
+                        double pv = isPeak ? hi[c] : (isDip ? lo[c] : mean);
+                        double yVal = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, pv)) - minVal) / ySpan);
+                        sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(yVal));
+                        if (!open) sb.Append(" h0.5");
+                        open = true;
+                        lastY = yVal;
+                    }
+                }
+                else if (!useMinMax && dense)
+                {
+                    double pv = (hi[c] > mean + Math.Max(1.5, 0.2 * refVal)) ? hi[c] : mean;
+                    double yVal = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, pv)) - minVal) / ySpan);
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(yVal));
+                    if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = yVal;
+                }
+                else if (useMinMax)
+                {
+                    double yLo = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, lo[c])) - minVal) / ySpan);
+                    double yHi = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, hi[c])) - minVal) / ySpan);
+                    bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                    double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                    if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                    else if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = second;
+                }
+                else
+                {
+                    double yVal = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, hi[c])) - minVal) / ySpan);
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(yVal));
+                    if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = yVal;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // Line or closed filled area for a series mapped linearly onto [minVal, maxVal] (clamped).
+        public string SeriesPath(string kind, double from, double to, double width, double height, double minVal, double maxVal, bool area)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            int n = (int)width;
+            double ySpan = maxVal - minVal;
+            if (at.Length == 0 || n < 2 || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double[] lo = new double[n], hi = new double[n], sum = area ? new double[n] : null;
+            int[] cnt = area ? new int[n] : null;
+            bool[] has = new bool[n];
+            for (int c = 0; c < n; c++) lo[c] = double.MaxValue;
+            double scale = n / (to - from);
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                int a = Math.Max(0, (int)((at[i] - from) * scale));
+                int b = Math.Min(n - 1, (int)((at[i] + dur[i] / 1000.0 - from) * scale));
+                for (int c = a; c <= b; c++)
+                {
+                    has[c] = true;
+                    if (v < lo[c]) lo[c] = v;
+                    if (v > hi[c]) hi[c] = v;
+                    if (area) { sum[c] += v; cnt[c]++; }
+                }
+            }
+            StringBuilder sb = new StringBuilder(n * 20);
+            bool open = false;
+            double lastY = 0.0, startX = 0.0, lastX = 0.0;
+            string bot = N(height);
+            string before = "";
+            for (int c = 0; c < n; c++)
+            {
+                if (!has[c])
+                {
+                    if (area && open) sb.Append(" L").Append(N(lastX)).Append(',').Append(bot).Append(" L").Append(N(startX)).Append(',').Append(bot).Append(" Z");
+                    open = false;
+                    continue;
+                }
+                double xd = (c + 0.5) * width / n;
+                string x = N(xd);
+                if (area)
+                {
+                    double rv = sum[c] / cnt[c];
+                    double cv = Math.Max(minVal, Math.Min(maxVal, rv));
+                    string y = N(height * (1.0 - (cv - minVal) / ySpan));
+                    if (!open) { sb.Append(" M").Append(x).Append(',').Append(bot).Append(" L").Append(x).Append(',').Append(y); startX = xd; }
+                    else sb.Append(" L").Append(x).Append(',').Append(y);
+                    open = true;
+                    lastX = xd;
+                }
+                else if (useMinMax)
+                {
+                    double clo = Math.Max(minVal, Math.Min(maxVal, lo[c]));
+                    double chi = Math.Max(minVal, Math.Min(maxVal, hi[c]));
+                    double yLo = height * (1.0 - (clo - minVal) / ySpan);
+                    double yHi = height * (1.0 - (chi - minVal) / ySpan);
+                    bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                    double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                    if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                    else if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = second;
+                }
+                else
+                {
+                    double cv = Math.Max(minVal, Math.Min(maxVal, hi[c]));
+                    string y = N(height * (1.0 - (cv - minVal) / ySpan));
+                    if (open && y == before && c + 1 < n && has[c + 1])
+                    {
+                        double nv = Math.Max(minVal, Math.Min(maxVal, hi[c + 1]));
+                        if (N(height * (1.0 - (nv - minVal) / ySpan)) == y) continue;
+                    }
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(y);
+                    if (!open) sb.Append(" h0.5");
+                    open = true;
+                    before = y;
+                }
+            }
+            if (area && open) sb.Append(" L").Append(N(lastX)).Append(',').Append(bot).Append(" L").Append(N(startX)).Append(',').Append(bot).Append(" Z");
+            return sb.ToString();
+        }
+
+        // Smooth centered moving average (radius 14 frames) with outlier capping so spikes don't pull the baseline.
+        public string MovingAvgPath(string kind, double from, double to, double width, double height, double minVal, double maxVal)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            int n = at.Length;
+            double ySpan = maxVal - minVal;
+            if (n < 3 || !(width >= 2.0) || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double msCap = (MedianMs > 0.0) ? (2.0 * MedianMs) : 0.0;
+            if (kind == "frame" && FrameGen && msCap > 0.0) msCap = 2.0 * msCap;
+            double fpsFloor = (AvgFps > 0.0) ? (0.4 * AvgFps) : 0.0;
+            int first = FirstAt(at, dur, from);
+            int last = first;
+            while (last < n && at[last] < to) last++;
+            int count = last - first;
+            if (count < 2) return "";
+            double[] pref = new double[count + 1];
+            int[] pCnt = new int[count + 1];
+            for (int i = 0; i < count; i++)
+            {
+                double v = val[first + i];
+                bool ok = v > 0.0;
+                if (ok && isFps)
+                {
+                    v = Math.Min(2000.0, 1000.0 / v);
+                    if (fpsFloor > 0.0 && v < fpsFloor) ok = false;
+                }
+                else if (ok && msCap > 0.0 && v > msCap) v = msCap;
+                pref[i + 1] = pref[i] + (ok ? v : 0.0);
+                pCnt[i + 1] = pCnt[i] + (ok ? 1 : 0);
+            }
+            int buckets = Math.Max(2, Math.Min((int)width, 240));
+            double[] bSum = new double[buckets];
+            int[] bCnt = new int[buckets];
+            double scale = buckets / (to - from);
+            const int Rad = 14;
+            for (int i = 0; i < count; i++)
+            {
+                int l = Math.Max(0, i - Rad), r = Math.Min(count, i + Rad + 1);
+                int cNum = pCnt[r] - pCnt[l];
+                if (cNum == 0) continue;
+                double avg = (pref[r] - pref[l]) / cNum;
+                int b = Math.Max(0, Math.Min(buckets - 1, (int)((at[first + i] - from) * scale)));
+                bSum[b] += avg;
+                bCnt[b]++;
+            }
+            StringBuilder sb = new StringBuilder(buckets * 12);
+            bool open = false;
+            for (int b = 0; b < buckets; b++)
+            {
+                if (bCnt[b] == 0) { open = false; continue; }
+                double mv = Math.Max(minVal, Math.Min(maxVal, bSum[b] / bCnt[b]));
+                string x = N((b + 0.5) * width / buckets);
+                string y = N(height * (1.0 - (mv - minVal) / ySpan));
+                sb.Append(open ? " L" : " M").Append(x).Append(',').Append(y);
+                open = true;
+            }
+            return sb.ToString();
+        }
+
+        // One bar per frame mapped onto [minVal, maxVal].
+        public string BarPathRange(double from, double to, double width, double height, double minVal, double maxVal, double late)
+        {
+            double ySpan = maxVal - minVal;
+            if (!(width >= 2.0) || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double scale = width / (to - from);
+            StringBuilder sb = new StringBuilder(4096);
+            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            {
+                if (late > 0.0 ? LineMs[i] <= late : (late < 0.0 && LineMs[i] > -late)) continue;
+                double v = Math.Max(minVal, Math.Min(maxVal, LineMs[i]));
+                double a = Math.Max(0.0, (LineAt[i] - from) * scale), b = Math.Min(width, (LineAt[i] + LineMs[i] / 1000.0 - from) * scale);
+                double gap = b - a > 4.0 ? 1.0 : 0.25 * (b - a);
+                Box(sb, a, b - gap, height, height * (v - minVal) / ySpan);
+            }
+            return sb.ToString();
         }
 
         // The line's longest frame for a stutter that began then and took so long: when it began, and its ms. With frame
@@ -53939,6 +54373,11 @@ namespace ZeroHook.DpcBench
         // that would cover each other, the highest is drawn.
         public static string MarkPath(double[] at, double[] ms, double from, double to, double width, double height, double full)
         {
+            return MarkPath(at, ms, from, to, width, height, full, Math.Min(3.0, height));
+        }
+
+        public static string MarkPath(double[] at, double[] ms, double from, double to, double width, double height, double full, double minPx)
+        {
             int n = (int)(width / 2.0);
             if (at == null || ms == null || n < 2 || !(height >= 2.0) || !(full > 0.0) || !(to > from)) return "";
             double[] hi = new double[n];
@@ -53950,7 +54389,7 @@ namespace ZeroHook.DpcBench
                 int a = Math.Max(0, (int)((at[i] - from) * scale)), b = Math.Max(a, Math.Min(n - 1, (int)((end - from) * scale)));
                 for (int c = a; c <= b && c < n; c++) { if (ms[i] > hi[c]) hi[c] = ms[i]; }
             }
-            return Steps(hi, width, height, full, Math.Min(3.0, height));
+            return Steps(hi, width, height, full, Math.Min(Math.Max(0.0, minPx), height));
         }
 
         // Values that fill the whole time in equal columns (ZhActivity.Others), as a filled shape
@@ -55015,8 +55454,9 @@ namespace ZeroHook.DpcBench
             res.Seconds = seconds;
             res.FrameGen = Generated(rows, used, PerMs, total, out tinyMs);
             List<Frame> frames = Rendered(rows, used, PerMs, res.FrameGen, tinyMs);
-            List<Span> shownLine = res.FrameGen ? ShownSpans(rows, used, Zero, parts, parts.Count > 1) : null;
-            res.OnScreen = shownLine != null && shownLine.Count >= 30;
+            List<Span> shownLine = ShownSpans(rows, used, Zero, parts, parts.Count > 1);
+            res.HasDisp = shownLine != null && shownLine.Count >= 30;
+            res.OnScreen = res.FrameGen && res.HasDisp;
             int k = frames.Count;
             res.FrameAt = new double[k];
             res.FrameMs = new double[k];
@@ -55033,16 +55473,17 @@ namespace ZeroHook.DpcBench
                 res.HasGpu |= frames[i].Gpu > 0.0;
                 res.HasPc |= frames[i].Pc > 0.0;
             }
-            if (res.OnScreen)
+            if (res.HasDisp)
             {
-                res.LineAt = new double[shownLine.Count];
-                res.LineMs = new double[shownLine.Count];
+                res.DispAt = new double[shownLine.Count];
+                res.DispMs = new double[shownLine.Count];
                 for (int i = 0; i < shownLine.Count; i++)
                 {
-                    res.LineAt[i] = (shownLine[i].Start - Zero) / (PerMs * 1000.0);
-                    res.LineMs[i] = (shownLine[i].End - shownLine[i].Start) / PerMs;
+                    res.DispAt[i] = (shownLine[i].Start - Zero) / (PerMs * 1000.0);
+                    res.DispMs[i] = (shownLine[i].End - shownLine[i].Start) / PerMs;
                 }
             }
+            if (res.OnScreen) { res.LineAt = res.DispAt; res.LineMs = res.DispMs; }
             else { res.LineAt = res.FrameAt; res.LineMs = res.FrameMs; }
             double[] sorted = (double[])res.LineMs.Clone();
             Array.Sort(sorted);
@@ -60057,18 +60498,306 @@ function Get-DpcGraphMarks {
     foreach ($m in @($list | Sort-Object -Property At)) { $k++; $m.Number = $k; $m }
 }
 
+# Computes rounded Y-axis bounds (Min, Max, Step) for Auto-fit, Tight, or Full (0-based) scaling.
+function Get-DpcGraphRange {
+    param([double]$Lo, [double]$Hi, [string]$Mode = "Auto", [double]$PlotH = 260.0, [switch]$IsFps)
+    if (-not ($Hi -gt 0.0)) { return [PSCustomObject]@{ Min = 0.0; Max = 10.0; Step = 5.0 } }
+    if ($Lo -le 0.0 -or $Lo -gt $Hi) { $Lo = $Hi }
+    $steps = @(0.2, 0.5, 1.0, 2.0, 2.5, 4.0, 5.0, 10.0, 20.0, 25.0, 40.0, 50.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0)
+    if ($Mode -eq "Full") {
+        $target = if ($PlotH -ge 260.0) { 8 } elseif ($PlotH -ge 150.0) { 5 } elseif ($PlotH -ge 90.0) { 4 } else { 3 }
+        $wantMax = 1.06 * $Hi
+        $rough = [math]::Max(0.1, $wantMax / $target)
+        $step = 5000.0
+        foreach ($s in $steps) { if ($rough -le ($s * 1.12)) { $step = $s; break } }
+        $max = $step * [math]::Ceiling($wantMax / $step - 0.000001)
+        if ($max -le 0.0) { $max = $step }
+        return [PSCustomObject]@{ Min = 0.0; Max = $max; Step = $step }
+    }
+    $span = [math]::Max($Hi - $Lo, $(if ($IsFps) { 8.0 } else { 0.8 }))
+    if ($Mode -eq "Tight") {
+        $pad = [math]::Max($span * 0.15, $(if ($IsFps) { 3.0 } else { 0.3 }))
+        $rawMin = [math]::Max(0.0, $Lo - $pad)
+        $rawMax = $Hi + $pad
+    } else {
+        $padLow = [math]::Max($span * 0.24, $(if ($IsFps) { 6.0 } elseif ($Lo -gt 4.0) { 0.6 } else { 0.3 }))
+        $padHigh = [math]::Max($span * 0.20, $(if ($IsFps) { 6.0 } else { 0.6 }))
+        $rawMin = [math]::Max(0.0, $Lo - $padLow)
+        if (-not $IsFps -and $rawMin -lt 1.0) { $rawMin = 0.0 }
+        $rawMax = $Hi + $padHigh
+    }
+    $target = if ($PlotH -ge 260.0) { 6 } elseif ($PlotH -ge 130.0) { 4 } else { 3 }
+    $rough = [math]::Max(0.1, ($rawMax - $rawMin) / $target)
+    $step = 5000.0
+    foreach ($s in $steps) { if ($rough -le ($s * 1.12)) { $step = $s; break } }
+    $min = $step * [math]::Floor($rawMin / $step + 0.000001)
+    $max = $step * [math]::Ceiling($rawMax / $step - 0.000001)
+    if ($min -lt 0.0) { $min = 0.0 }
+    if ($max -le $min) { $max = $min + $step }
+    if ($PlotH -ge 120.0 -and (($max - $min) / $step) -lt 2.6 -and $step -ge 0.4) { $step = $step / 2.0 }
+    return [PSCustomObject]@{ Min = $min; Max = $max; Step = $step }
+}
+
+# Draws a soft vertical gradient fill Path (no Rectangle, so Get-ChartLineRows ignores it).
+function Add-ChartArea {
+    param($On, [string]$Data, [double]$X = 0.0, [double]$Y = 0.0, [string]$TopColor = "#2638BDF8", [string]$BottomColor = "#0238BDF8")
+    if (-not $Data) { return }
+    $p = [System.Windows.Shapes.Path]::new()
+    $p.Data = [System.Windows.Media.Geometry]::Parse($Data)
+    $lg = [System.Windows.Media.LinearGradientBrush]::new(
+        [System.Windows.Media.ColorConverter]::ConvertFromString($TopColor),
+        [System.Windows.Media.ColorConverter]::ConvertFromString($BottomColor),
+        [System.Windows.Point]::new(0.0, 0.0), [System.Windows.Point]::new(0.0, 1.0)
+    )
+    $lg.Freeze()
+    $p.Fill = $lg
+    $p.IsHitTestVisible = $false
+    [System.Windows.Controls.Canvas]::SetLeft($p, $X); [System.Windows.Controls.Canvas]::SetTop($p, $Y)
+    [void]$On.Children.Add($p)
+    return $p
+}
+
+# Draws a vector line/dashed/diamond/tick swatch for clickable graph legend pills (pure ASCII script).
+function New-DpcLegendSwatch {
+    param([string]$Kind, [string]$Color, [bool]$On)
+    $wrap = [System.Windows.Controls.Canvas]::new()
+    $wrap.Width = 12.0; $wrap.Height = 10.0; $wrap.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    $wrap.Margin = [System.Windows.Thickness]::new(0, 0, 5, 0)
+    if (-not $On) {
+        $el = [System.Windows.Shapes.Ellipse]::new()
+        $el.Width = 7.0; $el.Height = 7.0; $el.Stroke = Get-CachedBrush "#52525B"; $el.StrokeThickness = 1.2
+        [System.Windows.Controls.Canvas]::SetLeft($el, 2.5); [System.Windows.Controls.Canvas]::SetTop($el, 1.5)
+        [void]$wrap.Children.Add($el)
+        return $wrap
+    }
+    $br = Get-CachedBrush $Color
+    switch ($Kind) {
+        "dash" {
+            foreach ($lx in 0.0, 7.0) {
+                $r = [System.Windows.Shapes.Rectangle]::new(); $r.Width = 4.5; $r.Height = 2.0; $r.Fill = $br; $r.RadiusX = 0.8; $r.RadiusY = 0.8
+                [System.Windows.Controls.Canvas]::SetLeft($r, $lx); [System.Windows.Controls.Canvas]::SetTop($r, 4.0)
+                [void]$wrap.Children.Add($r)
+            }
+        }
+        "diamond" {
+            $pg = [System.Windows.Shapes.Polygon]::new(); $pg.Fill = $br
+            $pg.Points = [System.Windows.Media.PointCollection]::new([System.Windows.Point[]]@(
+                [System.Windows.Point]::new(6.0, 1.0), [System.Windows.Point]::new(10.0, 5.0),
+                [System.Windows.Point]::new(6.0, 9.0), [System.Windows.Point]::new(2.0, 5.0)
+            ))
+            [void]$wrap.Children.Add($pg)
+        }
+        "tick" {
+            $r = [System.Windows.Shapes.Rectangle]::new(); $r.Width = 2.2; $r.Height = 9.0; $r.Fill = $br; $r.RadiusX = 0.8; $r.RadiusY = 0.8
+            [System.Windows.Controls.Canvas]::SetLeft($r, 5.0); [System.Windows.Controls.Canvas]::SetTop($r, 0.5)
+            [void]$wrap.Children.Add($r)
+        }
+        default {
+            $r = [System.Windows.Shapes.Rectangle]::new(); $r.Width = 12.0; $r.Height = 2.2; $r.Fill = $br; $r.RadiusX = 1.0; $r.RadiusY = 1.0
+            [System.Windows.Controls.Canvas]::SetLeft($r, 0.0); [System.Windows.Controls.Canvas]::SetTop($r, 4.0)
+            [void]$wrap.Children.Add($r)
+        }
+    }
+    return $wrap
+}
+
+# Updates tab pill states, Y-axis combo, Reset view / Next stutter, selected stutter callout, badge, and legend pills.
+function Update-DpcGraphControls {
+    param($View)
+    if (-not $View) { return }
+    $run = $View.Runs[$View.Index]
+    $g = $run.Graph
+    $d = Get-DpcFrameDetail -Run $run
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $hasWork = [bool]($d -and $d.FrameAt.Length -gt 0)
+    $hasPc = [bool]($d -and $d.HasPc)
+    if ($View.Mode -eq "Work" -and -not $hasWork) { $View.Mode = "Frame" }
+    if ($View.Mode -eq "Pc" -and -not $hasPc) { $View.Mode = "Frame" }
+    if ($View.Mode -eq "Fps" -and -not $d) { $View.Mode = "Frame" }
+
+    foreach ($k in @($View.TabButtons.Keys)) {
+        $b = $View.TabButtons[$k]
+        if (-not $b) { continue }
+        $vis = switch ($k) {
+            "Fps"  { [bool]$d }
+            "Work" { $hasWork }
+            "Pc"   { $hasPc }
+            default { $true }
+        }
+        $b.Visibility = if ($vis) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        if ($k -eq "Work") { $b.Content = if ($d -and $d.HasGpu) { "CPU & GPU" } else { "CPU" } }
+        $on = ($View.Mode -eq $k)
+        $b.Background = if ($on) { Get-CachedBrush "#17171F" } else { [System.Windows.Media.Brushes]::Transparent }
+        $b.BorderBrush = if ($on) { Get-CachedBrush "#38BDF8" } else { [System.Windows.Media.Brushes]::Transparent }
+        $b.Foreground = Get-CachedBrush $(if ($on) { "#38BDF8" } else { "#A1A1AA" })
+        $b.FontWeight = if ($on) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+    }
+
+    if ($View.ScaleBox) {
+        $wantIdx = switch ($View.ScaleMode) { "Tight" { 1 } "Full" { 2 } default { 0 } }
+        if ($View.ScaleBox.SelectedIndex -ne $wantIdx) { $View.ScaleBox.SelectedIndex = $wantIdx }
+    }
+
+    $nMarks = @($View.Marks).Count
+    if ($View.Badge) {
+        $fpsTxt = if ($d -and $d.AvgFps -gt 0.0) {
+            if ($d.FrameGen -and $d.RenderedFps -gt 0.0) { [string]::Format($inv, "{0:0.0} FPS ({1:0.0} rendered)", [object[]]@($d.AvgFps, $d.RenderedFps)) }
+            else { [string]::Format($inv, "{0:0.0} FPS", [object[]]@($d.AvgFps)) }
+        } else { "" }
+        $stTxt = if ($nMarks -eq 0) { "No stutters" } elseif ($g.StutterAt.Length -eq 1) { "1 stutter" } else { "$($g.StutterAt.Length) stutters" }
+        $View.Badge.Child.Text = if ($fpsTxt) { "$stTxt - $fpsTxt" } else { $stTxt }
+        if ($nMarks -eq 0) {
+            $View.Badge.Background = Get-CachedBrush "#0D2418"; $View.Badge.BorderBrush = Get-CachedBrush "#1E6B3E"; $View.Badge.Child.Foreground = Get-CachedBrush "#4ADE80"
+        } else {
+            $View.Badge.Background = Get-CachedBrush "#2B1117"; $View.Badge.BorderBrush = Get-CachedBrush "#9F1239"; $View.Badge.Child.Foreground = Get-CachedBrush "#FDA4AF"
+        }
+    }
+
+    if ($View.Next) {
+        $View.Next.IsEnabled = ($nMarks -gt 0)
+        if ($nMarks -eq 0) {
+            $View.Next.Content = "Next stutter"
+            $View.Next.ToolTip = "No stutters in this run"
+            $View.Next.ClearValue([System.Windows.Controls.Control]::BackgroundProperty)
+            $View.Next.ClearValue([System.Windows.Controls.Control]::BorderBrushProperty)
+            $View.Next.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+        } elseif ($View.Selected -gt 0) {
+            $View.Next.Content = "Next stutter ($($View.Selected)/$nMarks)"
+            $View.Next.ToolTip = if ($View.Selected -ge $nMarks) { "Click again to return to default view" } else { "Show what happened in the next stutter" }
+            $View.Next.Background = Get-CachedBrush "#2B1117"
+            $View.Next.BorderBrush = Get-CachedBrush "#9F1239"
+            $View.Next.Foreground = Get-CachedBrush "#FECDD3"
+        } else {
+            $View.Next.Content = "Next stutter ($nMarks)"
+            $View.Next.ToolTip = "Step through stutters (cycles back to default view after the last one)"
+            $View.Next.ClearValue([System.Windows.Controls.Control]::BackgroundProperty)
+            $View.Next.ClearValue([System.Windows.Controls.Control]::BorderBrushProperty)
+            $View.Next.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+        }
+    }
+    if ($View.Reset) {
+        $View.Reset.Visibility = if ($View.Selected -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+
+    if ($View.Callout -and $View.CalloutText) {
+        if ($View.Selected -gt 0 -and $View.Selected -le $nMarks) {
+            $m = $View.Marks[$View.Selected - 1]
+            $part = [string]::Format($inv, "Stutter #{0} at {1:0.00} s - {2:0.0} ms (usually {3:0.0} ms)", [object[]]@($m.Number, $m.At, $m.Ms, $m.Usual))
+            if ($m.Cause) { $part += " - $($m.Cause)" }
+            $View.CalloutText.Text = $part
+            $View.Callout.Visibility = [System.Windows.Visibility]::Visible
+        } else {
+            $View.Callout.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+    }
+
+    if (-not $View.LegendPanel) { return }
+    $View.LegendPanel.Children.Clear()
+    $addPill = {
+        param([string]$Key, [string]$Label, [string]$Color, [string]$Swatch, [bool]$Toggle = $true)
+        $on = if ($Toggle) { [bool]$View.Show[$Key] } else { $true }
+        $b = New-Object System.Windows.Controls.Button
+        $b.Height = 24; $b.Padding = [System.Windows.Thickness]::new(9, 0, 10, 0); $b.Margin = [System.Windows.Thickness]::new(3, 2, 3, 2)
+        $b.FontSize = 11.0; $b.Background = Get-CachedBrush $(if ($on) { "#17171F" } else { "#0F0F14" })
+        $b.BorderBrush = Get-CachedBrush $(if ($on) { "#3D3D4C" } else { "#232330" })
+        $b.Foreground = Get-CachedBrush $(if ($on) { "#E4E4E7" } else { "#71717A" })
+        $sp = New-Object System.Windows.Controls.StackPanel; $sp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        [void]$sp.Children.Add((New-DpcLegendSwatch -Kind $Swatch -Color $Color -On $on))
+        $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = $Label; $tb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$sp.Children.Add($tb)
+        $b.Content = $sp
+        if ($Toggle) {
+            $b.Cursor = [System.Windows.Input.Cursors]::Hand
+            $b.ToolTip = "Click to show or hide $Label"
+            $b.Tag = [PSCustomObject]@{ View = $View; Key = $Key }
+            $b.Add_Click({
+                param($s, $e)
+                try {
+                    $v = $s.Tag.View; $k = $s.Tag.Key
+                    $v.Show[$k] = -not [bool]$v.Show[$k]
+                    Update-DpcFrameGraph -View $v
+                    Update-DpcGraphControls -View $v
+                } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
+            })
+        } else {
+            $b.IsHitTestVisible = $false
+        }
+        [void]$View.LegendPanel.Children.Add($b)
+    }
+
+    switch ($View.Mode) {
+        "Frame" {
+            $fLbl = if ($d -and $d.FrameGen -and $d.RenderedFps -gt 0.0) { [string]::Format($inv, "Frame time (rendered - {0:0.0} FPS)", [object[]]@($d.RenderedFps)) } else { "Frame time (present)" }
+            & $addPill "Frame" $fLbl "#38BDF8" "line" $true
+            if ($d -and $d.HasDisp) {
+                $dLbl = if ($d.FrameGen -and $d.AvgFps -gt 0.0) { [string]::Format($inv, "Display time (on-screen - {0:0.0} FPS)", [object[]]@($d.AvgFps)) } else { "Display time (on-screen)" }
+                & $addPill "Display" $dLbl "#4ADE80" "line" $true
+            }
+            if ($d) { & $addPill "Mov" "Moving avg" "#94A3B8" "dash" $true }
+        }
+        "Fps" {
+            $pLbl = if ($d -and $d.FrameGen -and $d.AvgFps -gt 0.0) { [string]::Format($inv, "Display FPS (on-screen - {0:0.0})", [object[]]@($d.AvgFps)) }
+                    elseif ($d -and $d.AvgFps -gt 0.0) { [string]::Format($inv, "FPS ({0:0.0})", [object[]]@($d.AvgFps)) }
+                    else { "FPS" }
+            & $addPill "FpsPrimary" $pLbl "#4ADE80" "line" $true
+            if ($d -and $d.FrameGen -and $d.RenderedFps -gt 0.0) {
+                & $addPill "FpsRendered" ([string]::Format($inv, "Rendered FPS ({0:0.0})", [object[]]@($d.RenderedFps))) "#38BDF8" "line" $true
+            }
+            if ($d) { & $addPill "FpsMov" "Moving avg" "#94A3B8" "dash" $true }
+        }
+        "Work" {
+            $canTogWork = [bool]($d -and $d.HasGpu)
+            & $addPill "Cpu" "CPU busy" "#38BDF8" "line" $canTogWork
+            if ($canTogWork) { & $addPill "Gpu" "GPU busy" "#C084FC" "line" $true }
+        }
+        "Pc" {
+            & $addPill "Pc" "PC latency (Reflex)" "#34D399" "line" $false
+        }
+        "All" {
+            if ($g.OnScreen) { & $addPill "Frame" "Display time" "#4ADE80" "line" $false }
+            else { & $addPill "Frame" "Frame time" "#38BDF8" "line" $false }
+            if ($d -and $d.FrameAt.Length -gt 0) { & $addPill "Cpu" "CPU busy" "#38BDF8" "line" $false }
+            if ($d -and $d.HasGpu) { & $addPill "Gpu" "GPU busy" "#C084FC" "line" $false }
+            if ($d -and $d.HasPc) { & $addPill "Pc" "PC latency" "#34D399" "line" $false }
+        }
+    }
+    $anyRed = $false
+    if ($g.HasShaders -and $g.ShaderAt.Length -gt 0) {
+        $shHit = if ($View.Shaders) { @($View.Shaders.Hit[0]).Count } else { 0 }
+        if ($shHit -gt 0) { $anyRed = $true }
+        $shLbl = if ($shHit -gt 0) { "Shaders ($($g.ShaderAt.Length) - $shHit in stutter)" } else { "Shaders ($($g.ShaderAt.Length))" }
+        & $addPill "Shaders" $shLbl "#34D399" "diamond" ($View.Mode -ne "All")
+    }
+    if ($g.HasTrace -and $g.Spikes.Length -gt 0) {
+        $spHit = if ($View.Spikes) { @($View.Spikes.Hit[0]).Count } else { 0 }
+        if ($spHit -gt 0) { $anyRed = $true }
+        $spLbl = if ($spHit -gt 0) { "Driver spikes >250 us ($($g.Spikes.Length) - $spHit in stutter)" } else { "Driver spikes >250 us ($($g.Spikes.Length))" }
+        & $addPill "Spikes" $spLbl "#38BDF8" "tick" ($View.Mode -ne "All")
+    }
+    if ($anyRed) {
+        $note = New-Object System.Windows.Controls.TextBlock
+        $note.Text = "Red = inside a stutter"; $note.FontSize = 10.5; $note.Foreground = Get-CachedBrush "#FDA4AF"
+        $note.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $note.Margin = [System.Windows.Thickness]::new(6, 2, 0, 2)
+        [void]$View.LegendPanel.Children.Add($note)
+    }
+}
+
 # The graph of the report and of the large window: how long every frame of a run took, with everything that can hold a
 # frame up on lanes under it. Runs: New-DpcFrameRun's. From and To: the seconds shown, both 0 for the whole check.
 # Earlier: the runs of a past check that this one is compared with, whose line goes behind (Was: the one drawn now).
 function New-DpcGraphView {
-    param($Canvas, $Runs, [int]$Index = 0, [switch]$Large, $Earlier = $null)
+    param($Canvas, $Runs, [int]$Index = 0, [switch]$Large, [switch]$Share, $Earlier = $null, [string]$Mode = "")
+    $defMode = if ($Mode) { $Mode } elseif ($Large -or $Share) { "All" } else { "Frame" }
     return [PSCustomObject]@{
         Earlier = @($Earlier | Where-Object { $_ -and $_.Graph }); Was = $null; WasDetail = $null
-        Canvas = $Canvas; Runs = $Runs; Index = $Index; Large = [bool]$Large; From = 0.0; To = 0.0; Buttons = [System.Collections.Generic.List[object]]::new()
-        Caption = $null; Rows = $null; Strip = $null; StripFrame = $null; Range = $null; Window = $null; Next = $null
+        Canvas = $Canvas; Runs = $Runs; Index = $Index; Large = [bool]$Large; Share = [bool]$Share; From = 0.0; To = 0.0; Buttons = [System.Collections.Generic.List[object]]::new()
+        Mode = $defMode; ScaleMode = "Auto"
+        Show = @{ Frame = $true; Display = $true; Mov = $false; Shaders = $true; Spikes = $true; FpsPrimary = $true; FpsRendered = $false; FpsMov = $false; Cpu = $true; Gpu = $true }
+        Caption = $null; Rows = $null; Strip = $null; StripFrame = $null; Range = $null; Window = $null; Next = $null; Reset = $null
+        Badge = $null; TabButtons = @{}; ScaleBox = $null; Callout = $null; CalloutText = $null; LegendPanel = $null
         Marks = @(); MarksOf = -1; Spikes = $null; Shaders = $null; Selected = 0; DragX = -1.0; DragFrom = 0.0
         Left = 0.0; Top = 0.0; PlotWidth = 0.0; Bottom = 0.0; ShownFrom = 0.0; ShownTo = 0.0
-        Cross = $null; Tip = $null; TipTitle = $null; TipNames = $null; TipValues = $null; LastX = -1
+        Cross = $null; Tip = $null; TipTitle = $null; TipRows = $null; TipNames = $null; TipValues = $null; LastX = -1
     }
 }
 
@@ -60088,6 +60817,7 @@ function Add-DpcGraphRunButtons {
                 $v = $s.Tag.View
                 $v.Index = $s.Tag.Index; $v.From = 0.0; $v.To = 0.0; $v.Selected = 0
                 Update-DpcFrameGraph -View $v
+                Update-DpcGraphControls -View $v
                 if ($v.Rows) { Update-DpcGraphRows -View $v }
                 if ($v.Strip) { Update-DpcGraphStrip -View $v }
             } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
@@ -60097,13 +60827,74 @@ function Add-DpcGraphRunButtons {
     }
 }
 
+# Builds the segmented tab pill bar + Y-axis scale ComboBox shared by the inline card and the large window.
+function Add-DpcGraphToolbar {
+    param($View, $Parent, [string]$Margin = "0,8,0,0")
+    $bar = New-Object System.Windows.Controls.DockPanel
+    $bar.Margin = [System.Windows.Thickness]::new([double]($Margin -split ',')[0], [double]($Margin -split ',')[1], [double]($Margin -split ',')[2], [double]($Margin -split ',')[3])
+    $rhs = New-Object System.Windows.Controls.StackPanel
+    $rhs.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+    $rhs.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [System.Windows.Controls.DockPanel]::SetDock($rhs, [System.Windows.Controls.Dock]::Right)
+    $yl = New-Object System.Windows.Controls.TextBlock
+    $yl.Text = "Y-axis"; $yl.FontSize = 11.0; $yl.Foreground = Get-CachedBrush "#A1A1AA"
+    $yl.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $yl.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+    $cb = New-Object System.Windows.Controls.ComboBox
+    $cb.Width = 104; $cb.Height = 24; $cb.FontSize = 11.0; $cb.VerticalContentAlignment = [System.Windows.VerticalAlignment]::Center
+    foreach ($opt in @("Auto-fit", "Tight", "Full (0-based)")) { [void]$cb.Items.Add($opt) }
+    $cb.SelectedIndex = switch ($View.ScaleMode) { "Tight" { 1 } "Full" { 2 } default { 0 } }
+    $cb.Tag = $View
+    $cb.Add_SelectionChanged({
+        param($s, $e)
+        try {
+            $v = $s.Tag
+            $v.ScaleMode = switch ($s.SelectedIndex) { 1 { "Tight" } 2 { "Full" } default { "Auto" } }
+            Update-DpcFrameGraph -View $v
+        } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
+    })
+    $View.ScaleBox = $cb
+    [void]$rhs.Children.Add($yl); [void]$rhs.Children.Add($cb)
+    [void]$bar.Children.Add($rhs)
+
+    $pillBorder = New-Object System.Windows.Controls.Border
+    $pillBorder.Background = Get-CachedBrush "#09090D"
+    $pillBorder.BorderBrush = Get-CachedBrush "#2D2D3A"
+    $pillBorder.BorderThickness = [System.Windows.Thickness]::new(1)
+    $pillBorder.CornerRadius = [System.Windows.CornerRadius]::new(7)
+    $pillBorder.Padding = [System.Windows.Thickness]::new(2)
+    $pillBorder.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+    $tabs = New-Object System.Windows.Controls.StackPanel
+    $tabs.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+    foreach ($item in @(@("Frame", "Frame Time"), @("Fps", "FPS"), @("Work", "CPU & GPU"), @("Pc", "PC Latency"), @("All", "All tracks"))) {
+        $b = New-Object System.Windows.Controls.Button
+        $b.Content = $item[1]; $b.Height = 22; $b.FontSize = 11.0; $b.Padding = [System.Windows.Thickness]::new(10, 0, 10, 0)
+        $b.Margin = [System.Windows.Thickness]::new(1, 0, 1, 0); $b.BorderThickness = [System.Windows.Thickness]::new(1)
+        $b.Tag = [PSCustomObject]@{ View = $View; Mode = $item[0] }
+        $b.Add_Click({
+            param($s, $e)
+            try {
+                $v = $s.Tag.View
+                if ($v.Mode -eq $s.Tag.Mode) { return }
+                $v.Mode = $s.Tag.Mode
+                Update-DpcFrameGraph -View $v
+                Update-DpcGraphControls -View $v
+            } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
+        })
+        $View.TabButtons[$item[0]] = $b
+        [void]$tabs.Children.Add($b)
+    }
+    $pillBorder.Child = $tabs
+    [void]$bar.Children.Add($pillBorder)
+    [void]$Parent.Children.Add($bar)
+}
+
 # The report's graph, with the stutters listed under it. The drawing follows the window's width, and the mouse shows the
 # values at a moment.
 function Add-DpcFrameGraph {
     param($Panel, $Make, $Runs, $Earlier = $null)
     $list = @($Runs | Where-Object { $_ -and $_.Graph })
     if ($list.Count -eq 0) { return }
-    $box = & $Make.Card "#08080C" "#2D2D3A" "14,11" "0,0,0,8"
+    $box = & $Make.Card "#0F0F14" "#2D2D3A" "14,11" "0,0,0,8"
     $sp = New-Object System.Windows.Controls.StackPanel
     $hdr = New-Object System.Windows.Controls.DockPanel
     $right = New-Object System.Windows.Controls.StackPanel
@@ -60112,8 +60903,17 @@ function Add-DpcFrameGraph {
     [System.Windows.Controls.DockPanel]::SetDock($right, [System.Windows.Controls.Dock]::Right)
     [void]$hdr.Children.Add($right)
     $left = New-Object System.Windows.Controls.StackPanel
-    [void]$left.Children.Add((& $Make.Txt "Frame times over the check" "#FFFFFF" 13 $true $false "0,0,0,0"))
-    $caption = & $Make.Txt "" "#B4B4C2" 11 $false $true "0,2,14,0"
+    $titleRow = New-Object System.Windows.Controls.StackPanel
+    $titleRow.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+    [void]$titleRow.Children.Add((& $Make.Txt "Frame times over the check" "#FFFFFF" 13 $true $false "0,0,8,0"))
+    $badge = New-Object System.Windows.Controls.Border
+    $badge.BorderThickness = [System.Windows.Thickness]::new(1); $badge.CornerRadius = [System.Windows.CornerRadius]::new(9)
+    $badge.Padding = [System.Windows.Thickness]::new(8, 1, 8, 1); $badge.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    $badgeTxt = New-Object System.Windows.Controls.TextBlock; $badgeTxt.FontSize = 10.5; $badgeTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $badge.Child = $badgeTxt
+    [void]$titleRow.Children.Add($badge)
+    [void]$left.Children.Add($titleRow)
+    $caption = & $Make.Txt "" "#A1A1AA" 11 $false $true "0,2,14,0"
     [void]$left.Children.Add($caption)
     [void]$hdr.Children.Add($left)
     [void]$sp.Children.Add($hdr)
@@ -60121,10 +60921,8 @@ function Add-DpcFrameGraph {
     $cv = New-Object System.Windows.Controls.Canvas
     $cv.Background = [System.Windows.Media.Brushes]::Transparent
     $cv.ClipToBounds = $true; $cv.SnapsToDevicePixels = $true
-    $cv.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
-    [void]$sp.Children.Add($cv)
     $view = New-DpcGraphView -Canvas $cv -Runs $list -Earlier $Earlier
-    $view.Caption = $caption
+    $view.Caption = $caption; $view.Badge = $badge
     $cv.Tag = $view
     $Script:DpcReportGraph = $view
     Add-DpcGraphRunButtons -View $view -Panel $right
@@ -60138,8 +60936,12 @@ function Add-DpcFrameGraph {
         return $b
     }
     $first = if ($list.Count -gt 1) { 12.0 } else { 4.0 }
-    $view.Next = & $mk "Next stutter" "Show what happened in the next stutter" $first $view { param($s, $e) Show-DpcGraphStutter -View $s.Tag -Step 1 }
-    [void](& $mk "Open large" "The same graph in a window of its own, down to single frames" 4.0 $view { param($s, $e) Show-DpcGraphWindow -Runs $s.Tag.Runs -Index $s.Tag.Index -Earlier $s.Tag.Earlier })
+    # Reset view sits to the LEFT of fixed-width Next stutter so Next stutter never shifts under the cursor.
+    $view.Reset = & $mk "Reset view" "Clear selected stutter and return to default view (Esc)" $first $view { param($s, $e) Clear-DpcGraphStutter -View $s.Tag }
+    $view.Reset.Visibility = [System.Windows.Visibility]::Collapsed
+    $view.Next = & $mk "Next stutter" "Show what happened in the next stutter" 4.0 $view { param($s, $e) Show-DpcGraphStutter -View $s.Tag -Step 1 }
+    $view.Next.MinWidth = 118.0; $view.Next.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Center
+    [void](& $mk "Open large" "The same graph in a window of its own, down to single frames" 4.0 $view { param($s, $e) Show-DpcGraphWindow -Runs $s.Tag.Runs -Index $s.Tag.Index -Earlier $s.Tag.Earlier -Mode "All" })
     [void](& $mk "Export for CapFrameX" "Save the frame times as a CSV file that CapFrameX opens$(if ($list.Count -gt 1) { ', one file per run' })" 4.0 $list {
         param($s, $e)
         $runsToSave = $s.Tag
@@ -60148,17 +60950,60 @@ function Add-DpcFrameGraph {
             if ($said) { $TxtDpcStatus.Text = $said.Text; $TxtDpcStatus.Foreground = Get-CachedBrush $(if ($said.Ok) { "#4ADE80" } else { "#F87171" }) }
         }
     })
+
+    Add-DpcGraphToolbar -View $view -Parent $sp -Margin "0,8,0,0"
+
+    $plotBox = New-Object System.Windows.Controls.Border
+    $plotBox.Background = Get-CachedBrush "#09090D"
+    $plotBox.BorderBrush = Get-CachedBrush "#22222E"
+    $plotBox.BorderThickness = [System.Windows.Thickness]::new(1)
+    $plotBox.CornerRadius = [System.Windows.CornerRadius]::new(8)
+    $plotBox.Padding = [System.Windows.Thickness]::new(6, 6, 6, 4)
+    $plotBox.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+    $plotBox.Child = $cv
+    [void]$sp.Children.Add($plotBox)
+
+    # Selected-stutter coral callout strip
+    $callout = New-Object System.Windows.Controls.Border
+    $callout.Background = Get-CachedBrush "#2B1117"; $callout.BorderBrush = Get-CachedBrush "#9F1239"
+    $callout.BorderThickness = [System.Windows.Thickness]::new(1); $callout.CornerRadius = [System.Windows.CornerRadius]::new(6)
+    $callout.Padding = [System.Windows.Thickness]::new(10, 5, 10, 5); $callout.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    $callout.Visibility = [System.Windows.Visibility]::Collapsed
+    $cDock = New-Object System.Windows.Controls.DockPanel
+    $cReset = New-Object System.Windows.Controls.Button
+    $cReset.Content = "Show all"; $cReset.FontSize = 11.0; $cReset.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $cReset.Padding = [System.Windows.Thickness]::new(6, 1, 6, 1); $cReset.Height = 20
+    $cReset.Background = [System.Windows.Media.Brushes]::Transparent; $cReset.BorderBrush = Get-CachedBrush "#9F1239"
+    $cReset.Foreground = Get-CachedBrush "#FECDD3"; $cReset.Tag = $view
+    $cReset.Add_Click({ param($s, $e) Clear-DpcGraphStutter -View $s.Tag })
+    [System.Windows.Controls.DockPanel]::SetDock($cReset, [System.Windows.Controls.Dock]::Right)
+    $cTxt = New-Object System.Windows.Controls.TextBlock
+    $cTxt.FontSize = 11.5; $cTxt.Foreground = Get-CachedBrush "#FECDD3"; $cTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
+    $cTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $cTxt.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
+    [void]$cDock.Children.Add($cReset); [void]$cDock.Children.Add($cTxt)
+    $callout.Child = $cDock
+    $view.Callout = $callout; $view.CalloutText = $cTxt
+    [void]$sp.Children.Add($callout)
+
+    # Clickable bottom legend pills
+    $leg = New-Object System.Windows.Controls.WrapPanel
+    $leg.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+    $leg.Margin = [System.Windows.Thickness]::new(0, 7, 0, 2)
+    $view.LegendPanel = $leg
+    [void]$sp.Children.Add($leg)
+
     $view.Rows = New-Object System.Windows.Controls.StackPanel
-    $view.Rows.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    $view.Rows.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
     [void]$sp.Children.Add($view.Rows)
     Update-DpcFrameGraph -View $view
+    Update-DpcGraphControls -View $view
     Update-DpcGraphRows -View $view
     Add-DpcGraphMouse -View $view
     $box.Child = $sp
     [void]$Panel.Children.Add($box)
 }
 
-# What the mouse does on a graph. The report's: shows the values, and a click on a stutter opens the large graph there.
+# What the mouse does on a graph. The report's: shows values, click a stutter to toggle/inspect it, double-click opens large.
 # The large window's: the wheel zooms, dragging moves and a double-click shows the whole check.
 function Add-DpcGraphMouse {
     param($View)
@@ -60194,7 +61039,13 @@ function Add-DpcGraphMouse {
             param($s, $e)
             $v = $s.Tag
             $m = Get-DpcGraphMarkAt -View $v -X $e.GetPosition($s).X
-            if ($m) { Show-DpcGraphWindow -Runs $v.Runs -Index $v.Index -Number $m.Number -Earlier $v.Earlier }
+            if ($m) {
+                if ($e.ClickCount -gt 1) { Show-DpcGraphWindow -Runs $v.Runs -Index $v.Index -Number $m.Number -Earlier $v.Earlier -Mode "All"; return }
+                if ($v.Selected -eq $m.Number) { Clear-DpcGraphStutter -View $v }
+                else { Show-DpcGraphStutter -View $v -Number $m.Number }
+            } elseif ($v.Selected -gt 0) {
+                Clear-DpcGraphStutter -View $v
+            }
         })
         return
     }
@@ -60226,14 +61077,14 @@ function Get-DpcGraphMarkAt {
     param($View, [double]$X)
     $best = $null; $near = 1000000.0
     foreach ($m in $View.Marks) {
-        if ($m.X -lt 0.0 -or $X -lt $m.X1 - 2.0 -or $X -gt $m.X2 + 2.0) { continue }
+        if ($m.X -lt 0.0 -or $X -lt $m.X1 - 3.0 -or $X -gt $m.X2 + 3.0) { continue }
         $off = [math]::Abs($X - $m.X)
         if ($off -lt $near) { $near = $off; $best = $m }
     }
     return $best
 }
 
-# Draws the graph of the chosen run at the canvas's size
+# Draws the graph of the chosen run at the canvas's size (single-canvas Idea 1 tabs + compact Studio Multi-Track "All" mode).
 function Update-DpcFrameGraph {
     param($View)
     $cv = $View.Canvas
@@ -60249,7 +61100,6 @@ function Update-DpcFrameGraph {
     }
     if ($View.MarksOf -ne $View.Index) {
         $View.Marks = @(Get-DpcGraphMarks -Graph $g -Detail $d); $View.MarksOf = $View.Index
-        # Two colours each: amber for what ran inside a stutter (a driver's only where the report matches it), blue for the rest
         $View.Spikes = @{ Hit = $g.SpikeMarks($true); Other = $g.SpikeMarks($false) }
         $View.Shaders = @{ Hit = $g.ShaderMarks($true); Other = $g.ShaderMarks($false) }
     }
@@ -60258,228 +61108,729 @@ function Update-DpcFrameGraph {
     $from = if ($whole) { 0.0 } else { [double]$View.From }
     $to = if ($whole) { $all } else { [double]$View.To }
     $span = $to - $from
-    # A bar per frame once they are wide enough to be seen
-    $bars = ($d -and $d.LineCount($from, $to) -le ([math]::Floor([double]$cv.ActualWidth) - 176.0) / 4.0)
-    # The check it is compared with: the same run of it, or its last one. Not behind single bars: two frames of two checks
-    # have nothing to do with each other.
+    $mode = if ($View.Mode -in @("Frame", "Fps", "Work", "Pc", "All")) { $View.Mode } else { "Frame" }
+    if ($mode -eq "Work" -and -not ($d -and $d.FrameAt.Length -gt 0)) { $mode = "Frame" }
+    if ($mode -eq "Pc" -and -not ($d -and $d.HasPc)) { $mode = "Frame" }
+    if ($mode -eq "Fps" -and -not $d) { $mode = "Frame" }
+
+    $leftW = 54.0
+    $rightPad = 12.0
+    $w = [math]::Floor([double]$cv.ActualWidth)
+    if ($w -lt 260.0) { return }
+    $plotW = $w - $leftW - $rightPad
+    if ($plotW -lt 120.0) { return }
+
+    # A bar per frame once they are wide enough to be seen (Frame and All modes)
+    $bars = ($d -and $mode -in @("Frame", "All") -and $d.LineCount($from, $to) -le $plotW / 4.0)
     $was = if ($View.Earlier.Count -gt 0) { $View.Earlier[[math]::Min($View.Index, $View.Earlier.Count - 1)] } else { $null }
     $wasD = if ($was) { Get-DpcFrameDetail -Run $was } else { $null }
     if ($bars -or (-not $wasD -and -not $whole)) { $was = $null; $wasD = $null }
     $View.Was = $was; $View.WasDetail = $wasD
 
-    # The lanes that this run has something for
-    $lanes = [System.Collections.Generic.List[object]]::new()
-    $lane = { param([string]$Key, [string]$Name, [string]$Say, [double]$High) [void]$lanes.Add([PSCustomObject]@{ Key = $Key; Name = $Name; Say = $Say; High = $High; Y = 0.0 }) }
-    & $lane "Frame" "Frame time" $(if ($g.OnScreen) { "ms on the screen" } else { "ms per frame" }) 250.0
-    if ($d -and $d.FrameAt.Length -gt 0) {
-        & $lane "Work" $(if ($d.HasGpu) { "CPU and GPU" } else { "CPU" }) "ms of work per frame" 86.0
-        if ($d.HasPc) { & $lane "Pc" "PC latency" "ms from click to screen" 62.0 }
-    }
-    if ($g.HasShaders -and $g.ShaderAt.Length -gt 0) { & $lane "Shaders" "Shaders compiled" "by the game, while playing" 26.0 }
-    $othersTop = 0.0
-    foreach ($v in $g.Others) { if ($v -gt $othersTop) { $othersTop = $v } }
-    if ($View.Large -and $othersTop -ge 1.0) { & $lane "Others" "Other programs" "their share of all CPUs" 26.0 }
-    if ($g.HasTrace -and $g.Spikes.Length -gt 0) { & $lane "Spikes" "Driver spikes" "DPCs and ISRs over 250 us" 30.0 }
-
-    $topY = 16.0; $gap = 22.0; $leftW = 168.0; $axisH = 24.0
     $noSpikes = if ($g.HasTrace -and $g.Spikes.Length -eq 0) { "Driver spikes over 250 us: none" } elseif (-not $g.HasTrace) { "Without the kernel trace, the driver spikes can't be shown." } else { "" }
-    if ($noSpikes) { $axisH += 18.0 }
-    $rest = 0.0
-    foreach ($l in $lanes) { if ($l.Key -ne "Frame") { $rest += $l.High + $gap } }
-    if ($View.Large -and $cv.ActualHeight -gt 0.0) {
-        # In a low window the other lanes get lower together, as far as their names still have room
-        $room = $cv.ActualHeight - $topY - $axisH - 2.0
-        $k = if ($rest -gt 0.0) { [math]::Max(0.64, [math]::Min(1.0, ($room - 110.0) / $rest)) } else { 1.0 }
-        foreach ($l in $lanes) { if ($l.Key -ne "Frame") { $l.High *= $k } }
-        $gap *= $k
-        $lanes[0].High = [math]::Max(70.0, $room - $k * $rest)
+    $axisH = if ($noSpikes -and $mode -eq "All") { 40.0 } elseif ($noSpikes) { 40.0 } else { 24.0 }
+    $red = "#FB7185"
+    $every = 60.0
+    $maxXTicks = if ($plotW -ge 900.0) { 13.5 } else { 8.5 }
+    foreach ($s in @(0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0)) { if ($span / $s -le $maxXTicks) { $every = $s; break } }
+    $fmtX = if ($every -lt 0.1) { "{0:0.00} s" } elseif ($every -lt 1.0) { "{0:0.0} s" } else { "{0:0} s" }
+
+    # Local helper to draw vertical gridlines as one Path (never wide Rectangles).
+    $drawVGrid = {
+        param([double]$Y, [double]$H)
+        $sb = [System.Text.StringBuilder]::new()
+        for ($k = [math]::Ceiling($from / $every - 0.0001); $k * $every -le $to + 0.0001 * $span; $k++) {
+            $xv = $plotW * ($k * $every - $from) / $span
+            if ($xv -lt 1.0 -or $xv -gt $plotW - 1.0) { continue }
+            [void]$sb.Append([string]::Format($inv, " M{0:0.#},0 V{1:0.#}", [object[]]@($xv, $H)))
+        }
+        $vp = Add-ChartPath -On $cv -Data $sb.ToString() -X $leftW -Y $Y -Stroke "#1E1E2B" -Thick 1.0
+        if ($vp) { [System.Windows.Media.RenderOptions]::SetEdgeMode($vp, [System.Windows.Media.EdgeMode]::Aliased) }
     }
-    $y = $topY
-    foreach ($l in $lanes) { $l.Y = $y; $y += $l.High + $gap }
-    $bottom = $y - $gap
-    if (-not $View.Large) { $cv.Height = $bottom + $axisH }
-    $w = [math]::Floor([double]$cv.ActualWidth)
-    if ($w -lt 360.0) { return }
-    $plotW = $w - $leftW - 8.0
+
+    # Local helper to draw dashed horizontal threshold Path.
+    $drawDashLine = {
+        param([double]$Y, [string]$Color, [double[]]$Dash, [string]$Label = "", [bool]$Above = $true)
+        $dp = Add-ChartPath -On $cv -Data ([string]::Format($inv, "M0,0 H{0:0.#}", [object[]]@($plotW))) -X $leftW -Y $Y -Stroke $Color -Thick 1.0
+        if ($dp) {
+            $dp.StrokeDashArray = [System.Windows.Media.DoubleCollection]::new($Dash)
+            [System.Windows.Media.RenderOptions]::SetEdgeMode($dp, [System.Windows.Media.EdgeMode]::Aliased)
+        }
+        if ($Label) {
+            $ly = if ($Above) { $Y - 14.0 } else { $Y + 2.0 }
+            [void](Add-ChartText -On $cv -Text $Label -X ($leftW + $plotW - 6.0) -Y $ly -Color $Color -Size 10.0 -Align Right)
+        }
+    }
+
+    # Local helper to draw a subtle dashed vertical coral guide inside a lane.
+    $drawVGuide = {
+        param([double]$X, [double]$Y, [double]$H, [string]$Color, [double]$Thick = 1.0)
+        $gp = Add-ChartPath -On $cv -Data ([string]::Format($inv, "M0,0 V{0:0.#}", [object[]]@($H))) -X $X -Y $Y -Stroke $Color -Thick $Thick
+        if ($gp) { $gp.StrokeDashArray = [System.Windows.Media.DoubleCollection]::new([double[]]@(3.0, 3.0)) }
+    }
+
+    # Local helper to draw bottom event pins (shaders as diamond polygons + driver spikes scaled to actual max).
+    $drawPins = {
+        param([double]$LaneY, [double]$LaneH, [bool]$WantShaders, [bool]$WantSpikes, [bool]$FullHeight)
+        if ($WantSpikes -and $g.HasTrace -and $g.Spikes.Length -gt 0 -and $View.Spikes) {
+            $fullSp = 0.0
+            foreach ($set in @($View.Spikes.Hit, $View.Spikes.Other)) { foreach ($v in $set[1]) { if ($v -gt $fullSp) { $fullSp = $v } } }
+            if ($fullSp -le 0.0) { $fullSp = 0.5 }
+            $spH = if ($FullHeight) { [math]::Max(14.0, $LaneH - 18.0) } else { 20.0 }
+            $minPx = if ($FullHeight) { 7.0 } else { 6.0 }
+            $spY = $LaneY + $LaneH - $spH
+            [void](Add-ChartPath -On $cv -Data ([ZeroHook.DpcBench.ZhFrameDetail]::MarkPath($View.Spikes.Other[0], $View.Spikes.Other[1], $from, $to, $plotW, $spH, $fullSp, $minPx)) -X $leftW -Y $spY -Fill "#38BDF8")
+            [void](Add-ChartPath -On $cv -Data ([ZeroHook.DpcBench.ZhFrameDetail]::MarkPath($View.Spikes.Hit[0], $View.Spikes.Hit[1], $from, $to, $plotW, $spH, $fullSp, $minPx)) -X $leftW -Y $spY -Fill $red)
+        }
+        if ($WantShaders -and $g.HasShaders -and $g.ShaderAt.Length -gt 0 -and $View.Shaders) {
+            $cy = $LaneH - 12.0
+            $r = if ($FullHeight) { 4.5 } else { 4.8 }
+            foreach ($pair in @(@($View.Shaders.Other, "#34D399"), @($View.Shaders.Hit, $red))) {
+                $atArr = $pair[0][0]
+                if (-not $atArr -or $atArr.Length -eq 0) { continue }
+                $xs = [System.Collections.Generic.List[double]]::new()
+                for ($si = 0; $si -lt $atArr.Length; $si++) {
+                    $st = [double]$atArr[$si]
+                    if ($st -lt $from -or $st -gt $to) { continue }
+                    [void]$xs.Add($plotW * ($st - $from) / $span)
+                }
+                if ($xs.Count -eq 0) { continue }
+                $xs.Sort()
+                # F1 (Nonzero) + 2 px dedupe prevents overlapping shader diamonds from canceling to hollow under EvenOdd fill.
+                $sbD = [System.Text.StringBuilder]::new("F1")
+                $lastDx = -999.0
+                foreach ($dx in $xs) {
+                    if ($dx - $lastDx -lt 2.0) { continue }
+                    $lastDx = $dx
+                    [void]$sbD.Append([string]::Format($inv, " M{0:0.#},{1:0.#} L{2:0.#},{3:0.#} L{0:0.#},{4:0.#} L{5:0.#},{3:0.#} Z", [object[]]@($dx, ($cy - $r), ($dx + $r), $cy, ($cy + $r), ($dx - $r))))
+                }
+                if ($sbD.Length -gt 2) {
+                    [void](Add-ChartPath -On $cv -Data $sbD.ToString() -X $leftW -Y $LaneY -Fill $pair[1] -Stroke "#09090D" -Thick 1.0)
+                }
+            }
+        }
+    }
+
+    # Local helper to draw compact inline corner pill on multi-track lanes.
+    $drawCornerPill = {
+        param([string]$Title, [string]$Sub, [double]$LaneY)
+        $pb = New-Object System.Windows.Controls.Border
+        $pb.Background = Get-CachedBrush "#E00F0F16"; $pb.BorderBrush = Get-CachedBrush "#2D2D3A"
+        $pb.BorderThickness = [System.Windows.Thickness]::new(1); $pb.CornerRadius = [System.Windows.CornerRadius]::new(4)
+        $pb.Padding = [System.Windows.Thickness]::new(6, 1, 6, 1); $pb.IsHitTestVisible = $false
+        $tb = New-Object System.Windows.Controls.TextBlock; $tb.FontSize = 10.5
+        $r1 = New-Object System.Windows.Documents.Run($Title); $r1.FontWeight = [System.Windows.FontWeights]::SemiBold; $r1.Foreground = Get-CachedBrush "#E4E4E7"
+        [void]$tb.Inlines.Add($r1)
+        if ($Sub) {
+            $r2 = New-Object System.Windows.Documents.Run("  -  $Sub"); $r2.Foreground = Get-CachedBrush "#9CA3AF"
+            [void]$tb.Inlines.Add($r2)
+        }
+        $pb.Child = $tb
+        [System.Windows.Controls.Canvas]::SetLeft($pb, $leftW + 7.0); [System.Windows.Controls.Canvas]::SetTop($pb, $LaneY + 5.0)
+        [System.Windows.Controls.Panel]::SetZIndex($pb, 1)
+        [void]$cv.Children.Add($pb)
+    }
+
+    # Local helper to draw the top pill for a selected stutter (or all stutters in Work/Pc modes).
+    $drawTopPill = {
+        param([double]$Cx, [string]$Label, [bool]$Active, [double]$TopY)
+        $pb = New-Object System.Windows.Controls.Border
+        $pb.Background = Get-CachedBrush $(if ($Active) { $red } else { "#17171F" })
+        $pb.BorderBrush = Get-CachedBrush $(if ($Active) { "#FECDD3" } else { "#4B4B5F" })
+        $pb.BorderThickness = [System.Windows.Thickness]::new(1); $pb.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $pb.Padding = [System.Windows.Thickness]::new(7, 1, 7, 1); $pb.IsHitTestVisible = $false
+        $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = $Label; $tb.FontSize = 10.0; $tb.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $tb.Foreground = Get-CachedBrush $(if ($Active) { "#0B0B0F" } else { "#FDA4AF" })
+        $pb.Child = $tb
+        $pb.Measure([System.Windows.Size]::new(300.0, 40.0))
+        $pw = $pb.DesiredSize.Width; $ph = $pb.DesiredSize.Height
+        $px = [math]::Max($leftW, [math]::Min($leftW + $plotW - $pw, $Cx - 0.5 * $pw))
+        $py = [math]::Max(1.0, $TopY - $ph - 4.0)
+        [System.Windows.Controls.Canvas]::SetLeft($pb, $px); [System.Windows.Controls.Canvas]::SetTop($pb, $py)
+        [System.Windows.Controls.Panel]::SetZIndex($pb, 2)
+        [void]$cv.Children.Add($pb)
+        return [PSCustomObject]@{ X1 = $px; X2 = $px + $pw; Y = $py }
+    }
+
+    # Local helper to draw the before/after comparison key on the canvas (expected by test_dpc_versus & test_dpc_share).
+    $drawCompareKey = {
+        param([double]$TopY)
+        if ($View.Earlier.Count -eq 0) { return }
+        $beforeLbl = if ($was) { "before" } else { "before: zoom out" }
+        $mTmp = [System.Windows.Controls.TextBlock]::new()
+        $mTmp.Text = $beforeLbl; $mTmp.FontSize = 10.5
+        $mTmp.Measure([System.Windows.Size]::new(200.0, 30.0))
+        $wBefore = $mTmp.DesiredSize.Width
+        $kx = $leftW + $plotW - 8.0
+        $xAfter = $kx - $wBefore - 26.0
+        # Add "after" before "before" so logical child order is "after, before".
+        $afterFill = if ($mode -eq "All" -and $g.OnScreen) { "#4ADE80" } else { "#38BDF8" }
+        $ktA = Add-ChartText -On $cv -Text "after" -X $xAfter -Y ($TopY + 5.0) -Color "#D4D4D8" -Size 10.5 -Align Right
+        $ktA.Measure([System.Windows.Size]::new(200.0, 30.0))
+        [void](Add-ChartBox -On $cv -X ($xAfter - $ktA.DesiredSize.Width - 15.0) -Y ($TopY + 11.0) -Width 11.0 -Height 2.5 -Fill $afterFill -Radius 1.0)
+        [void](Add-ChartText -On $cv -Text $beforeLbl -X $kx -Y ($TopY + 5.0) -Color "#D4D4D8" -Size 10.5 -Align Right)
+        [void](Add-ChartBox -On $cv -X ($kx - $wBefore - 15.0) -Y ($TopY + 11.0) -Width 11.0 -Height 2.5 -Fill "#85858F" -Radius 1.0)
+    }
+
+    # Compute hit-test positions for all numbered stutters
     $cv.Children.Clear()
     $View.ShownFrom = $from; $View.ShownTo = $to
-    $View.Cross = $null; $View.Tip = $null; $View.LastX = -1
-    $View.Left = $leftW; $View.Top = $topY; $View.PlotWidth = $plotW; $View.Bottom = $bottom
-
-    # The stutters' bands, behind everything
+    $View.Cross = $null; $View.Tip = $null; $View.TipRows = $null; $View.LastX = -1
     foreach ($m in $View.Marks) {
         $a = [math]::Min($m.At, $m.PeakAt); $b = [math]::Max($m.At + $m.Ms / 1000.0, $m.PeakAt + $m.PeakMs / 1000.0)
         if ($b -le $from -or $a -ge $to) { $m.X = -1.0; continue }
         $m.X = $leftW + $plotW * [math]::Max(0.0, [math]::Min(1.0, ($m.PeakAt + 0.0005 * $m.PeakMs - $from) / $span))
         $x1 = $leftW + $plotW * ($a - $from) / $span; $x2 = $leftW + $plotW * ($b - $from) / $span
-        if ($x2 - $x1 -lt 7.0) { $x1 = $m.X - 3.5; $x2 = $m.X + 3.5 }
+        if ($x2 - $x1 -lt 10.0) { $x1 = $m.X - 5.0; $x2 = $m.X + 5.0 }
         $m.X1 = [math]::Max($leftW, $x1); $m.X2 = [math]::Min($leftW + $plotW, $x2)
-        [void](Add-ChartBox -On $cv -X $m.X1 -Y ($topY - 5.0) -Width ($m.X2 - $m.X1) -Height ($bottom - $topY + 8.0) -Fill $(if ($m.Number -eq $View.Selected -and $m.X2 - $m.X1 -lt 80.0) { "#4DFBBF24" } else { "#24FBBF24" }) -Radius 2.0)
+        $m.Y = -1.0
     }
 
-    $yTop = 0.0
-    foreach ($l in $lanes) {
-        $h = $l.High
-        [void](Add-ChartText -On $cv -Text $l.Name -X 0.0 -Y ($l.Y - 3.0) -Color "#E4E4E7" -Size 12 -Bold)
-        [void](Add-ChartText -On $cv -Text $l.Say -X 0.0 -Y ($l.Y + 13.0))
-        # Frame time, CPU and GPU, and PC latency have an axis, the others only a line to stand on
-        $top = 0.0; $step = 0.0
-        if ($l.Key -eq "Frame") {
-            $long = if ($d) { $d.LongestLine($from, $to) } else { $g.MaxMs }; $usual = [double]$g.MedianMs
-            if ($was) { $long = [math]::Max($long, $(if ($wasD) { $wasD.LongestLine($from, $to) } else { $was.Graph.MaxMs })); $usual = [math]::Max($usual, [double]$was.Graph.MedianMs) }
-            $ax = [ZeroHook.DpcBench.ZhFrameGraph]::AxisFor($long, $usual); $top = [double]$ax[0]; $step = [double]$ax[1]; $yTop = $top
+    $lanes = [System.Collections.Generic.List[object]]::new()
+    $capLine = 12.0 * [double]$g.MedianMs
+    if ($mode -eq "All") {
+        $addLane = { param([string]$Key, [string]$Name, [string]$Say, [double]$High) [void]$lanes.Add([PSCustomObject]@{ Key = $Key; Name = $Name; Say = $Say; High = $High; Y = 0.0 }) }
+        & $addLane "Frame" $(if ($g.OnScreen) { "Display time" } else { "Frame time" }) $(if ($g.OnScreen) { "ms on screen" } else { "ms per frame" }) 196.0
+        if ($d -and $d.FrameAt.Length -gt 0) {
+            & $addLane "Work" $(if ($d.HasGpu) { "CPU & GPU" } else { "CPU" }) "ms work" 86.0
+            if ($d.HasPc) { & $addLane "Pc" "PC latency" "ms" 76.0 }
         }
-        elseif ($l.Key -eq "Work" -or $l.Key -eq "Pc") {
-            $high = if ($l.Key -eq "Pc") { $d.LongestPc($from, $to) } else { [math]::Max($d.LongestCpu($from, $to), $d.LongestGpu($from, $to)) }
-            # A loading pause would flatten everything else here too
-            $usual = if ($l.Key -eq "Pc") { 4.0 * $d.PcMedianMs } else { 12000.0 * $d.Seconds / $d.FrameAt.Length }
-            $axis = Get-ChartAxis -Want ([math]::Min($high, $usual)) -Steps 2
-            $top = $axis.Top; $step = $axis.Step
+        $othersTop = 0.0
+        foreach ($v in $g.Others) { if ($v -gt $othersTop) { $othersTop = $v } }
+        if ($View.Large -and -not $View.Share -and $othersTop -ge 1.0) { & $addLane "Others" "Other programs" "% all CPUs" 46.0 }
+        $hasEv = ($g.HasShaders -and $g.ShaderAt.Length -gt 0) -or ($g.HasTrace -and $g.Spikes.Length -gt 0)
+        if ($hasEv) {
+            $evParts = @()
+            if ($g.HasShaders -and $g.ShaderAt.Length -gt 0) { $evParts += "$($g.ShaderAt.Length) shader$(if ($g.ShaderAt.Length -ne 1) { 's' })" }
+            if ($g.HasTrace -and $g.Spikes.Length -gt 0) { $evParts += "$($g.Spikes.Length) spike$(if ($g.Spikes.Length -ne 1) { 's' }) (>250 us)" }
+            & $addLane "Events" "Events" ($evParts -join ", ") 48.0
         }
-        if ($top -gt 0.0) {
-            for ($ms = 0.0; $ms -le $top + 0.001; $ms += $step) {
-                $ly = $l.Y + $h * (1.0 - $ms / $top)
-                [void](Add-ChartLine -On $cv -X $leftW -Y $ly -Width $plotW -Color $(if ($ms -eq 0.0) { "#3A3A48" } else { "#1C1C26" }))
-                [void](Add-ChartText -On $cv -Text ([string]::Format($inv, "{0:0.##}", [object[]]@($ms))) -X ($leftW - 48.0) -Y ($ly - 8.0) -Room 40.0 -Align Right)
-            }
-        } else { [void](Add-ChartLine -On $cv -X $leftW -Y ($l.Y + $h) -Width $plotW -Color "#3A3A48") }
-        switch ($l.Key) {
-            "Frame" {
-                # The colour keys of two checks under the lane's name. Zoomed in too far for the earlier one, its key says so.
-                $key = 0
-                foreach ($k in @(if ($View.Earlier.Count -gt 0) { , @("#38BDF8", "after"); , @("#85858F", $(if ($was) { "before" } else { "before: zoom out" })) })) {
-                    [void](Add-ChartBox -On $cv -X 0.0 -Y ($l.Y + 38.0 + 16.0 * $key) -Width 12.0 -Height 3.0 -Fill $k[0] -Radius 1.5)
-                    [void](Add-ChartText -On $cv -Text $k[1] -X 17.0 -Y ($l.Y + 31.0 + 16.0 * $key) -Color "#D4D4D8")
-                    $key++
+        $topY = if (-not $View.Share -and $View.Marks.Count -gt 0) { 24.0 } else { 8.0 }
+        $gap = 8.0
+        $rest = 0.0
+        foreach ($l in $lanes) { if ($l.Key -ne "Frame") { $rest += $l.High + $gap } }
+        if ($View.Large -and $cv.ActualHeight -gt 0.0) {
+            $room = $cv.ActualHeight - $topY - $axisH - 2.0
+            $k = if ($rest -gt 0.0) { [math]::Max(0.68, [math]::Min(1.0, ($room - 96.0) / $rest)) } else { 1.0 }
+            foreach ($l in $lanes) { if ($l.Key -ne "Frame") { $l.High *= $k } }
+            $gap *= $k
+            $lanes[0].High = [math]::Max(68.0, $room - $k * $rest)
+        }
+        $y = $topY
+        foreach ($l in $lanes) { $l.Y = $y; $y += $l.High + $gap }
+        $bottom = $y - $gap
+        if (-not $View.Large) { $cv.Height = $bottom + $axisH }
+        $View.Left = $leftW; $View.Top = $topY; $View.PlotWidth = $plotW; $View.Bottom = $bottom
+
+        foreach ($l in $lanes) {
+            $lh = $l.High; $ly = $l.Y
+            $hasHdr = ($l.Key -in @("Work", "Pc"))
+            $subY = if ($hasHdr) { $ly + 20.0 } else { $ly }
+            $subH = if ($hasHdr) { [math]::Max(18.0, $lh - 22.0) } else { $lh }
+            # Subtle framed lane box
+            [void](Add-ChartBox -On $cv -X $leftW -Y $ly -Width $plotW -Height $lh -Fill "#0D0D13" -Line "#282836" -Radius 5.0 -Thick 1.0)
+            & $drawVGrid $ly $lh
+            if ($l.Key -ne "Frame" -and $l.Key -ne "Events") {
+                foreach ($m in $View.Marks) {
+                    if ($m.X -lt 0.0) { continue }
+                    $isSel = ($m.Number -eq $View.Selected)
+                    & $drawVGuide $m.X ($ly + 1.0) ($lh - 2.0) $(if ($isSel) { "#CCFB7185" } else { "#52FB7185" }) $(if ($isSel) { 1.4 } else { 1.0 })
                 }
+            }
+            $ax = $null
+            if ($l.Key -eq "Frame") {
+                $fLo = 0.0; $fHi = 0.0
+                $cap = 12.0 * [double]$g.MedianMs
+                if ($d) { $b0 = $d.SeriesBounds("line", $from, $to, $cap); $fLo = $b0[0]; $fHi = $b0[1] }
+                else { $b0 = $g.BoundsRange(); $fLo = $b0[0]; $fHi = [math]::Min($b0[1], $cap) }
+                if ($was) {
+                    $wCap = 12.0 * [math]::Max([double]$g.MedianMs, [double]$was.Graph.MedianMs)
+                    $wb = if ($wasD) { $wasD.SeriesBounds("line", $from, $to, $wCap) } else { $was.Graph.BoundsRange() }
+                    if ($wb[1] -gt 0.0) {
+                        if ($fLo -le 0.0 -or $wb[0] -lt $fLo) { $fLo = $wb[0] }
+                        $fHi = [math]::Max($fHi, [math]::Min($wb[1], $wCap))
+                    }
+                }
+                $ax = Get-DpcGraphRange -Lo $fLo -Hi $fHi -Mode $(if ($bars) { "Full" } else { $View.ScaleMode }) -PlotH $subH
+            } elseif ($l.Key -eq "Work") {
+                $capW = 12000.0 * $d.Seconds / $d.FrameAt.Length
+                if ($View.ScaleMode -eq "Full") {
+                    $wb = $d.SeriesBounds("cpu", $from, $to, $capW)
+                    $wLo = $wb[0]; $wHi = $wb[1]
+                    if ($d.HasGpu) {
+                        $gb = $d.SeriesBounds("gpu", $from, $to, $capW)
+                        if ($gb[1] -gt 0.0) {
+                            if ($wLo -le 0.0 -or $gb[0] -lt $wLo) { $wLo = $gb[0] }
+                            $wHi = [math]::Max($wHi, $gb[1])
+                        }
+                    }
+                    $ax = Get-DpcGraphRange -Lo $wLo -Hi $wHi -Mode "Full" -PlotH $subH
+                } else {
+                    $wq = $d.SeriesQuantileBounds("cpu", $from, $to, $capW, 0.005, 0.995)
+                    $wLo = $wq[0]; $wHi = [math]::Min($wq[3], [math]::Max($wq[1] * 1.15, $wq[1] + 2.0))
+                    if ($d.HasGpu) {
+                        $gq = $d.SeriesQuantileBounds("gpu", $from, $to, $capW, 0.005, 0.995)
+                        if ($gq[3] -gt 0.0) {
+                            if ($wLo -le 0.0 -or $gq[0] -lt $wLo) { $wLo = $gq[0] }
+                            $wHi = [math]::Max($wHi, [math]::Min($gq[3], [math]::Max($gq[1] * 1.15, $gq[1] + 2.0)))
+                        }
+                    }
+                    $ax = Get-DpcGraphRange -Lo $wLo -Hi $wHi -Mode "Tight" -PlotH $subH
+                }
+            } elseif ($l.Key -eq "Pc") {
+                # Cap outlier loading pauses at 4x median PC latency
+                if ($View.ScaleMode -eq "Full") {
+                    $pb = $d.SeriesBounds("pc", $from, $to, 4.0 * $d.PcMedianMs)
+                    $ax = Get-DpcGraphRange -Lo $pb[0] -Hi $pb[1] -Mode "Full" -PlotH $subH
+                } else {
+                    $pq = $d.SeriesQuantileBounds("pc", $from, $to, 4.0 * $d.PcMedianMs, 0.005, 0.995)
+                    $pHi = [math]::Min($pq[3], [math]::Max($pq[1] * 1.05, $pq[1] + 1.0))
+                    $ax = Get-DpcGraphRange -Lo $pq[0] -Hi $pHi -Mode "Tight" -PlotH $subH
+                }
+            }
+            if ($ax) {
+                $spanY = [math]::Max(0.1, $ax.Max - $ax.Min)
+                $nTicks = [int][math]::Round($spanY / $ax.Step)
+                for ($ti = 1; $ti -lt $nTicks; $ti++) {
+                    $val = $ax.Min + $ti * $ax.Step
+                    $gy = $subY + $subH * (1.0 - ($val - $ax.Min) / $spanY)
+                    if ($gy -ge $subY + 2.0 -and $gy -le $subY + $subH - 2.0) {
+                        [void](Add-ChartLine -On $cv -X $leftW -Y $gy -Width $plotW -Color "#252533")
+                    }
+                }
+                $topTy = $subY - 3.0
+                $botTy = $subY + $subH - 13.0
+                [void](Add-ChartText -On $cv -Text ([string]::Format($inv, "{0:0.#}", [object[]]@($ax.Max))) -X ($leftW - 48.0) -Y $topTy -Room 42.0 -Align Right -Size 10.5 -Color "#B4B4C2")
+                $lastTickY = $topTy
+                for ($ti = $nTicks - 1; $ti -ge 1; $ti--) {
+                    $val = $ax.Min + $ti * $ax.Step
+                    $gy = $subY + $subH * (1.0 - ($val - $ax.Min) / $spanY)
+                    $ty = $gy - 7.5
+                    if (($ty - $lastTickY) -ge 14.0 -and ($botTy - $ty) -ge 14.0) {
+                        [void](Add-ChartText -On $cv -Text ([string]::Format($inv, "{0:0.#}", [object[]]@($val))) -X ($leftW - 48.0) -Y $ty -Room 42.0 -Align Right -Size 10.5 -Color "#B4B4C2")
+                        $lastTickY = $ty
+                    }
+                }
+                if ($nTicks -gt 0 -and ($botTy - $topTy) -ge 13.0) {
+                    [void](Add-ChartText -On $cv -Text ([string]::Format($inv, "{0:0.#}", [object[]]@($ax.Min))) -X ($leftW - 48.0) -Y $botTy -Room 42.0 -Align Right -Size 10.5 -Color "#B4B4C2")
+                }
+            }
+            switch ($l.Key) {
+                "Frame" {
+                    $yMin = $ax.Min; $yMax = $ax.Max; $spanY = [math]::Max(0.1, $yMax - $yMin)
+                    $lineStroke = if ($g.OnScreen) { "#4ADE80" } else { "#38BDF8" }
+                    $lineHalo = if ($g.OnScreen) { "#484ADE80" } else { "#4C38BDF8" }
+                    $lineAreaTop = if ($g.OnScreen) { "#104ADE80" } else { "#1238BDF8" }
+                    $lineAreaBot = if ($g.OnScreen) { "#004ADE80" } else { "#0038BDF8" }
+                    $barFill = if ($g.OnScreen) { "#22C55E" } else { "#0EA5E9" }
+                    if ($bars) {
+                        [void](Add-ChartPath -On $cv -Data $d.BarPathRange($from, $to, $plotW, $lh, $yMin, $yMax, 0.0) -X $leftW -Y $ly -Fill $barFill)
+                        for ($i = 0; $i -lt $g.StutterAt.Length; $i++) {
+                            if ($g.StutterAt[$i] -ge $to -or $g.StutterAt[$i] + $g.StutterMs[$i] / 1000.0 + 0.1 -le $from) { continue }
+                            $p = $d.PeakOf($g.StutterAt[$i], $g.StutterMs[$i])
+                            $x1 = $plotW * [math]::Max(0.0, ($p[0] - $from) / $span); $x2 = $plotW * [math]::Min(1.0, ($p[0] + $p[1] / 1000.0 - $from) / $span)
+                            if ($x2 -le $x1) { continue }
+                            $pv = [math]::Max($yMin, [math]::Min($yMax, $p[1]))
+                            $bh = $lh * ($pv - $yMin) / $spanY
+                            [void](Add-ChartBox -On $cv -X ($leftW + $x1 - 0.5) -Y ($ly + $lh - $bh) -Width ([math]::Max(2.0, $x2 - $x1 + 0.5 - $(if ($x2 - $x1 -gt 4.0) { 1.0 } else { 0.0 }))) -Height $bh -Fill $red)
+                        }
+                    } else {
+                        if ($was) {
+                            $wData = if ($wasD) { $wasD.SeriesCorePath("line", $from, $to, $plotW, $lh, $yMin, $yMax) } else { $was.Graph.LinePathRange($plotW * $was.Graph.Seconds / $all, $lh, $yMin, $yMax, $false) }
+                            $wLine = Add-ChartPath -On $cv -Data $wData -X $leftW -Y $ly -Stroke "#85858F" -Thick 1.2
+                            if ($wLine) { $wLine.Clip = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.0, -2.0, $plotW, $lh + 4.0)) }
+                        }
+                        if ($d) {
+                            [void](Add-ChartArea -On $cv -Data $d.SeriesPath("line", $from, $to, $plotW, $lh, $yMin, $yMax, $true) -X $leftW -Y $ly -TopColor $lineAreaTop -BottomColor $lineAreaBot)
+                            [void](Add-ChartPath -On $cv -Data $d.SeriesPath("line", $from, $to, $plotW, $lh, $yMin, $yMax, $false) -X $leftW -Y $ly -Stroke $lineHalo -Thick 0.95)
+                            $mainData = $d.SeriesCorePath("line", $from, $to, $plotW, $lh, $yMin, $yMax)
+                        } else {
+                            [void](Add-ChartArea -On $cv -Data $g.LinePathRange($plotW, $lh, $yMin, $yMax, $true) -X $leftW -Y $ly -TopColor $lineAreaTop -BottomColor $lineAreaBot)
+                            $mainData = $g.LinePathRange($plotW, $lh, $yMin, $yMax, $false)
+                        }
+                        [void](Add-ChartPath -On $cv -Data $mainData -X $leftW -Y $ly -Stroke $lineStroke -Thick 1.35)
+                        # Option C coral-red threshold + spike tip recoloring
+                        $threshMs = 2.5 * [double]$g.MedianMs
+                        if ($View.Marks.Count -gt 0 -and $threshMs -gt $yMin -and $threshMs -lt $yMax) {
+                            $ty = $lh * (1.0 - ($threshMs - $yMin) / $spanY)
+                            & $drawDashLine ($ly + $ty) "#66FB7185" @(5.0, 4.0) $(if ($View.Earlier.Count -eq 0 -and $ty -gt 28.0) { "2.5x threshold" } else { "" }) $true
+                            $clipSp = Add-ChartPath -On $cv -Data $mainData -X $leftW -Y $ly -Stroke $red -Thick 2.1
+                            if ($clipSp) { $clipSp.Clip = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.0, 0.0, $plotW, [math]::Max(0.0, $ty))) }
+                        }
+                        # Coral-red stutter dots + selected pill above top border
+                        foreach ($m in $View.Marks) {
+                            if ($m.X -lt 0.0) { continue }
+                            $isSel = ($m.Number -eq $View.Selected)
+                            $py = $ly + $lh * (1.0 - ([math]::Max($yMin, [math]::Min($yMax, $m.PeakMs)) - $yMin) / $spanY)
+                            $py = [math]::Max($ly + 4.0, [math]::Min($ly + $lh - 4.0, $py))
+                            if ($isSel) {
+                                & $drawVGuide $m.X ($ly + 1.0) ($lh - 2.0) "#CCFB7185" 1.4
+                                [void](Add-ChartBox -On $cv -X ($m.X - 9.0) -Y ($py - 9.0) -Width 18.0 -Height 18.0 -Fill "#47FB7185" -Radius 9.0)
+                                if (-not $View.Share) {
+                                    $pl = & $drawTopPill $m.X ([string]::Format($inv, "#{0} - {1:0.0} ms", [object[]]@($m.Number, $m.Ms))) $true $ly
+                                    $m.Y = $pl.Y
+                                }
+                            }
+                            $ds = if ($isSel) { 10.0 } else { 7.0 }
+                            [void](Add-ChartBox -On $cv -X ($m.X - 0.5 * $ds) -Y ($py - 0.5 * $ds) -Width $ds -Height $ds -Fill $red -Line "#09090D" -Radius (0.5 * $ds) -Thick 1.2)
+                        }
+                    }
+                    & $drawCompareKey $ly
+                }
+                "Work" {
+                    if ($d.HasGpu) {
+                        [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("gpu", $from, $to, $plotW, $subH, $ax.Min, $ax.Max) -X $leftW -Y $subY -Stroke "#C084FC" -Thick 1.25)
+                        $mGpu = [System.Windows.Controls.TextBlock]::new()
+                        $mGpu.Text = "GPU"; $mGpu.FontSize = 10.0
+                        $mGpu.Measure([System.Windows.Size]::new(100.0, 20.0))
+                        $wGpu = $mGpu.DesiredSize.Width
+                        $kxW = $leftW + $plotW - 8.0
+                        $xCpu = $kxW - $wGpu - 22.0
+                        $ktCpu = Add-ChartText -On $cv -Text "CPU" -X $xCpu -Y ($ly + 4.0) -Color "#D4D4D8" -Size 10.0 -Align Right
+                        $ktCpu.Measure([System.Windows.Size]::new(100.0, 20.0))
+                        [void](Add-ChartBox -On $cv -X ($xCpu - $ktCpu.DesiredSize.Width - 14.0) -Y ($ly + 9.5) -Width 10.0 -Height 2.5 -Fill "#38BDF8" -Radius 1.0)
+                        [void](Add-ChartText -On $cv -Text "GPU" -X $kxW -Y ($ly + 4.0) -Color "#D4D4D8" -Size 10.0 -Align Right)
+                        [void](Add-ChartBox -On $cv -X ($kxW - $wGpu - 14.0) -Y ($ly + 9.5) -Width 10.0 -Height 2.5 -Fill "#C084FC" -Radius 1.0)
+                    }
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("cpu", $from, $to, $plotW, $subH, $ax.Min, $ax.Max) -X $leftW -Y $subY -Stroke "#38BDF8" -Thick 1.25)
+                }
+                "Pc" {
+                    [void](Add-ChartArea -On $cv -Data $d.SeriesPath("pc", $from, $to, $plotW, $subH, $ax.Min, $ax.Max, $true) -X $leftW -Y $subY -TopColor "#1234D399" -BottomColor "#0034D399")
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("pc", $from, $to, $plotW, $subH, $ax.Min, $ax.Max) -X $leftW -Y $subY -Stroke "#34D399" -Thick 1.35)
+                }
+                "Others" {
+                    [void](Add-ChartPath -On $cv -Data ([ZeroHook.DpcBench.ZhFrameDetail]::ColumnPath($g.Others, $all, $from, $to, $plotW, $lh, [math]::Max(5.0, $othersTop))) -X $leftW -Y $ly -Fill "#64748B")
+                }
+                "Events" {
+                    foreach ($m in $View.Marks) {
+                        if ($m.X -lt 0.0) { continue }
+                        $isSel = ($m.Number -eq $View.Selected)
+                        & $drawVGuide $m.X ($ly + 1.0) ($lh - 2.0) $(if ($isSel) { "#CCFB7185" } else { "#52FB7185" }) $(if ($isSel) { 1.4 } else { 1.0 })
+                    }
+                    & $drawPins $ly $lh $true $true $true
+                }
+            }
+            & $drawCornerPill $l.Name $l.Say $ly
+        }
+    } else {
+        # Single-canvas Idea 1 mode: Frame, Fps, Work, or Pc
+        $topY = if ($View.Marks.Count -gt 0) { 26.0 } else { 12.0 }
+        $plotH = if ($View.Large -and $cv.ActualHeight -gt 0.0) { [math]::Max(140.0, $cv.ActualHeight - $topY - $axisH - 2.0) } else { 324.0 }
+        $bottom = $topY + $plotH
+        if (-not $View.Large) { $cv.Height = $bottom + $axisH }
+        $View.Left = $leftW; $View.Top = $topY; $View.PlotWidth = $plotW; $View.Bottom = $bottom
+
+        [void](Add-ChartBox -On $cv -X $leftW -Y $topY -Width $plotW -Height $plotH -Fill "#0D0D13" -Line "#323242" -Radius 2.0 -Thick 1.0)
+        & $drawVGrid $topY $plotH
+
+        $isFpsMode = ($mode -eq "Fps")
+        $capFrame = if ($d -and $d.FrameGen -and $d.RenderedFps -gt 0.0) { 12.0 * (1000.0 / $d.RenderedFps) } else { $capLine }
+        $showFrameLine = [bool]$View.Show["Frame"]
+        $showDispLine = [bool]($d -and $d.HasDisp -and $View.Show["Display"])
+        $showFpsPrim = [bool]$View.Show["FpsPrimary"]
+        $showFpsRend = [bool]($d -and $d.FrameGen -and $View.Show["FpsRendered"])
+        $showCpu = [bool]($d -and (-not $d.HasGpu -or $View.Show["Cpu"]))
+        $showGpu = [bool]($d -and $d.HasGpu -and $View.Show["Gpu"])
+        $rng = @{ Lo = 0.0; Hi = 0.0 }
+        $poolRange = {
+            param([double[]]$R)
+            if ($R[1] -gt 0.0) {
+                if ($rng.Lo -le 0.0 -or $R[0] -lt $rng.Lo) { $rng.Lo = $R[0] }
+                if ($R[1] -gt $rng.Hi) { $rng.Hi = $R[1] }
+            }
+        }
+        switch ($mode) {
+            "Frame" {
+                if ($d) {
+                    if ($showFrameLine) { & $poolRange ($d.SeriesBounds("frame", $from, $to, $capFrame)) }
+                    if ($showDispLine) { & $poolRange ($d.SeriesBounds("disp", $from, $to, $capLine)) }
+                    if ($rng.Hi -le 0.0) { & $poolRange ($d.SeriesBounds("line", $from, $to, $capLine)) }
+                } else {
+                    $gb = $g.BoundsRange()
+                    & $poolRange ([double[]]@($gb[0], [math]::Min($gb[1], $capLine)))
+                }
+                if ($was) {
+                    $wCap = 12.0 * [math]::Max([double]$g.MedianMs, [double]$was.Graph.MedianMs)
+                    $wb = if ($wasD) { $wasD.SeriesBounds("line", $from, $to, $wCap) } else { $was.Graph.BoundsRange() }
+                    & $poolRange ([double[]]@($wb[0], [math]::Min($wb[1], $wCap)))
+                }
+            }
+            "Fps" {
+                if ($View.ScaleMode -eq "Full") {
+                    if ($showFpsPrim) { & $poolRange ($d.SeriesBounds("fps", $from, $to, 0.0)) }
+                    if ($showFpsRend) { & $poolRange ($d.SeriesBounds("rendered_fps", $from, $to, 0.0)) }
+                    if ($rng.Hi -le 0.0) { & $poolRange ($d.SeriesBounds("fps", $from, $to, 0.0)) }
+                } else {
+                    if ($showFpsPrim) {
+                        $fq = $d.SeriesQuantileBounds("fps", $from, $to, 0.0, 0.005, 0.995)
+                        & $poolRange ([double[]]@($fq[2], [math]::Min($fq[3], [math]::Max($fq[1] * 1.20, $fq[1] + 25.0))))
+                    }
+                    if ($showFpsRend) {
+                        $rfq = $d.SeriesQuantileBounds("rendered_fps", $from, $to, 0.0, 0.005, 0.995)
+                        & $poolRange ([double[]]@($rfq[2], [math]::Min($rfq[3], [math]::Max($rfq[1] * 1.20, $rfq[1] + 15.0))))
+                    }
+                    if ($rng.Hi -le 0.0) {
+                        $fq = $d.SeriesQuantileBounds("fps", $from, $to, 0.0, 0.005, 0.995)
+                        & $poolRange ([double[]]@($fq[2], [math]::Min($fq[3], [math]::Max($fq[1] * 1.20, $fq[1] + 25.0))))
+                    }
+                }
+            }
+            "Work" {
+                $capW = 12000.0 * $d.Seconds / $d.FrameAt.Length
+                if ($View.ScaleMode -eq "Full") {
+                    if ($showCpu) { & $poolRange ($d.SeriesBounds("cpu", $from, $to, $capW)) }
+                    if ($showGpu) { & $poolRange ($d.SeriesBounds("gpu", $from, $to, $capW)) }
+                    if ($rng.Hi -le 0.0) { & $poolRange ($d.SeriesBounds("cpu", $from, $to, $capW)) }
+                } else {
+                    if ($showCpu) {
+                        $wq = $d.SeriesQuantileBounds("cpu", $from, $to, $capW, 0.005, 0.995)
+                        & $poolRange ([double[]]@($wq[0], [math]::Min($wq[3], [math]::Max($wq[1] * 1.15, $wq[1] + 2.0))))
+                    }
+                    if ($showGpu) {
+                        $gq = $d.SeriesQuantileBounds("gpu", $from, $to, $capW, 0.005, 0.995)
+                        & $poolRange ([double[]]@($gq[0], [math]::Min($gq[3], [math]::Max($gq[1] * 1.15, $gq[1] + 2.0))))
+                    }
+                    if ($rng.Hi -le 0.0) {
+                        $wq = $d.SeriesQuantileBounds("cpu", $from, $to, $capW, 0.005, 0.995)
+                        & $poolRange ([double[]]@($wq[0], [math]::Min($wq[3], [math]::Max($wq[1] * 1.15, $wq[1] + 2.0))))
+                    }
+                }
+            }
+            "Pc" {
+                # Cap outlier loading pauses at 4x median PC latency
+                if ($View.ScaleMode -eq "Full") {
+                    & $poolRange ($d.SeriesBounds("pc", $from, $to, 4.0 * $d.PcMedianMs))
+                } else {
+                    $pq = $d.SeriesQuantileBounds("pc", $from, $to, 4.0 * $d.PcMedianMs, 0.005, 0.995)
+                    & $poolRange ([double[]]@($pq[0], [math]::Min($pq[3], [math]::Max($pq[1] * 1.15, $pq[1] + 2.0))))
+                }
+            }
+        }
+        $ax = Get-DpcGraphRange -Lo $rng.Lo -Hi $rng.Hi -Mode $(if ($bars) { "Full" } else { $View.ScaleMode }) -PlotH $plotH -IsFps:$isFpsMode
+        $yMin = $ax.Min; $yMax = $ax.Max; $spanY = [math]::Max(0.1, $yMax - $yMin)
+        $nTicks = [int][math]::Round($spanY / $ax.Step)
+        $lastTickY = -999.0
+        for ($ti = $nTicks; $ti -ge 0; $ti--) {
+            $val = if ($ti -eq $nTicks) { $ax.Max } else { $ax.Min + $ti * $ax.Step }
+            $gy = $topY + $plotH * (1.0 - ($val - $yMin) / $spanY)
+            if ($ti -gt 0 -and $ti -lt $nTicks -and $gy -ge $topY + 2.0 -and $gy -le $bottom - 2.0) {
+                [void](Add-ChartLine -On $cv -X $leftW -Y $gy -Width $plotW -Color "#252533")
+            }
+            $ty = if ($ti -eq $nTicks) { $topY - 3.0 } elseif ($ti -eq 0) { $bottom - 13.0 } else { $gy - 7.5 }
+            if ($ty - $lastTickY -ge 15.0) {
+                $yFmt = if ($isFpsMode) { "{0:0}" } else { "{0:0.#}" }
+                [void](Add-ChartText -On $cv -Text ([string]::Format($inv, $yFmt, [object[]]@($val))) -X ($leftW - 48.0) -Y $ty -Room 42.0 -Align Right -Size 10.5 -Color "#B4B4C2")
+                $lastTickY = $ty
+            }
+        }
+        # Horizontal Y-axis unit cleanly aligned at bottom-left, separated from 0 s
+        [void](Add-ChartText -On $cv -Text $(if ($isFpsMode) { "FPS" } else { "ms" }) -X ($leftW - 48.0) -Y ($bottom + 6.0) -Room 42.0 -Align Right -Size 10.0 -Color "#8E8E9C")
+
+        switch ($mode) {
+            "Frame" {
                 if ($bars) {
-                    [void](Add-ChartPath -On $cv -Data $d.BarPath($from, $to, $plotW, $h, $top, 0.0) -X $leftW -Y $l.Y -Fill "#0EA5E9")
+                    [void](Add-ChartPath -On $cv -Data $d.BarPathRange($from, $to, $plotW, $plotH, $yMin, $yMax, 0.0) -X $leftW -Y $topY -Fill "#0EA5E9")
                     for ($i = 0; $i -lt $g.StutterAt.Length; $i++) {
                         if ($g.StutterAt[$i] -ge $to -or $g.StutterAt[$i] + $g.StutterMs[$i] / 1000.0 + 0.1 -le $from) { continue }
                         $p = $d.PeakOf($g.StutterAt[$i], $g.StutterMs[$i])
                         $x1 = $plotW * [math]::Max(0.0, ($p[0] - $from) / $span); $x2 = $plotW * [math]::Min(1.0, ($p[0] + $p[1] / 1000.0 - $from) / $span)
                         if ($x2 -le $x1) { continue }
-                        $bh = $h * [math]::Min($top, $p[1]) / $top
-                        # Half a pixel wider than the bar under it
-                        [void](Add-ChartBox -On $cv -X ($leftW + $x1 - 0.5) -Y ($l.Y + $h - $bh) -Width ([math]::Max(2.0, $x2 - $x1 + 0.5 - $(if ($x2 - $x1 -gt 4.0) { 1.0 } else { 0.0 }))) -Height $bh -Fill "#FBBF24")
+                        $pv = [math]::Max($yMin, [math]::Min($yMax, $p[1]))
+                        $bh = $plotH * ($pv - $yMin) / $spanY
+                        [void](Add-ChartBox -On $cv -X ($leftW + $x1 - 0.5) -Y ($topY + $plotH - $bh) -Width ([math]::Max(2.0, $x2 - $x1 + 0.5 - $(if ($x2 - $x1 -gt 4.0) { 1.0 } else { 0.0 }))) -Height $bh -Fill $red)
                     }
                 } else {
                     if ($was) {
-                        # Without its single frames: its saved line, as wide as its share of this check's time, and cut off at the end
-                        $line = Add-ChartPath -On $cv -Data $(if ($wasD) { $wasD.LinePath($from, $to, $plotW, $h, $top) } else { $was.Graph.LinePath($plotW * $was.Graph.Seconds / $all, $h, $top) }) -X $leftW -Y $l.Y -Stroke "#85858F" -Thick 1.3
-                        if ($line) { $line.Clip = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.0, -2.0, $plotW, $h + 4.0)) }
+                        $wData = if ($wasD) { $wasD.SeriesCorePath("line", $from, $to, $plotW, $plotH, $yMin, $yMax) } else { $was.Graph.LinePathRange($plotW * $was.Graph.Seconds / $all, $plotH, $yMin, $yMax, $false) }
+                        $wLine = Add-ChartPath -On $cv -Data $wData -X $leftW -Y $topY -Stroke "#85858F" -Thick 1.2
+                        if ($wLine) { $wLine.Clip = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.0, -2.0, $plotW, $plotH + 4.0)) }
                     }
-                    [void](Add-ChartPath -On $cv -Data $(if ($d) { $d.LinePath($from, $to, $plotW, $h, $top) } else { $g.LinePath($plotW, $h, $top) }) -X $leftW -Y $l.Y -Stroke "#38BDF8" -Thick 1.3)
+                    if ($d) {
+                        if ($showFrameLine) {
+                            if (-not $showDispLine) {
+                                [void](Add-ChartArea -On $cv -Data $d.SeriesPath("frame", $from, $to, $plotW, $plotH, $yMin, $yMax, $true) -X $leftW -Y $topY -TopColor "#1038BDF8" -BottomColor "#0038BDF8")
+                            }
+                            [void](Add-ChartPath -On $cv -Data $d.SeriesPath("frame", $from, $to, $plotW, $plotH, $yMin, $yMax, $false) -X $leftW -Y $topY -Stroke "#4C38BDF8" -Thick 1.0)
+                            [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("frame", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#38BDF8" -Thick 1.4)
+                        }
+                        if ($showDispLine) {
+                            if (-not $showFrameLine) {
+                                [void](Add-ChartArea -On $cv -Data $d.SeriesPath("disp", $from, $to, $plotW, $plotH, $yMin, $yMax, $true) -X $leftW -Y $topY -TopColor "#104ADE80" -BottomColor "#004ADE80")
+                            }
+                            [void](Add-ChartPath -On $cv -Data $d.SeriesPath("disp", $from, $to, $plotW, $plotH, $yMin, $yMax, $false) -X $leftW -Y $topY -Stroke "#484ADE80" -Thick 1.0)
+                            [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("disp", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#4ADE80" -Thick 1.4)
+                        }
+                        if ($View.Show["Mov"]) {
+                            $movKind = if ($d.FrameGen -and $showDispLine) { "disp" } elseif ($showFrameLine) { "frame" } elseif ($showDispLine) { "disp" } else { "line" }
+                            $mp = Add-ChartPath -On $cv -Data $d.MovingAvgPath($movKind, $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#F0FFFFFF" -Thick 1.7
+                            if ($mp) { $mp.StrokeDashArray = [System.Windows.Media.DoubleCollection]::new([double[]]@(8.0, 4.5)) }
+                        }
+                        $primData = $d.SeriesCorePath("line", $from, $to, $plotW, $plotH, $yMin, $yMax)
+                    } else {
+                        [void](Add-ChartArea -On $cv -Data $g.LinePathRange($plotW, $plotH, $yMin, $yMax, $true) -X $leftW -Y $topY -TopColor "#1038BDF8" -BottomColor "#0038BDF8")
+                        $primData = $g.LinePathRange($plotW, $plotH, $yMin, $yMax, $false)
+                        [void](Add-ChartPath -On $cv -Data $primData -X $leftW -Y $topY -Stroke "#38BDF8" -Thick 1.5)
+                    }
+                    # Option C coral-red 2.5x threshold + spike tips recolored above threshold
+                    $threshMs = 2.5 * [double]$g.MedianMs
+                    $drawSpikeClip = ($View.Marks.Count -gt 0 -and ($showFrameLine -or $showDispLine -or -not $d) -and $threshMs -gt $yMin -and $threshMs -lt $yMax)
+                    if ($drawSpikeClip) {
+                        $ty = $plotH * (1.0 - ($threshMs - $yMin) / $spanY)
+                        & $drawDashLine ($topY + $ty) "#66FB7185" @(5.0, 4.0) "2.5x threshold" $true
+                        $clipSp = Add-ChartPath -On $cv -Data $primData -X $leftW -Y $topY -Stroke $red -Thick 2.1
+                        if ($clipSp) { $clipSp.Clip = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.0, 0.0, $plotW, [math]::Max(0.0, $ty))) }
+                    }
+                    # Smaller dots for stutters beyond top 12
+                    if ($g.StutterAt.Length -gt 12) {
+                        $dots = [System.Text.StringBuilder]::new()
+                        for ($i = 12; $i -lt $g.StutterAt.Length; $i++) {
+                            if ($d) { $p = $d.PeakOf($g.StutterAt[$i], $g.StutterMs[$i]); $at = $p[0] + 0.0005 * $p[1]; $ms = $p[1] } else { $p = $g.PeakOf($i); $at = $p[0] * $all; $ms = $p[1] }
+                            if ($at -lt $from -or $at -gt $to) { continue }
+                            $dv = [math]::Max($yMin, [math]::Min($yMax, $ms))
+                            [void]$dots.Append([string]::Format($inv, " M{0:0.#},{1:0.#} a2.6,2.6 0 1 0 5.2,0 a2.6,2.6 0 1 0 -5.2,0", [object[]]@(($plotW * ($at - $from) / $span - 2.6), ($plotH * (1.0 - ($dv - $yMin) / $spanY)))))
+                        }
+                        [void](Add-ChartPath -On $cv -Data $dots.ToString() -X $leftW -Y $topY -Fill $red -Stroke "#09090D" -Thick 0.8)
+                    }
+                    foreach ($m in $View.Marks) {
+                        if ($m.X -lt 0.0) { continue }
+                        $isSel = ($m.Number -eq $View.Selected)
+                        $py = $topY + $plotH * (1.0 - ([math]::Max($yMin, [math]::Min($yMax, $m.PeakMs)) - $yMin) / $spanY)
+                        $py = [math]::Max($topY + 4.0, [math]::Min($bottom - 4.0, $py))
+                        if ($isSel) {
+                            & $drawVGuide $m.X ($topY + 1.0) ($plotH - 2.0) "#CCFB7185" 1.4
+                            [void](Add-ChartBox -On $cv -X ($m.X - 9.5) -Y ($py - 9.5) -Width 19.0 -Height 19.0 -Fill "#47FB7185" -Radius 9.5)
+                            $pl = & $drawTopPill $m.X ([string]::Format($inv, "#{0} - {1:0.0} ms", [object[]]@($m.Number, $m.Ms))) $true $topY
+                            $m.Y = $pl.Y
+                        }
+                        $ds = if ($isSel) { 10.4 } else { 7.6 }
+                        [void](Add-ChartBox -On $cv -X ($m.X - 0.5 * $ds) -Y ($py - 0.5 * $ds) -Width $ds -Height $ds -Fill $red -Line "#09090D" -Radius (0.5 * $ds) -Thick 1.4)
+                    }
                 }
+                & $drawCompareKey $topY
+                & $drawPins $topY $plotH ([bool]$View.Show["Shaders"]) ([bool]$View.Show["Spikes"]) $false
+            }
+            "Fps" {
+                if ($showFpsRend) {
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesPath("rendered_fps", $from, $to, $plotW, $plotH, $yMin, $yMax, $false) -X $leftW -Y $topY -Stroke "#4538BDF8" -Thick 1.0)
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("rendered_fps", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#38BDF8" -Thick 1.35)
+                }
+                $fpsData = ""
+                if ($showFpsPrim) {
+                    if (-not $showFpsRend) {
+                        [void](Add-ChartArea -On $cv -Data $d.SeriesPath("fps", $from, $to, $plotW, $plotH, $yMin, $yMax, $true) -X $leftW -Y $topY -TopColor "#0E4ADE80" -BottomColor "#004ADE80")
+                    }
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesPath("fps", $from, $to, $plotW, $plotH, $yMin, $yMax, $false) -X $leftW -Y $topY -Stroke "#484ADE80" -Thick 1.0)
+                    $fpsData = $d.SeriesCorePath("fps", $from, $to, $plotW, $plotH, $yMin, $yMax)
+                    [void](Add-ChartPath -On $cv -Data $fpsData -X $leftW -Y $topY -Stroke "#4ADE80" -Thick 1.4)
+                }
+                if ($View.Show["FpsMov"] -and $showFpsPrim) {
+                    $mp = Add-ChartPath -On $cv -Data $d.MovingAvgPath("fps", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#F0FFFFFF" -Thick 1.7
+                    if ($mp) { $mp.StrokeDashArray = [System.Windows.Media.DoubleCollection]::new([double[]]@(8.0, 4.5)) }
+                }
+                $fpsThresh = if ($g.MedianMs -gt 0.0) { 1000.0 / (2.5 * [double]$g.MedianMs) } else { 0.0 }
+                if ($View.Marks.Count -gt 0 -and $showFpsPrim -and $fpsThresh -gt $yMin -and $fpsThresh -lt $yMax) {
+                    $ty = $plotH * (1.0 - ($fpsThresh - $yMin) / $spanY)
+                    & $drawDashLine ($topY + $ty) "#66FB7185" @(5.0, 4.0) "stutter dip" $false
+                    $clipDip = Add-ChartPath -On $cv -Data $fpsData -X $leftW -Y $topY -Stroke $red -Thick 2.1
+                    if ($clipDip) { $clipDip.Clip = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.0, $ty, $plotW, [math]::Max(0.0, $plotH - $ty))) }
+                }
+                foreach ($m in $View.Marks) {
+                    if ($m.X -lt 0.0 -or $m.PeakMs -le 0.0) { continue }
+                    $isSel = ($m.Number -eq $View.Selected)
+                    $fpsV = [math]::Max($yMin, [math]::Min($yMax, 1000.0 / $m.PeakMs))
+                    $py = [math]::Max($topY + 4.0, [math]::Min($bottom - 4.0, ($topY + $plotH * (1.0 - ($fpsV - $yMin) / $spanY))))
+                    if ($isSel) {
+                        & $drawVGuide $m.X ($topY + 1.0) ($plotH - 2.0) "#CCFB7185" 1.4
+                        [void](Add-ChartBox -On $cv -X ($m.X - 9.5) -Y ($py - 9.5) -Width 19.0 -Height 19.0 -Fill "#47FB7185" -Radius 9.5)
+                        $pl = & $drawTopPill $m.X ([string]::Format($inv, "#{0} - {1:0.0} ms", [object[]]@($m.Number, $m.Ms))) $true $topY
+                        $m.Y = $pl.Y
+                    }
+                    $ds = if ($isSel) { 10.4 } else { 7.6 }
+                    [void](Add-ChartBox -On $cv -X ($m.X - 0.5 * $ds) -Y ($py - 0.5 * $ds) -Width $ds -Height $ds -Fill $red -Line "#09090D" -Radius (0.5 * $ds) -Thick 1.4)
+                }
+                & $drawPins $topY $plotH ([bool]$View.Show["Shaders"]) ([bool]$View.Show["Spikes"]) $false
             }
             "Work" {
-                # The colour keys under the lane's name
-                if ($d.HasGpu) {
-                    [void](Add-ChartPath -On $cv -Data $d.GpuPath($from, $to, $plotW, $h, $top) -X $leftW -Y $l.Y -Stroke "#8B5CF6" -Thick 3.0)
-                    [void](Add-ChartBox -On $cv -X 0.0 -Y ($l.Y + 38.0) -Width 12.0 -Height 3.0 -Fill "#0EA5E9" -Radius 1.5)
-                    [void](Add-ChartText -On $cv -Text "CPU" -X 17.0 -Y ($l.Y + 31.0) -Color "#D4D4D8")
-                    [void](Add-ChartBox -On $cv -X 47.0 -Y ($l.Y + 38.0) -Width 12.0 -Height 3.0 -Fill "#8B5CF6" -Radius 1.5)
-                    [void](Add-ChartText -On $cv -Text "graphics card" -X 64.0 -Y ($l.Y + 31.0) -Color "#D4D4D8")
+                if ($showGpu) {
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("gpu", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#C084FC" -Thick 1.3)
                 }
-                [void](Add-ChartPath -On $cv -Data $d.CpuPath($from, $to, $plotW, $h, $top) -X $leftW -Y $l.Y -Stroke "#0EA5E9" -Thick 1.2)
+                if ($showCpu) {
+                    [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("cpu", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#38BDF8" -Thick 1.3)
+                }
+                foreach ($m in $View.Marks) {
+                    if ($m.X -lt 0.0) { continue }
+                    $isSel = ($m.Number -eq $View.Selected)
+                    if ($isSel) { & $drawVGuide $m.X ($topY + 1.0) ($plotH - 2.0) "#CCFB7185" 1.4 }
+                    $pl = & $drawTopPill $m.X "#$($m.Number)" $isSel $topY
+                    $m.Y = $pl.Y
+                }
+                & $drawPins $topY $plotH ([bool]$View.Show["Shaders"]) ([bool]$View.Show["Spikes"]) $false
             }
-            "Pc" { [void](Add-ChartPath -On $cv -Data $d.PcPath($from, $to, $plotW, $h, $top) -X $leftW -Y $l.Y -Stroke "#38BDF8" -Thick 1.2) }
-            "Others" { [void](Add-ChartPath -On $cv -Data ([ZeroHook.DpcBench.ZhFrameDetail]::ColumnPath($g.Others, $all, $from, $to, $plotW, $h, [math]::Max(5.0, $othersTop))) -X $leftW -Y $l.Y -Fill "#64748B") }
-            default {
-                # One mark for each shader or driver spike, as high as its share of the longest one
-                $marks = if ($l.Key -eq "Shaders") { $View.Shaders } else { $View.Spikes }
-                $full = 1.0
-                foreach ($set in @($marks.Hit, $marks.Other)) { foreach ($v in $set[1]) { if ($v -gt $full) { $full = $v } } }
-                [void](Add-ChartPath -On $cv -Data ([ZeroHook.DpcBench.ZhFrameDetail]::MarkPath($marks.Other[0], $marks.Other[1], $from, $to, $plotW, $h, $full)) -X $leftW -Y $l.Y -Fill "#38BDF8")
-                [void](Add-ChartPath -On $cv -Data ([ZeroHook.DpcBench.ZhFrameDetail]::MarkPath($marks.Hit[0], $marks.Hit[1], $from, $to, $plotW, $h, $full)) -X $leftW -Y $l.Y -Fill "#FBBF24")
+            "Pc" {
+                [void](Add-ChartArea -On $cv -Data $d.SeriesPath("pc", $from, $to, $plotW, $plotH, $yMin, $yMax, $true) -X $leftW -Y $topY -TopColor "#1234D399" -BottomColor "#0034D399")
+                [void](Add-ChartPath -On $cv -Data $d.SeriesCorePath("pc", $from, $to, $plotW, $plotH, $yMin, $yMax) -X $leftW -Y $topY -Stroke "#34D399" -Thick 1.4)
+                foreach ($m in $View.Marks) {
+                    if ($m.X -lt 0.0) { continue }
+                    $isSel = ($m.Number -eq $View.Selected)
+                    if ($isSel) { & $drawVGuide $m.X ($topY + 1.0) ($plotH - 2.0) "#CCFB7185" 1.4 }
+                    $pl = & $drawTopPill $m.X "#$($m.Number)" $isSel $topY
+                    $m.Y = $pl.Y
+                }
+                & $drawPins $topY $plotH ([bool]$View.Show["Shaders"]) ([bool]$View.Show["Spikes"]) $false
             }
         }
-    }
-
-    # The shorter stutters get a small dot, then the numbers on top. No label covers another one.
-    $fy = $lanes[0].Y; $fh = $lanes[0].High
-    if (-not $bars -and $g.StutterAt.Length -gt 12) {
-        $dots = [System.Text.StringBuilder]::new()
-        for ($i = 12; $i -lt $g.StutterAt.Length; $i++) {
-            if ($d) { $p = $d.PeakOf($g.StutterAt[$i], $g.StutterMs[$i]); $at = $p[0] + 0.0005 * $p[1]; $ms = $p[1] } else { $p = $g.PeakOf($i); $at = $p[0] * $all; $ms = $p[1] }
-            if ($at -lt $from -or $at -gt $to) { continue }
-            [void]$dots.Append([string]::Format($inv, " M{0:0.#},{1:0.#} a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0", [object[]]@(($plotW * ($at - $from) / $span - 3.0), ($fh * (1.0 - [math]::Min($yTop, $ms) / $yTop)))))
-        }
-        [void](Add-ChartPath -On $cv -Data $dots.ToString() -X $leftW -Y $fy -Fill "#FBBF24" -Stroke "#08080C" -Thick 1.0)
-    }
-    $taken = [System.Collections.Generic.List[System.Windows.Rect]]::new()
-    $shown = @($View.Marks | Where-Object { $_.X -ge 0.0 })
-    $places = @{}
-    foreach ($m in $shown) {
-        $cy = $fy + $fh * (1.0 - [math]::Min($yTop, $m.PeakMs) / $yTop) - $(if ($bars) { 12.0 } else { 0.0 })
-        $cx = [math]::Max($leftW + 8.5, [math]::Min($leftW + $plotW - 1.0, $m.X))
-        $spot = $null
-        foreach ($off in @(0.0, -18.0, 18.0, -36.0, 36.0, 54.0, 72.0, 90.0, 108.0)) {
-            $ty = [math]::Max(8.5, $cy + $off)
-            $r = [System.Windows.Rect]::new($cx - 8.5, $ty - 8.5, 17.0, 17.0)
-            $free = $true
-            foreach ($o in $taken) { if ($o.IntersectsWith($r)) { $free = $false; break } }
-            if ($free) { $spot = $r; break }
-        }
-        $m.Y = -1.0
-        if ($null -eq $spot) { continue }
-        $taken.Add($spot); $places[$m.Number] = $spot; $m.Y = $spot.Y
-        # Above the line that follows the mouse
-        foreach ($el in @(
-            (Add-ChartBox -On $cv -X $spot.X -Y $spot.Y -Width 17.0 -Height 17.0 -Fill "#FBBF24" -Line "#08080C" -Radius 8.5 -Thick 1.5),
-            (Add-ChartText -On $cv -Text "$($m.Number)" -X $spot.X -Y ($spot.Y + 1.2) -Room 17.0 -Align Center -Color "#1F1A0E" -Size 10.5 -Bold)
-        )) { [System.Windows.Controls.Panel]::SetZIndex($el, 1) }
-    }
-    # The longest ones' ms next to their number
-    $labels = 0
-    foreach ($m in @($shown | Sort-Object -Property Ms -Descending)) {
-        if ($labels -ge 4) { break }
-        $spot = $places[$m.Number]
-        if ($null -eq $spot) { continue }
-        $t = Add-ChartText -On $cv -Text ([string]::Format($inv, "{0:0.0} ms", [object[]]@($m.Ms))) -X 0.0 -Y ($spot.Y + 0.5) -Color "#E4E4E7" -Size 11 -Bold
-        [System.Windows.Controls.Panel]::SetZIndex($t, 1)
-        $t.Measure([System.Windows.Size]::new(400.0, 40.0))
-        $tw = $t.DesiredSize.Width
-        $set = $false
-        foreach ($x in @(($spot.Right + 4.0), ($spot.X - 4.0 - $tw))) {
-            if ($x -lt $leftW -or $x + $tw -gt $w) { continue }
-            $r = [System.Windows.Rect]::new($x, $spot.Y, $tw, 17.0)
-            $free = $true
-            foreach ($o in $taken) { if ($o.IntersectsWith($r)) { $free = $false; break } }
-            if ($free) { [System.Windows.Controls.Canvas]::SetLeft($t, $x); $taken.Add($r); $set = $true; break }
-        }
-        if ($set) { $labels++ } else { $cv.Children.Remove($t) }
     }
 
     # The time axis
-    $every = 60.0
-    foreach ($s in @(0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0)) { if ($span / $s -le 10.2) { $every = $s; break } }
-    $fmt = if ($every -lt 0.1) { "{0:0.00} s" } elseif ($every -lt 1.0) { "{0:0.0} s" } else { "{0:0} s" }
     for ($k = [math]::Ceiling($from / $every - 0.0001); $k * $every -le $to + 0.0001 * $span; $k++) {
         $x = $leftW + $plotW * ($k * $every - $from) / $span
         $align = if ($x - 20.0 -lt $leftW) { "Left" } elseif ($x + 20.0 -gt $w) { "Right" } else { "Center" }
-        [void](Add-ChartText -On $cv -Text ([string]::Format($inv, $fmt, [object[]]@($k * $every))) -X ([math]::Min($x, $w)) -Y ($bottom + 6.0) -Align $align)
+        [void](Add-ChartText -On $cv -Text ([string]::Format($inv, $fmtX, [object[]]@($k * $every))) -X ([math]::Min($x, $w)) -Y ($bottom + 6.0) -Align $align -Size 10.5 -Color "#B4B4C2")
     }
-    if ($noSpikes) { [void](Add-ChartText -On $cv -Text $noSpikes -X $leftW -Y ($bottom + 24.0) -Color "#B4B4C2") }
+    if ($noSpikes) { [void](Add-ChartText -On $cv -Text $noSpikes -X $leftW -Y ($bottom + 24.0) -Color "#A1A1AA" -Size 10.5) }
 
     if ($View.Caption) {
         $say = [System.Collections.Generic.List[string]]::new()
-        [void]$say.Add($(if ($g.OnScreen) { "How long each frame was on the screen, with generated ones." } else { "How long each frame took." }))
-        if ($View.Marks.Count -eq 0) { [void]$say.Add("None was long enough to be a stutter.") }
-        else {
-            $short = $g.StutterAt.Length - $View.Marks.Count
-            [void]$say.Add("$(if ($View.Marks.Count -eq 1) { 'The numbered band is the stutter: look down it' } else { "The numbered bands are the $(if ($short -gt 0) { "$($View.Marks.Count) longest " })stutters: look down one" }) to see what else happened then.$(if ($short -gt 0) { ' The dots are the shorter ones.' })")
+        $short = $g.StutterAt.Length - $View.Marks.Count
+        switch ($mode) {
+            "Fps" {
+                [void]$say.Add($(if ($g.OnScreen) { "Frame Gen ON: on-screen display FPS (toggle Rendered FPS below)." } else { "Instantaneous frame rate over the check. Click legend pills to toggle." }))
+                if ($View.Marks.Count -eq 0) { [void]$say.Add("None was long enough to be a stutter.") }
+                else { [void]$say.Add("$(if ($View.Marks.Count -eq 1) { 'Red dip marks the stutter.' } else { "Red dips mark the $(if ($short -gt 0) { "$($View.Marks.Count) longest " })stutters (below 2.5x frame-time threshold)." })$(if ($short -gt 0) { ' Small dots mark shorter ones.' })") }
+            }
+            "Work" {
+                [void]$say.Add($(if ($d -and $d.HasGpu) { "Per-frame CPU and GPU busy time (in DX12 / Reflex games, CPU busy can include frame-pacing wait). Click legend pills to toggle." } else { "Per-frame CPU busy time over the check (in DX12 / Reflex games, this can include frame-pacing wait)." }))
+            }
+            "Pc" {
+                [void]$say.Add("Click-to-screen PC latency (NVIDIA Reflex) over the check.")
+            }
+            "All" {
+                [void]$say.Add($(if ($g.OnScreen) { "Frame Gen ON: on-screen display time, CPU & GPU work, PC latency, and events stacked on one timeline." } else { "Frame time, CPU & GPU work, PC latency, and events stacked on one timeline." }))
+                if ($View.Marks.Count -eq 0) { [void]$say.Add("None was long enough to be a stutter.") }
+                else { [void]$say.Add("$(if ($View.Marks.Count -eq 1) { 'Red peak marks the stutter.' } else { "Red peaks mark the $(if ($short -gt 0) { "$($View.Marks.Count) longest " })stutters (above 2.5x average)." })$(if ($short -gt 0) { ' Small dots mark shorter ones.' })") }
+                if ($g.MaxMs -gt $capLine) { [void]$say.Add("Longer frames end at the upper edge.") }
+                if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })the earlier check.") }
+            }
+            default {
+                [void]$say.Add($(if ($g.OnScreen) { "Frame Gen ON: display pacing vs. clean rendered frame times." } elseif ($d -and $d.HasDisp) { "Present frame time and display time on one axis. Click legend pills to toggle." } else { "How long each frame took." }))
+                if ($View.Marks.Count -eq 0) { [void]$say.Add("None was long enough to be a stutter.") }
+                else { [void]$say.Add("$(if ($View.Marks.Count -eq 1) { 'Red peak marks the stutter.' } else { "Red peaks mark the $(if ($short -gt 0) { "$($View.Marks.Count) longest " })stutters (above 2.5x average)." })$(if ($short -gt 0) { ' Small dots mark shorter ones.' })") }
+                if ($g.MaxMs -gt $capLine) { [void]$say.Add("Longer frames end at the upper edge.") }
+                if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })the earlier check.") }
+            }
         }
-        if ($g.MaxMs -gt $yTop) { [void]$say.Add("Longer frames end at the upper edge.") }
-        if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })the earlier check.") }
         $View.Caption.Text = $say -join " "
     }
-    if ($View.Next) { $View.Next.IsEnabled = ($View.Marks.Count -gt 0) }
+    if ($View.Next -and $View.Selected -eq 0) {
+        $nMarks = @($View.Marks).Count
+        $View.Next.IsEnabled = ($nMarks -gt 0)
+        $View.Next.Content = if ($nMarks -gt 0) { "Next stutter ($nMarks)" } else { "Next stutter" }
+    }
     if ($View.Large) {
         $View.Range.Text = if ($whole) { [string]::Format($inv, "The whole check: {0:0.#} s", [object[]]@($all)) } else { [string]::Format($inv, $(if ($span -lt 5.0) { "{0:0.00} s to {1:0.00} s of {2:0.#} s" } else { "{0:0.0} s to {1:0.0} s of {2:0.#} s" }), [object[]]@($from, $to, $all)) }
         $View.Caption = $null
         if ($View.StripFrame) {
-            $sw = $View.Strip.ActualWidth - $leftW - 8.0
+            $sw = $View.Strip.ActualWidth - $leftW - $rightPad
             $View.StripFrame.Width = [math]::Max(14.0, $sw * $span / $all)
             [System.Windows.Controls.Canvas]::SetLeft($View.StripFrame, [math]::Min($leftW + $sw - $View.StripFrame.Width, $leftW + $sw * $from / $all))
         }
@@ -60505,17 +61856,26 @@ function Show-DpcFrameGraphPoint {
         $c.Width = 1.0; $c.Height = $View.Bottom - $View.Top; $c.Fill = Get-CachedBrush "#68687A"; $c.IsHitTestVisible = $false
         [System.Windows.Controls.Canvas]::SetTop($c, $View.Top)
         [void]$cv.Children.Add($c)
-        $mkT = { param([string]$Color, [double]$Size) $t = [System.Windows.Controls.TextBlock]::new(); $t.FontSize = $Size; $t.Foreground = Get-CachedBrush $Color; $t.LineHeight = 17.0; $t }
-        $View.TipTitle = & $mkT "#FFFFFF" 12; $View.TipTitle.FontWeight = [System.Windows.FontWeights]::SemiBold; $View.TipTitle.Margin = [System.Windows.Thickness]::new(0, 0, 0, 2)
-        $View.TipNames = & $mkT "#8E8E9C" 11; $View.TipNames.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
-        $View.TipValues = & $mkT "#E4E4E7" 11
-        $row = [System.Windows.Controls.StackPanel]::new(); $row.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-        [void]$row.Children.Add($View.TipNames); [void]$row.Children.Add($View.TipValues)
+        $View.TipTitle = [System.Windows.Controls.TextBlock]::new()
+        $View.TipTitle.FontSize = 12.0; $View.TipTitle.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $View.TipTitle.Foreground = Get-CachedBrush "#FFFFFF"
+        $div = [System.Windows.Shapes.Rectangle]::new()
+        $div.Height = 1.0; $div.Fill = Get-CachedBrush "#282838"
+        $div.Margin = [System.Windows.Thickness]::new(0, 4, 0, 6)
+        $grid = [System.Windows.Controls.Grid]::new()
+        foreach ($cw in @(12.0, -1.0, -1.0)) {
+            $cd = [System.Windows.Controls.ColumnDefinition]::new()
+            $cd.Width = if ($cw -gt 0.0) { [System.Windows.GridLength]::new($cw) } else { [System.Windows.GridLength]::Auto }
+            [void]$grid.ColumnDefinitions.Add($cd)
+        }
+        $View.TipRows = $grid
+        $View.TipNames = [PSCustomObject]@{ Text = "" }
+        $View.TipValues = [PSCustomObject]@{ Text = "" }
         $col = [System.Windows.Controls.StackPanel]::new()
-        [void]$col.Children.Add($View.TipTitle); [void]$col.Children.Add($row)
+        [void]$col.Children.Add($View.TipTitle); [void]$col.Children.Add($div); [void]$col.Children.Add($grid)
         $tip = [System.Windows.Controls.Border]::new()
-        $tip.Background = Get-CachedBrush "#17171F"; $tip.BorderBrush = Get-CachedBrush "#3F3F52"; $tip.BorderThickness = [System.Windows.Thickness]::new(1)
-        $tip.CornerRadius = [System.Windows.CornerRadius]::new(7); $tip.Padding = [System.Windows.Thickness]::new(11, 7, 12, 8); $tip.IsHitTestVisible = $false
+        $tip.Background = Get-CachedBrush "#F2111119"; $tip.BorderBrush = Get-CachedBrush "#3E3E54"; $tip.BorderThickness = [System.Windows.Thickness]::new(1)
+        $tip.CornerRadius = [System.Windows.CornerRadius]::new(8); $tip.Padding = [System.Windows.Thickness]::new(11, 8, 12, 9); $tip.IsHitTestVisible = $false
         $tip.Child = $col
         [System.Windows.Controls.Panel]::SetZIndex($tip, 2)
         [void]$cv.Children.Add($tip)
@@ -60527,42 +61887,116 @@ function Show-DpcFrameGraphPoint {
     $one = $span / $View.PlotWidth
     $a = $View.ShownFrom + $one * $px; $b = $a + $one
     $names = [System.Collections.Generic.List[string]]::new(); $values = [System.Collections.Generic.List[string]]::new()
-    $say = { param([string]$Name, [string]$Value) [void]$names.Add($Name); [void]$values.Add($Value) }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $say = {
+        param([string]$Name, [string]$Value, [string]$DotColor = "#68687A", [string]$ValColor = "#E4E4E7", $Runs = $null)
+        [void]$names.Add($Name); [void]$values.Add($Value)
+        [void]$rows.Add([PSCustomObject]@{ Name = $Name; Value = $Value; Dot = $DotColor; ValColor = $ValColor; Runs = $Runs })
+    }
     $num = { param([string]$Format, $Values) [string]::Format($inv, $Format, [object[]]@($Values)) }
     $m = Get-DpcGraphMarkAt -View $View -X $X
     if ($m) {
         $a = $m.At; $b = $m.At + $m.Ms / 1000.0
         $View.TipTitle.Text = & $num "Stutter {0}: {1:0.0} ms at {2:0.00} s" @($m.Number, $m.Ms, $m.At)
-        & $say "Usually" (& $num "{0:0.0} ms" @($m.Usual))
-        if ($g.OnScreen) { & $say "On screen" (& $num "{0:0.0} ms" @($m.PeakMs)) }
-        if ($m.Cause) { & $say "Behind it" $m.Cause }
+        & $say "Usually" (& $num "{0:0.0} ms" @($m.Usual)) "#85858F" "#B4B4C2"
+        if ($g.OnScreen) { & $say "On screen" (& $num "{0:0.0} ms" @($m.PeakMs)) "#4ADE80" "#86EFAC" }
+        if ($m.Cause) { & $say "Behind it" $m.Cause "#FB7185" "#FECDD3" }
     } else {
         $View.TipTitle.Text = & $num $(if ($span -lt 5.0) { "{0:0.000} s" } else { "{0:0.00} s" }) @(($a + 0.5 * $one))
-        $r = if ($d) { $d.RangeOf($a, $b) } else { $g.RangeOf($a / $g.Seconds, $b / $g.Seconds) }
-        if ($r[1] -le 0.0) { & $say "Frame" "none counted here" }
-        elseif ($r[1] - $r[0] -lt 0.1) { & $say "Frame" (& $num "{0:0.0} ms ({1:0} FPS)" @($r[1], (1000.0 / $r[1]))) }
-        else { & $say "Frames" (& $num "{0:0.0} to {1:0.0} ms" @($r[0], $r[1])) }
+        if ($d -and $d.FrameGen -and $d.HasDisp) {
+            $dr = $d.DispRangeOf($a, $b)
+            if ($dr[1] -gt 0.0) {
+                $dSay = if ($dr[1] - $dr[0] -lt 0.1) { & $num "{0:0.0} ms ({1:0} FPS)" @($dr[1], (1000.0 / $dr[1])) } else { & $num "{0:0.0} to {1:0.0} ms" @($dr[0], $dr[1]) }
+                & $say "Display" $dSay "#4ADE80" "#86EFAC"
+            }
+            $fr = $d.FrameRangeOf($a, $b)
+            if ($fr[1] -gt 0.0) {
+                & $say "Rendered" (& $num "{0:0.0} ms ({1:0} FPS)" @($fr[1], (1000.0 / $fr[1]))) "#38BDF8" "#7DD3FC"
+            }
+            if ($dr[1] -le 0.0 -and $fr[1] -le 0.0) { & $say "Frame" "none counted here" "#68687A" "#B4B4C2" }
+        } else {
+            $r = if ($d) { $d.RangeOf($a, $b) } else { $g.RangeOf($a / $g.Seconds, $b / $g.Seconds) }
+            if ($r[1] -le 0.0) { & $say "Frame" "none counted here" "#68687A" "#B4B4C2" }
+            elseif ($r[1] - $r[0] -lt 0.1) { & $say "Frame" (& $num "{0:0.0} ms ({1:0} FPS)" @($r[1], (1000.0 / $r[1]))) "#38BDF8" "#7DD3FC" }
+            else { & $say "Frames" (& $num "{0:0.0} to {1:0.0} ms" @($r[0], $r[1])) "#38BDF8" "#7DD3FC" }
+            if ($d -and $d.HasDisp) {
+                $dr = $d.DispRangeOf($a, $b)
+                if ($dr[1] -gt 0.0) {
+                    $dSay = if ($dr[1] - $dr[0] -lt 0.1) { & $num "{0:0.0} ms ({1:0} FPS)" @($dr[1], (1000.0 / $dr[1])) } else { & $num "{0:0.0} to {1:0.0} ms" @($dr[0], $dr[1]) }
+                    & $say "Display" $dSay "#4ADE80" "#86EFAC"
+                }
+            }
+        }
         if ($View.Was) {
             $ws = [double]$View.Was.Graph.Seconds
             $r = if ($View.WasDetail) { $View.WasDetail.RangeOf($a, $b) } elseif ($a -lt $ws) { $View.Was.Graph.RangeOf($a / $ws, [math]::Min(1.0, $b / $ws)) } else { @(0.0, 0.0) }
-            if ($r[1] -gt 0.0) { & $say "Before" $(if ($r[1] - $r[0] -lt 0.1) { & $num "{0:0.0} ms ({1:0} FPS)" @($r[1], (1000.0 / $r[1])) } else { & $num "{0:0.0} to {1:0.0} ms" @($r[0], $r[1]) }) }
+            if ($r[1] -gt 0.0) { & $say "Before" $(if ($r[1] - $r[0] -lt 0.1) { & $num "{0:0.0} ms ({1:0} FPS)" @($r[1], (1000.0 / $r[1])) } else { & $num "{0:0.0} to {1:0.0} ms" @($r[0], $r[1]) }) "#85858F" "#B4B4C2" }
         }
     }
     if ($d) {
         $cpu = $d.LongestCpu($a, $b); $gpu = $d.LongestGpu($a, $b); $pc = $d.LongestPc($a, $b)
-        if ($cpu -gt 0.0 -and $gpu -gt 0.0) { & $say "CPU / GPU" (& $num "{0:0.0} / {1:0.0} ms" @($cpu, $gpu)) } elseif ($cpu -gt 0.0) { & $say "CPU" (& $num "{0:0.0} ms" @($cpu)) }
-        if ($pc -gt 0.0) { & $say "PC latency" (& $num "{0:0.0} ms" @($pc)) }
+        if ($cpu -gt 0.0 -and $gpu -gt 0.0) {
+            $cStr = & $num "{0:0.0}" @($cpu)
+            $gStr = & $num "{0:0.0} ms" @($gpu)
+            & $say "CPU / GPU" "$cStr / $gStr" "#38BDF8" "#E4E4E7" @(@($cStr, "#7DD3FC"), @(" / ", "#8E8E9C"), @($gStr, "#D8B4FE"))
+        } elseif ($cpu -gt 0.0) {
+            & $say "CPU" (& $num "{0:0.0} ms" @($cpu)) "#38BDF8" "#7DD3FC"
+        }
+        if ($pc -gt 0.0) { & $say "PC latency" (& $num "{0:0.0} ms" @($pc)) "#34D399" "#6EE7B7" }
     }
     # Marks are 2 pixels wide, so the one next to the mouse counts too
     $wide = if ($m) { 0.0 } else { 2.0 * $one }
     if ($g.HasShaders) {
         $s = $g.ShadersIn($a - $wide, $b + $wide)
-        if ($s[0] -gt 0.0) { & $say "Shaders" $(if ($m) { & $num "{0:0} compiled in it" @($s[0]) } else { & $num "{0:0} compiled, {1:0.0} ms" @($s[0], $s[1]) }) } elseif ($m) { & $say "Shaders" "none compiled in it" }
+        if ($s[0] -gt 0.0) {
+            $shCol = if ($m) { "#FB7185" } else { "#34D399" }
+            $shVal = if ($m) { "#FDA4AF" } else { "#6EE7B7" }
+            & $say "Shaders" $(if ($m) { & $num "{0:0} compiled in it" @($s[0]) } else { & $num "{0:0} compiled, {1:0.0} ms" @($s[0], $s[1]) }) $shCol $shVal
+        } elseif ($m) { & $say "Shaders" "none compiled in it" "#68687A" "#B4B4C2" }
     }
     $i = $g.SpikeIn($a - $wide, $b + $wide)
-    if ($i -ge 0) { $s = $g.Spikes[$i]; & $say "Driver" "$($s.Driver): $(Format-DpcSpikeLength $s.Us) $($s.Kind) on CPU $($s.Cpu)" } elseif ($m -and $g.HasTrace) { & $say "Drivers" "nothing over 250 us in it" }
+    if ($i -ge 0) {
+        $s = $g.Spikes[$i]
+        $spCol = if ($m) { "#FB7185" } else { "#38BDF8" }
+        $spVal = if ($m) { "#FDA4AF" } else { "#7DD3FC" }
+        & $say "Driver" "$($s.Driver): $(Format-DpcSpikeLength $s.Us) $($s.Kind) on CPU $($s.Cpu)" $spCol $spVal
+    } elseif ($m -and $g.HasTrace) { & $say "Drivers" "nothing over 250 us in it" "#68687A" "#B4B4C2" }
     $o = $g.OthersIn($a, $b)
-    if ($o[0] -ge 1.0) { & $say "Others" "$(& $num '{0:0}% of all CPUs' @($o[0]))$(if ($o[1] -ge 0.0 -and $o[1] -lt $g.OtherNames.Length) { ", $($g.OtherNames[[int]$o[1]]) the most" })" }
+    if ($o[0] -ge 1.0) { & $say "Others" "$(& $num '{0:0}% CPU' @($o[0]))$(if ($o[1] -ge 0.0 -and $o[1] -lt $g.OtherNames.Length) { " ($($g.OtherNames[[int]$o[1]]))" })" "#64748B" "#B4B4C2" }
+    $grid = $View.TipRows
+    $grid.Children.Clear()
+    $grid.RowDefinitions.Clear()
+    for ($ri = 0; $ri -lt $rows.Count; $ri++) {
+        $rd = [System.Windows.Controls.RowDefinition]::new()
+        $rd.Height = [System.Windows.GridLength]::Auto
+        [void]$grid.RowDefinitions.Add($rd)
+        $item = $rows[$ri]
+        $bMar = if ($ri -lt $rows.Count - 1) { 3.0 } else { 0.0 }
+        $dot = [System.Windows.Shapes.Ellipse]::new()
+        $dot.Width = 6.0; $dot.Height = 6.0; $dot.Fill = Get-CachedBrush $item.Dot
+        $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $dot.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+        $dot.Margin = [System.Windows.Thickness]::new(0, 0, 0, $bMar)
+        $lbl = [System.Windows.Controls.TextBlock]::new()
+        $lbl.Text = $item.Name; $lbl.FontSize = 11.0; $lbl.Foreground = Get-CachedBrush "#8E8E9C"
+        $lbl.Margin = [System.Windows.Thickness]::new(0, 0, 12, $bMar)
+        $val = [System.Windows.Controls.TextBlock]::new()
+        $val.FontSize = 11.0; $val.Margin = [System.Windows.Thickness]::new(0, 0, 0, $bMar)
+        if ($item.Runs) {
+            foreach ($rn in $item.Runs) {
+                $rObj = [System.Windows.Documents.Run]::new([string]$rn[0])
+                $rObj.Foreground = Get-CachedBrush ([string]$rn[1])
+                [void]$val.Inlines.Add($rObj)
+            }
+        } else {
+            $val.Text = $item.Value
+            $val.Foreground = Get-CachedBrush $item.ValColor
+        }
+        [System.Windows.Controls.Grid]::SetRow($dot, $ri); [System.Windows.Controls.Grid]::SetColumn($dot, 0)
+        [System.Windows.Controls.Grid]::SetRow($lbl, $ri); [System.Windows.Controls.Grid]::SetColumn($lbl, 1)
+        [System.Windows.Controls.Grid]::SetRow($val, $ri); [System.Windows.Controls.Grid]::SetColumn($val, 2)
+        [void]$grid.Children.Add($dot); [void]$grid.Children.Add($lbl); [void]$grid.Children.Add($val)
+    }
     $View.TipNames.Text = $names -join "`n"; $View.TipValues.Text = $values -join "`n"
     $View.Cross.Visibility = [System.Windows.Visibility]::Visible; $View.Tip.Visibility = [System.Windows.Visibility]::Visible
     $at = $View.Left + $px
@@ -60615,9 +62049,9 @@ function Update-DpcGraphRows {
             [void]$row.ColumnDefinitions.Add($cd)
         }
         $no = [System.Windows.Controls.Border]::new()
-        $no.Width = 17.0; $no.Height = 17.0; $no.CornerRadius = [System.Windows.CornerRadius]::new(8.5); $no.Background = Get-CachedBrush "#FBBF24"
+        $no.Width = 17.0; $no.Height = 17.0; $no.CornerRadius = [System.Windows.CornerRadius]::new(8.5); $no.Background = Get-CachedBrush "#FB7185"
         $no.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left; $no.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-        $no.Child = & $text "$($m.Number)" "#1F1A0E" 10.5 $true
+        $no.Child = & $text "$($m.Number)" "#1A0A0E" 10.5 $true
         $no.Child.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center; $no.Child.Margin = [System.Windows.Thickness]::new(0, 1, 0, 0)
         $c = Get-DpcCauseColors -Label $m.Cause
         $badge = [System.Windows.Controls.Border]::new()
@@ -60628,7 +62062,7 @@ function Update-DpcGraphRows {
         $said = & $text $(if (-not $m.Text -or $m.Text -match '^\S+\.\w{3}\b') { $m.Text } else { $m.Text.Substring(0, 1).ToUpperInvariant() + $m.Text.Substring(1) }) "#D4D4D8" 11.5 $false
         $said.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $col = 0
-        foreach ($el in @($no, (& $text ([string]::Format($inv, "{0:0.0} ms", [object[]]@($m.Ms))) "#FBBF24" 11.5 $true), (& $text ([string]::Format($inv, "at {0:0.00} s", [object[]]@($m.At))) "#B4B4C2" 11.5 $false), (& $text ([string]::Format($inv, "usually {0:0.0} ms", [object[]]@($m.Usual))) "#8E8E9C" 11.5 $false), $badge, $said)) {
+        foreach ($el in @($no, (& $text ([string]::Format($inv, "{0:0.0} ms", [object[]]@($m.Ms))) "#FDA4AF" 11.5 $true), (& $text ([string]::Format($inv, "at {0:0.00} s", [object[]]@($m.At))) "#B4B4C2" 11.5 $false), (& $text ([string]::Format($inv, "usually {0:0.0} ms", [object[]]@($m.Usual))) "#8E8E9C" 11.5 $false), $badge, $said)) {
             [System.Windows.Controls.Grid]::SetColumn($el, $col); $col++
             [void]$row.Children.Add($el)
         }
@@ -60643,13 +62077,30 @@ function Update-DpcGraphRows {
     [void]$View.Rows.Children.Add($foot)
 }
 
+# Clears the selected stutter and returns the graph to the default view.
+function Clear-DpcGraphStutter {
+    param($View)
+    if (-not $View) { return }
+    try {
+        $View.Selected = 0
+        Show-DpcFrameGraphPoint -View $View -X -1.0
+        if ($View.Large -and $View.To -gt $View.From) { Set-DpcGraphPart -View $View -From 0.0 -Span 0.0 }
+        else { Update-DpcFrameGraph -View $View }
+        Update-DpcGraphControls -View $View
+    } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
+}
+
 # Shows a numbered stutter: in the report its values, in the large window 2 seconds around it. Step: 1 or -1 from the
-# one shown last.
+# one shown last. Stepping forward past the last stutter returns cleanly to the default view.
 function Show-DpcGraphStutter {
     param($View, [int]$Step = 0, [int]$Number = 0)
     try {
         $n = $View.Marks.Count
         if ($n -eq 0) { return }
+        if ($Number -lt 1 -and $Step -gt 0 -and $View.Selected -ge $n) {
+            Clear-DpcGraphStutter -View $View
+            return
+        }
         if ($Number -lt 1) { $Number = if ($View.Selected -lt 1) { if ($Step -lt 0) { $n } else { 1 } } else { (($View.Selected - 1 + $Step + $n) % $n) + 1 } }
         $View.Selected = [math]::Min($n, $Number)
         $m = $View.Marks[$View.Selected - 1]
@@ -60657,6 +62108,7 @@ function Show-DpcGraphStutter {
             $span = if ($View.To -gt $View.From) { [math]::Min(10.0, $View.To - $View.From) } else { 2.0 }
             Set-DpcGraphPart -View $View -From ($m.At + 0.0005 * $m.Ms - 0.5 * $span) -Span $span
         } else { Update-DpcFrameGraph -View $View }
+        Update-DpcGraphControls -View $View
         if ($m.X -ge 0.0) { Show-DpcFrameGraphPoint -View $View -X $m.X }
     } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
 }
@@ -60694,15 +62146,16 @@ function Update-DpcGraphStrip {
     $cv = $View.Strip
     $cv.Children.Clear(); $View.StripFrame = $null
     $g = $View.Runs[$View.Index].Graph
-    $w = [math]::Floor([double]$cv.ActualWidth) - $View.Left - 8.0
+    $left = if ($View.Left -gt 0.0) { $View.Left } else { 54.0 }
+    $w = [math]::Floor([double]$cv.ActualWidth) - $left - 12.0
     if ($w -lt 60.0) { return }
     $h = $cv.ActualHeight
-    [void](Add-ChartText -On $cv -Text "Whole check" -X 0.0 -Y 4.0 -Color "#E4E4E7" -Size 12 -Bold)
-    [void](Add-ChartText -On $cv -Text "drag the frame to move" -X 0.0 -Y 21.0)
-    [void](Add-ChartBox -On $cv -X $View.Left -Y 2.0 -Width $w -Height ($h - 4.0) -Fill "#0F0F14" -Line "#2D2D3A" -Radius 4.0)
-    [void](Add-ChartPath -On $cv -Data $g.LinePath($w, $h - 14.0, $g.Axis()[0]) -X $View.Left -Y 7.0 -Stroke "#3E7FA3" -Thick 1.0)
-    foreach ($m in $View.Marks) { [void](Add-ChartBox -On $cv -X ($View.Left + $w * $m.At / $g.Seconds - 1.0) -Y 4.0 -Width 2.5 -Height 6.0 -Fill "#FBBF24" -Radius 1.0) }
-    $View.StripFrame = Add-ChartBox -On $cv -X $View.Left -Y 0.5 -Width $w -Height ($h - 1.0) -Fill "#2638BDF8" -Line "#38BDF8" -Radius 4.0 -Thick 1.5
+    [void](Add-ChartText -On $cv -Text "All" -X ($left - 46.0) -Y 6.0 -Room 38.0 -Align Right -Color "#E4E4E7" -Size 11 -Bold)
+    [void](Add-ChartText -On $cv -Text "drag" -X ($left - 46.0) -Y 22.0 -Room 38.0 -Align Right -Color "#8E8E9C" -Size 10)
+    [void](Add-ChartBox -On $cv -X $left -Y 2.0 -Width $w -Height ($h - 4.0) -Fill "#0F0F14" -Line "#2D2D3A" -Radius 4.0)
+    [void](Add-ChartPath -On $cv -Data $g.LinePath($w, $h - 14.0, $g.Axis()[0]) -X $left -Y 7.0 -Stroke $(if ($g.OnScreen) { "#3D8E5D" } else { "#3E7FA3" }) -Thick 1.0)
+    foreach ($m in $View.Marks) { [void](Add-ChartBox -On $cv -X ($left + $w * $m.At / $g.Seconds - 1.0) -Y 4.0 -Width 2.5 -Height 6.0 -Fill "#FB7185" -Radius 1.0) }
+    $View.StripFrame = Add-ChartBox -On $cv -X $left -Y 0.5 -Width $w -Height ($h - 1.0) -Fill "#2638BDF8" -Line "#38BDF8" -Radius 4.0 -Thick 1.5
     Update-DpcFrameGraph -View $View
 }
 
@@ -60744,7 +62197,7 @@ function New-DpcGraphPicture {
 # The graph in a window of its own. Number: the stutter to begin with, 0 for the whole check. Earlier: see
 # New-DpcGraphView.
 function Show-DpcGraphWindow {
-    param($Runs, [int]$Index = 0, [int]$Number = 0, $Earlier = $null)
+    param($Runs, [int]$Index = 0, [int]$Number = 0, $Earlier = $null, [string]$Mode = "All")
     [xml]$graphXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -60758,10 +62211,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     <Grid Margin="18,14,18,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
             <StackPanel x:Name="PnlGraphButtons" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                 <Button x:Name="BtnGraphWhole" Content="Whole check" Height="28" Padding="11,0" ToolTip="Show all of it (Home, or a double-click on the graph)"/>
                 <Button x:Name="BtnGraph10" Content="10 s" Height="28" Padding="11,0" Margin="6,0,0,0" ToolTip="Show 10 seconds"/>
@@ -60776,10 +62230,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 <TextBlock x:Name="TxtGraphHint" FontSize="11.5" Foreground="#B4B4C2" TextWrapping="Wrap" Margin="0,3,0,0"/>
             </StackPanel>
         </DockPanel>
-        <Border Grid.Row="1" Background="#08080C" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="14,8,12,6">
+        <StackPanel x:Name="PnlGraphToolbar" Grid.Row="1" Margin="0,0,0,8"/>
+        <Border Grid.Row="2" Background="#08080C" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="12,8,12,6">
             <Canvas x:Name="CvGraph" Background="Transparent" ClipToBounds="True" SnapsToDevicePixels="True"/>
         </Border>
-        <Border Grid.Row="2" Background="#08080C" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="14,8,12,8" Margin="0,10,0,0">
+        <Border Grid.Row="3" Background="#08080C" BorderBrush="#2D2D3A" BorderThickness="1" CornerRadius="8" Padding="12,8,12,8" Margin="0,10,0,0">
             <Canvas x:Name="CvStrip" Height="48" Background="Transparent" ClipToBounds="True" SnapsToDevicePixels="True"/>
         </Border>
     </Grid>
@@ -60791,9 +62246,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     Set-ModalWorkAreaBounds -ModalWindow $win
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
-    $view = New-DpcGraphView -Canvas $win.FindName("CvGraph") -Runs @($Runs) -Index $Index -Large -Earlier $Earlier
+    $view = New-DpcGraphView -Canvas $win.FindName("CvGraph") -Runs @($Runs) -Index $Index -Large -Earlier $Earlier -Mode $Mode
     $view.Window = $win; $view.Strip = $win.FindName("CvStrip"); $view.Range = $win.FindName("TxtGraphRange"); $view.Selected = $Number
     $win.Tag = $view; $view.Canvas.Tag = $view; $view.Strip.Tag = $view
+    Add-DpcGraphToolbar -View $view -Parent $win.FindName("PnlGraphToolbar") -Margin "0,0,0,0"
     $zooms = [bool](Get-DpcFrameDetail -Run $view.Runs[$Index])
     $hint = $win.FindName("TxtGraphHint")
     $hint.Text = if ($zooms) { "Turn the mouse wheel to zoom, down to a bar for every frame. Drag to move, double-click for the whole check." } else { "The single frames of this check can't be read, so there is nothing to zoom into." }
@@ -60838,7 +62294,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             "Right"    { if ($v.To -gt $v.From) { Set-DpcGraphPart -View $v -From ($v.ShownFrom + 0.2 * $span) -Span $span } }
             "Up"       { Resize-DpcGraphPart -View $v -Factor 0.6 }
             "Down"     { Resize-DpcGraphPart -View $v -Factor 1.667 }
-            "Home"     { Set-DpcGraphPart -View $v -From 0.0 -Span 0.0 }
+            "Home"     { $v.Selected = 0; Show-DpcFrameGraphPoint -View $v -X -1.0; Set-DpcGraphPart -View $v -From 0.0 -Span 0.0 }
             "PageUp"   { Show-DpcGraphStutter -View $v -Step -1 }
             "Prior"    { Show-DpcGraphStutter -View $v -Step -1 }
             "PageDown" { Show-DpcGraphStutter -View $v -Step 1 }
@@ -60851,6 +62307,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         param($s, $e)
         try {
             Update-DpcFrameGraph -View $s.Tag
+            Update-DpcGraphControls -View $s.Tag
             Update-DpcGraphStrip -View $s.Tag
             if ($s.Tag.Selected -gt 0) { Show-DpcGraphStutter -View $s.Tag -Number $s.Tag.Selected }
         } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Large frame time graph" -Target "DpcLatency" -ErrorRecord $_) }
@@ -60862,10 +62319,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 function Move-DpcGraphByStrip {
     param($View, [double]$X)
     $all = [double]$View.Runs[$View.Index].Graph.Seconds
-    $w = [double]$View.Strip.ActualWidth - $View.Left - 8.0
+    $left = if ($View.Left -gt 0.0) { $View.Left } else { 54.0 }
+    $w = [double]$View.Strip.ActualWidth - $left - 12.0
     if ($w -lt 60.0) { return }
     $span = $View.ShownTo - $View.ShownFrom
-    Set-DpcGraphPart -View $View -From ($all * ($X - $View.Left) / $w - 0.5 * $span) -Span $span
+    Set-DpcGraphPart -View $View -From ($all * ($X - $left) / $w - 0.5 * $span) -Span $span
 }
 
 # --- The report's charts ---
@@ -62791,7 +64249,7 @@ function New-DpcSharePage {
         $g.Width = $in - 28.0; $g.Height = $mid - $down - 6.0; $g.Background = [System.Windows.Media.Brushes]::Transparent; $g.ClipToBounds = $true; $g.SnapsToDevicePixels = $true
         [System.Windows.Controls.Canvas]::SetLeft($g, $m + 14.0); [System.Windows.Controls.Canvas]::SetTop($g, $y + $down)
         [void]$cv.Children.Add($g)
-        $view = New-DpcGraphView -Canvas $g -Runs $list -Index $Index -Large -Earlier $Earlier
+        $view = New-DpcGraphView -Canvas $g -Runs $list -Index $Index -Large -Share -Earlier $Earlier
         $view.Range = [System.Windows.Controls.TextBlock]::new()
     } else {
         $half = 0.5 * ($in - $gap)
@@ -63091,6 +64549,23 @@ function Get-DpcHistoryFiles {
     foreach ($n in $names) { [System.IO.Path]::Combine($DpcHistoryDir, $n) }
 }
 
+function Update-DpcHistoryButton {
+    if (-not $BtnDpcHistory) { return }
+    $n = 0
+    try { $n = @(Get-DpcHistoryFiles).Count } catch { $n = 0 }
+    if ($n -gt 0) {
+        $BtnDpcHistory.Content = "Past checks ($n)"
+        $BtnDpcHistory.Background = Get-CachedBrush "#0D1722"
+        $BtnDpcHistory.BorderBrush = Get-CachedBrush "#1E4361"
+        $BtnDpcHistory.Foreground = Get-CachedBrush "#BAE6FD"
+    } else {
+        $BtnDpcHistory.Content = "Past checks"
+        $BtnDpcHistory.ClearValue([System.Windows.Controls.Control]::BackgroundProperty)
+        $BtnDpcHistory.ClearValue([System.Windows.Controls.Control]::BorderBrushProperty)
+        $BtnDpcHistory.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+    }
+}
+
 # What a check's history file holds, by name: summary.json for the list, check.json for the report, and for each run with
 # frame times the file for CapFrameX and the graph's data
 function New-DpcHistoryParts {
@@ -63191,6 +64666,7 @@ function Save-DpcHistoryCheck {
             $r = @($out)[0]
             if (-not $r -or -not $r.Path) { & $st "it wasn't written."; return }
             Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check kept with the past checks: $([System.IO.Path]::GetFileName($r.Path)), $([math]::Ceiling($r.Bytes / 1KB)) KB$(if ($r.Removed -gt 0) { " | old ones deleted: $($r.Removed)" })"
+            Update-DpcHistoryButton
         } -OnError { param($err, $st) & $st $err }
     } catch { & $sayFailed $_.Exception.GetBaseException().Message }
 }
@@ -64268,6 +65744,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     [void]$win.ShowDialog()
     Cancel-UiAsyncSlot -Slot "DpcHistoryList"
     Cancel-UiAsyncSlot -Slot "DpcHistoryCompare"
+    Update-DpcHistoryButton
     if (-not $view.Open) { return }
     try { Open-DpcHistoryCheck -File $view.Open -With $view.With } catch {
         $why = $_.Exception.GetBaseException().Message
@@ -65041,7 +66518,7 @@ function Complete-DpcLatencyCapture {
             $BtnDpcSave.IsEnabled = $true
             if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
             if ($BtnDpcSaveBaseline) { $BtnDpcSaveBaseline.IsEnabled = $true }
-            $TxtDpcStatus.Text = "Done. Click 'Save as baseline' before changing drivers, or 'Share' for a picture of it."
+            $TxtDpcStatus.Text = "Done. Click 'Save as baseline' before changing drivers, or 'Share picture' for a picture of it."
             $TxtDpcStatus.Foreground = (Get-CachedBrush "#4ADE80")
             if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = $null }
             # The hotkey was probably pressed on the desktop or inside a non-game window
@@ -66444,7 +67921,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $c2 = & $addCard "2. Frame Timing: Present vs. Display, Frame Gen & Flip Metering" "#38BDF8" "Under the hood: how ZeroHook captures frame times with Intel PresentMon."
     & $addBullet $c2 "Captures both Present and Display levels: " "ZeroHook records with Intel's PresentMon (>= 2.4.1), which reads Windows' own ETW graphics events so every frame carries both its present time (MsBetweenPresents) and the time it reached the screen (MsBetweenDisplayChange / MsUntilDisplayed)." "#38BDF8"
     & $addBullet $c2 "Frame Generation OFF (Present level): " "Average FPS, 1% / 0.1% lows, percentiles (P95, P1, P0.1), and the frame-time graph use present times (MsBetweenPresents), matching CapFrameX's default so results compare directly."
-    & $addBullet $c2 "Frame Generation ON (Display level): " "ZeroHook detects Frame Generation automatically from alternating sub-2 ms present gaps and switches FPS, lows, percentiles, and the graph to display times (MsBetweenDisplayChange) so generated frames count with their true on-screen pacing. The underlying Rendered FPS is shown alongside."
+    & $addBullet $c2 "Frame Generation ON (Display level): " "ZeroHook detects Frame Generation automatically from alternating sub-2 ms present gaps and switches FPS, lows, percentiles, and the headline chart to display times (MsBetweenDisplayChange) so generated frames count with their true on-screen pacing. The Frame Time tab overlays both Present (blue) and Display (green) streams, while All tracks and Share picture show green Display time (ms on screen) alongside the Rendered FPS summary."
     & $addBullet $c2 "NVIDIA Hardware Flip Metering: " "PresentMon >= 2.4.1 reads NVIDIA driver flip-metering data and adds it to each frame's display time - the same mechanism used by CapFrameX and NVIDIA FrameView. That is why ZeroHook requires PresentMon 2.4.1 or newer (older versions can misreport on-screen pacing with DLSS Multi Frame Generation on RTX 50 cards)."
     & $addBullet $c2 "PC Latency (NVIDIA Reflex): " "Averages PresentMon's MsPCLatency when at least 40% of frames report Reflex markers (matching CapFrameX) and splits total latency into game, GPU, and display-pipeline parts (MsRenderPresentLatency / MsUntilDisplayed). The graph filters out random test-click phase noise using MsBetweenSimulationStart."
 
@@ -66809,6 +68286,7 @@ function Initialize-DpcLatencyTab {
         $BtnDpcLiveInterrupts.Add_Click({ Invoke-OpenDpcLiveInterrupts })
     }
     if ($BtnDpcHistory) {
+        Update-DpcHistoryButton
         $BtnDpcHistory.Add_Click({ Invoke-UiAction "DPC Check: Past checks" { if (-not $Script:DpcCtx.Running) { Show-DpcHistoryWindow } } })
     }
     if ($BtnDpcHotkey) {
@@ -98515,6 +99993,7 @@ function Invoke-TabLazyLoad {
         }
     } elseif ($MainTabs.SelectedItem -eq $TabDpcLatency) {
         Initialize-DpcLatencyTab
+        Update-DpcHistoryButton
         # Not while a check measures: it is read once that has ended (Complete-DpcLatencyCapture)
         if (-not $Script:DpcCtx.Running -and -not $Script:NetRssView -and -not $Script:NetRssBusy -and -not $Script:NetRssLoading) { try { Start-NetRssRefresh -KeepNote } catch { } }
         Start-DpcHotkeyOnTab

@@ -5596,6 +5596,63 @@ namespace ZeroHook.DpcBench
             return sb.ToString();
         }
 
+        // Shortest and longest positive values across Low/High; { 0, 0 } when empty.
+        public double[] BoundsRange()
+        {
+            double lo = 0.0, hi = 0.0;
+            Range(0, High.Length - 1, ref lo, ref hi);
+            return new double[] { lo, hi };
+        }
+
+        // Line or closed filled area mapped linearly onto [minMs, maxMs] (clamped).
+        public string LinePathRange(double width, double height, double minMs, double maxMs, bool area)
+        {
+            int cols = High.Length;
+            double ySpan = maxMs - minMs;
+            if (cols == 0 || !(width >= 2.0) || !(height >= 2.0) || !(ySpan > 0.0)) return "";
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            int n = Math.Min(cols, (int)width);
+            StringBuilder sb = new StringBuilder(n * 24);
+            bool open = false;
+            double lastY = 0.0, startX = 0.0, lastX = 0.0;
+            string bot = height.ToString("0.#", inv);
+            for (int i = 0; i < n; i++)
+            {
+                double lo = 0.0, hi = 0.0;
+                Range((int)((long)i * cols / n), (int)((long)(i + 1) * cols / n) - 1, ref lo, ref hi);
+                if (!(hi > 0.0))
+                {
+                    if (area && open) sb.Append(" L").Append(lastX.ToString("0.#", inv)).Append(',').Append(bot).Append(" L").Append(startX.ToString("0.#", inv)).Append(',').Append(bot).Append(" Z");
+                    open = false;
+                    continue;
+                }
+                double xd = (i + 0.5) * width / n;
+                string x = xd.ToString("0.#", inv);
+                double clo = Math.Max(minMs, Math.Min(maxMs, lo));
+                double chi = Math.Max(minMs, Math.Min(maxMs, hi));
+                double yLo = height * (1.0 - (clo - minMs) / ySpan);
+                double yHi = height * (1.0 - (chi - minMs) / ySpan);
+                if (area)
+                {
+                    double yMid = 0.5 * (yLo + yHi);
+                    if (!open) { sb.Append(" M").Append(x).Append(',').Append(bot).Append(" L").Append(x).Append(',').Append(yMid.ToString("0.#", inv)); startX = xd; }
+                    else sb.Append(" L").Append(x).Append(',').Append(yMid.ToString("0.#", inv));
+                    open = true;
+                    lastX = xd;
+                    continue;
+                }
+                bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                sb.Append(open ? " L" : " M").Append(x).Append(',').Append(first.ToString("0.#", inv));
+                if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(second.ToString("0.#", inv));
+                else if (!open) sb.Append(" h0.5");
+                open = true;
+                lastY = second;
+            }
+            if (area && open) sb.Append(" L").Append(lastX.ToString("0.#", inv)).Append(',').Append(bot).Append(" L").Append(startX.ToString("0.#", inv)).Append(',').Append(bot).Append(" Z");
+            return sb.ToString();
+        }
+
         static void Values(StringBuilder sb, double[] v)
         {
             for (int i = 0; i < v.Length; i++)
@@ -5784,6 +5841,10 @@ namespace ZeroHook.DpcBench
         // The line, as the FPS figures count it: when each frame began and how long it took
         public double[] LineAt = new double[0];
         public double[] LineMs = new double[0];
+        // Display-to-display intervals (MsUntilDisplayed / shown spans), even when Frame Generation is off
+        public double[] DispAt = new double[0];
+        public double[] DispMs = new double[0];
+        public bool HasDisp;
         // The frames the game rendered: when each began, how long it took, how long the CPU and the graphics card worked on
         // it, and its PC latency (0 without one; see SteadyLatency)
         public double[] FrameAt = new double[0];
@@ -5842,15 +5903,368 @@ namespace ZeroHook.DpcBench
         public double LongestPc(double from, double to) { return Highest(FrameAt, FrameMs, PcMs, from, to); }
 
         // The shortest and the longest frame of the line between two moments, both 0 where none was
-        public double[] RangeOf(double from, double to)
+        public double[] RangeOf(double from, double to) { return RangeSeries(LineAt, LineMs, from, to); }
+        public double[] FrameRangeOf(double from, double to) { return RangeSeries(FrameAt, FrameMs, from, to); }
+        public double[] DispRangeOf(double from, double to) { return RangeSeries(DispAt, DispMs, from, to); }
+
+        static double[] RangeSeries(double[] at, double[] ms, double from, double to)
         {
             double lo = 0.0, hi = 0.0;
-            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            for (int i = FirstAt(at, ms, from); i < at.Length && at[i] < to; i++)
             {
-                if (lo == 0.0 || LineMs[i] < lo) lo = LineMs[i];
-                if (LineMs[i] > hi) hi = LineMs[i];
+                if (lo == 0.0 || ms[i] < lo) lo = ms[i];
+                if (ms[i] > hi) hi = ms[i];
             }
             return new double[] { lo, hi };
+        }
+
+        void SeriesArrays(string kind, out double[] at, out double[] dur, out double[] val, out bool isFps, out bool useMinMax)
+        {
+            isFps = false;
+            useMinMax = true;
+            if (kind == "frame") { at = FrameAt; dur = FrameMs; val = FrameMs; }
+            else if (kind == "disp") { at = DispAt; dur = DispMs; val = DispMs; }
+            else if (kind == "fps") { at = LineAt; dur = LineMs; val = LineMs; isFps = true; }
+            else if (kind == "rendered_fps") { at = FrameAt; dur = FrameMs; val = FrameMs; isFps = true; }
+            else if (kind == "cpu") { at = FrameAt; dur = FrameMs; val = CpuMs; useMinMax = false; }
+            else if (kind == "gpu") { at = FrameAt; dur = FrameMs; val = GpuMs; useMinMax = false; }
+            else if (kind == "pc") { at = FrameAt; dur = FrameMs; val = PcMs; useMinMax = false; }
+            else { at = LineAt; dur = LineMs; val = LineMs; }
+        }
+
+        // Min and max positive values of a series over [from, to], converting ms -> FPS when isFps.
+        // capVal > 0 clamps hi (ms/latency modes only) so loading pauses don't flatten the chart.
+        public double[] SeriesBounds(string kind, double from, double to, double capVal)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            if (at.Length == 0) return new double[] { 0.0, 0.0 };
+            double lo = double.MaxValue, hi = 0.0;
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+            if (!(hi > 0.0)) return new double[] { 0.0, 0.0 };
+            if (!isFps && capVal > 0.0 && hi > capVal) hi = capVal;
+            if (lo > hi) lo = hi;
+            return new double[] { lo, hi };
+        }
+
+        // Quantile and raw bounds { qLo, qHi, rawLo, rawHi } over [from, to) so stray glitches don't flatten compact lanes.
+        public double[] SeriesQuantileBounds(string kind, double from, double to, double capVal, double lowQ, double highQ)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            if (at.Length == 0) return new double[] { 0.0, 0.0, 0.0, 0.0 };
+            System.Collections.Generic.List<double> list = new System.Collections.Generic.List<double>();
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                else if (capVal > 0.0 && v > capVal) v = capVal;
+                list.Add(v);
+            }
+            int count = list.Count;
+            if (count == 0) return new double[] { 0.0, 0.0, 0.0, 0.0 };
+            double[] vals = list.ToArray();
+            Array.Sort(vals);
+            double rawLo = vals[0], rawHi = vals[count - 1];
+            if (count < 20) return new double[] { rawLo, rawHi, rawLo, rawHi };
+            int iLo = Math.Max(0, Math.Min(count - 1, (int)(lowQ * (count - 1))));
+            int iHi = Math.Max(iLo, Math.Min(count - 1, (int)(highQ * (count - 1))));
+            return new double[] { vals[iLo], vals[iHi], rawLo, rawHi };
+        }
+
+        // Crisp core polyline for Option 2A: smooth column mean under dense jitter, jumping to true peaks/dips on hitches.
+        public string SeriesCorePath(string kind, double from, double to, double width, double height, double minVal, double maxVal)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            int n = (int)width;
+            double ySpan = maxVal - minVal;
+            if (at.Length == 0 || n < 2 || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double[] lo = new double[n], hi = new double[n], sum = new double[n];
+            int[] cnt = new int[n];
+            bool[] has = new bool[n];
+            for (int c = 0; c < n; c++) lo[c] = double.MaxValue;
+            double scale = n / (to - from);
+            int totalSamples = 0;
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                totalSamples++;
+                int a = Math.Max(0, (int)((at[i] - from) * scale));
+                int b = Math.Min(n - 1, (int)((at[i] + dur[i] / 1000.0 - from) * scale));
+                for (int c = a; c <= b; c++)
+                {
+                    has[c] = true;
+                    if (v < lo[c]) lo[c] = v;
+                    if (v > hi[c]) hi[c] = v;
+                    sum[c] += v;
+                    cnt[c]++;
+                }
+            }
+            int popCols = 0;
+            for (int c = 0; c < n; c++) { if (has[c]) popCols++; }
+            if (popCols == 0) return "";
+            double[] colMeans = new double[popCols];
+            int mi = 0;
+            for (int c = 0; c < n; c++) { if (has[c]) colMeans[mi++] = sum[c] / cnt[c]; }
+            Array.Sort(colMeans);
+            double refVal = colMeans[popCols / 2];
+            if (!(refVal > 0.0)) refVal = isFps ? AvgFps : MedianMs;
+            bool dense = (totalSamples > popCols * 1.5);
+            StringBuilder sb = new StringBuilder(n * 16);
+            bool open = false;
+            double lastY = 0.0;
+            for (int c = 0; c < n; c++)
+            {
+                if (!has[c]) { open = false; continue; }
+                double xd = (c + 0.5) * width / n;
+                string x = N(xd);
+                double mean = sum[c] / cnt[c];
+                if (dense && useMinMax)
+                {
+                    bool isPeak, isDip;
+                    if (isFps)
+                    {
+                        isDip = (lo[c] < mean - Math.Max(20.0, 0.25 * refVal) || lo[c] < 0.72 * refVal);
+                        isPeak = (hi[c] > mean + Math.Max(25.0, 0.28 * refVal));
+                    }
+                    else
+                    {
+                        isPeak = (hi[c] > mean + Math.Max(1.6, 0.22 * refVal) || hi[c] > 1.35 * refVal);
+                        isDip = (lo[c] < mean - Math.Max(1.2, 0.20 * refVal));
+                    }
+                    if (isPeak && isDip)
+                    {
+                        double yLo = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, lo[c])) - minVal) / ySpan);
+                        double yHi = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, hi[c])) - minVal) / ySpan);
+                        bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                        double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                        sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                        if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                        else if (!open) sb.Append(" h0.5");
+                        open = true;
+                        lastY = second;
+                    }
+                    else
+                    {
+                        double pv = isPeak ? hi[c] : (isDip ? lo[c] : mean);
+                        double yVal = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, pv)) - minVal) / ySpan);
+                        sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(yVal));
+                        if (!open) sb.Append(" h0.5");
+                        open = true;
+                        lastY = yVal;
+                    }
+                }
+                else if (!useMinMax && dense)
+                {
+                    double pv = (hi[c] > mean + Math.Max(1.5, 0.2 * refVal)) ? hi[c] : mean;
+                    double yVal = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, pv)) - minVal) / ySpan);
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(yVal));
+                    if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = yVal;
+                }
+                else if (useMinMax)
+                {
+                    double yLo = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, lo[c])) - minVal) / ySpan);
+                    double yHi = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, hi[c])) - minVal) / ySpan);
+                    bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                    double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                    if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                    else if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = second;
+                }
+                else
+                {
+                    double yVal = height * (1.0 - (Math.Max(minVal, Math.Min(maxVal, hi[c])) - minVal) / ySpan);
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(yVal));
+                    if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = yVal;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // Line or closed filled area for a series mapped linearly onto [minVal, maxVal] (clamped).
+        public string SeriesPath(string kind, double from, double to, double width, double height, double minVal, double maxVal, bool area)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            int n = (int)width;
+            double ySpan = maxVal - minVal;
+            if (at.Length == 0 || n < 2 || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double[] lo = new double[n], hi = new double[n], sum = area ? new double[n] : null;
+            int[] cnt = area ? new int[n] : null;
+            bool[] has = new bool[n];
+            for (int c = 0; c < n; c++) lo[c] = double.MaxValue;
+            double scale = n / (to - from);
+            for (int i = FirstAt(at, dur, from); i < at.Length && at[i] < to; i++)
+            {
+                double v = val[i];
+                if (!(v > 0.0)) continue;
+                if (isFps) v = Math.Min(2000.0, 1000.0 / v);
+                int a = Math.Max(0, (int)((at[i] - from) * scale));
+                int b = Math.Min(n - 1, (int)((at[i] + dur[i] / 1000.0 - from) * scale));
+                for (int c = a; c <= b; c++)
+                {
+                    has[c] = true;
+                    if (v < lo[c]) lo[c] = v;
+                    if (v > hi[c]) hi[c] = v;
+                    if (area) { sum[c] += v; cnt[c]++; }
+                }
+            }
+            StringBuilder sb = new StringBuilder(n * 20);
+            bool open = false;
+            double lastY = 0.0, startX = 0.0, lastX = 0.0;
+            string bot = N(height);
+            string before = "";
+            for (int c = 0; c < n; c++)
+            {
+                if (!has[c])
+                {
+                    if (area && open) sb.Append(" L").Append(N(lastX)).Append(',').Append(bot).Append(" L").Append(N(startX)).Append(',').Append(bot).Append(" Z");
+                    open = false;
+                    continue;
+                }
+                double xd = (c + 0.5) * width / n;
+                string x = N(xd);
+                if (area)
+                {
+                    double rv = sum[c] / cnt[c];
+                    double cv = Math.Max(minVal, Math.Min(maxVal, rv));
+                    string y = N(height * (1.0 - (cv - minVal) / ySpan));
+                    if (!open) { sb.Append(" M").Append(x).Append(',').Append(bot).Append(" L").Append(x).Append(',').Append(y); startX = xd; }
+                    else sb.Append(" L").Append(x).Append(',').Append(y);
+                    open = true;
+                    lastX = xd;
+                }
+                else if (useMinMax)
+                {
+                    double clo = Math.Max(minVal, Math.Min(maxVal, lo[c]));
+                    double chi = Math.Max(minVal, Math.Min(maxVal, hi[c]));
+                    double yLo = height * (1.0 - (clo - minVal) / ySpan);
+                    double yHi = height * (1.0 - (chi - minVal) / ySpan);
+                    bool lowFirst = !open || Math.Abs(yLo - lastY) <= Math.Abs(yHi - lastY);
+                    double first = lowFirst ? yLo : yHi, second = lowFirst ? yHi : yLo;
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(N(first));
+                    if (Math.Abs(first - second) >= 0.1) sb.Append(" L").Append(x).Append(',').Append(N(second));
+                    else if (!open) sb.Append(" h0.5");
+                    open = true;
+                    lastY = second;
+                }
+                else
+                {
+                    double cv = Math.Max(minVal, Math.Min(maxVal, hi[c]));
+                    string y = N(height * (1.0 - (cv - minVal) / ySpan));
+                    if (open && y == before && c + 1 < n && has[c + 1])
+                    {
+                        double nv = Math.Max(minVal, Math.Min(maxVal, hi[c + 1]));
+                        if (N(height * (1.0 - (nv - minVal) / ySpan)) == y) continue;
+                    }
+                    sb.Append(open ? " L" : " M").Append(x).Append(',').Append(y);
+                    if (!open) sb.Append(" h0.5");
+                    open = true;
+                    before = y;
+                }
+            }
+            if (area && open) sb.Append(" L").Append(N(lastX)).Append(',').Append(bot).Append(" L").Append(N(startX)).Append(',').Append(bot).Append(" Z");
+            return sb.ToString();
+        }
+
+        // Smooth centered moving average (radius 14 frames) with outlier capping so spikes don't pull the baseline.
+        public string MovingAvgPath(string kind, double from, double to, double width, double height, double minVal, double maxVal)
+        {
+            double[] at, dur, val;
+            bool isFps, useMinMax;
+            SeriesArrays(kind, out at, out dur, out val, out isFps, out useMinMax);
+            int n = at.Length;
+            double ySpan = maxVal - minVal;
+            if (n < 3 || !(width >= 2.0) || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double msCap = (MedianMs > 0.0) ? (2.0 * MedianMs) : 0.0;
+            if (kind == "frame" && FrameGen && msCap > 0.0) msCap = 2.0 * msCap;
+            double fpsFloor = (AvgFps > 0.0) ? (0.4 * AvgFps) : 0.0;
+            int first = FirstAt(at, dur, from);
+            int last = first;
+            while (last < n && at[last] < to) last++;
+            int count = last - first;
+            if (count < 2) return "";
+            double[] pref = new double[count + 1];
+            int[] pCnt = new int[count + 1];
+            for (int i = 0; i < count; i++)
+            {
+                double v = val[first + i];
+                bool ok = v > 0.0;
+                if (ok && isFps)
+                {
+                    v = Math.Min(2000.0, 1000.0 / v);
+                    if (fpsFloor > 0.0 && v < fpsFloor) ok = false;
+                }
+                else if (ok && msCap > 0.0 && v > msCap) v = msCap;
+                pref[i + 1] = pref[i] + (ok ? v : 0.0);
+                pCnt[i + 1] = pCnt[i] + (ok ? 1 : 0);
+            }
+            int buckets = Math.Max(2, Math.Min((int)width, 240));
+            double[] bSum = new double[buckets];
+            int[] bCnt = new int[buckets];
+            double scale = buckets / (to - from);
+            const int Rad = 14;
+            for (int i = 0; i < count; i++)
+            {
+                int l = Math.Max(0, i - Rad), r = Math.Min(count, i + Rad + 1);
+                int cNum = pCnt[r] - pCnt[l];
+                if (cNum == 0) continue;
+                double avg = (pref[r] - pref[l]) / cNum;
+                int b = Math.Max(0, Math.Min(buckets - 1, (int)((at[first + i] - from) * scale)));
+                bSum[b] += avg;
+                bCnt[b]++;
+            }
+            StringBuilder sb = new StringBuilder(buckets * 12);
+            bool open = false;
+            for (int b = 0; b < buckets; b++)
+            {
+                if (bCnt[b] == 0) { open = false; continue; }
+                double mv = Math.Max(minVal, Math.Min(maxVal, bSum[b] / bCnt[b]));
+                string x = N((b + 0.5) * width / buckets);
+                string y = N(height * (1.0 - (mv - minVal) / ySpan));
+                sb.Append(open ? " L" : " M").Append(x).Append(',').Append(y);
+                open = true;
+            }
+            return sb.ToString();
+        }
+
+        // One bar per frame mapped onto [minVal, maxVal].
+        public string BarPathRange(double from, double to, double width, double height, double minVal, double maxVal, double late)
+        {
+            double ySpan = maxVal - minVal;
+            if (!(width >= 2.0) || !(height >= 2.0) || !(ySpan > 0.0) || !(to > from)) return "";
+            double scale = width / (to - from);
+            StringBuilder sb = new StringBuilder(4096);
+            for (int i = FirstAt(LineAt, LineMs, from); i < LineAt.Length && LineAt[i] < to; i++)
+            {
+                if (late > 0.0 ? LineMs[i] <= late : (late < 0.0 && LineMs[i] > -late)) continue;
+                double v = Math.Max(minVal, Math.Min(maxVal, LineMs[i]));
+                double a = Math.Max(0.0, (LineAt[i] - from) * scale), b = Math.Min(width, (LineAt[i] + LineMs[i] / 1000.0 - from) * scale);
+                double gap = b - a > 4.0 ? 1.0 : 0.25 * (b - a);
+                Box(sb, a, b - gap, height, height * (v - minVal) / ySpan);
+            }
+            return sb.ToString();
         }
 
         // The line's longest frame for a stutter that began then and took so long: when it began, and its ms. With frame
@@ -5961,6 +6375,11 @@ namespace ZeroHook.DpcBench
         // that would cover each other, the highest is drawn.
         public static string MarkPath(double[] at, double[] ms, double from, double to, double width, double height, double full)
         {
+            return MarkPath(at, ms, from, to, width, height, full, Math.Min(3.0, height));
+        }
+
+        public static string MarkPath(double[] at, double[] ms, double from, double to, double width, double height, double full, double minPx)
+        {
             int n = (int)(width / 2.0);
             if (at == null || ms == null || n < 2 || !(height >= 2.0) || !(full > 0.0) || !(to > from)) return "";
             double[] hi = new double[n];
@@ -5972,7 +6391,7 @@ namespace ZeroHook.DpcBench
                 int a = Math.Max(0, (int)((at[i] - from) * scale)), b = Math.Max(a, Math.Min(n - 1, (int)((end - from) * scale)));
                 for (int c = a; c <= b && c < n; c++) { if (ms[i] > hi[c]) hi[c] = ms[i]; }
             }
-            return Steps(hi, width, height, full, Math.Min(3.0, height));
+            return Steps(hi, width, height, full, Math.Min(Math.Max(0.0, minPx), height));
         }
 
         // Values that fill the whole time in equal columns (ZhActivity.Others), as a filled shape
@@ -7037,8 +7456,9 @@ namespace ZeroHook.DpcBench
             res.Seconds = seconds;
             res.FrameGen = Generated(rows, used, PerMs, total, out tinyMs);
             List<Frame> frames = Rendered(rows, used, PerMs, res.FrameGen, tinyMs);
-            List<Span> shownLine = res.FrameGen ? ShownSpans(rows, used, Zero, parts, parts.Count > 1) : null;
-            res.OnScreen = shownLine != null && shownLine.Count >= 30;
+            List<Span> shownLine = ShownSpans(rows, used, Zero, parts, parts.Count > 1);
+            res.HasDisp = shownLine != null && shownLine.Count >= 30;
+            res.OnScreen = res.FrameGen && res.HasDisp;
             int k = frames.Count;
             res.FrameAt = new double[k];
             res.FrameMs = new double[k];
@@ -7055,16 +7475,17 @@ namespace ZeroHook.DpcBench
                 res.HasGpu |= frames[i].Gpu > 0.0;
                 res.HasPc |= frames[i].Pc > 0.0;
             }
-            if (res.OnScreen)
+            if (res.HasDisp)
             {
-                res.LineAt = new double[shownLine.Count];
-                res.LineMs = new double[shownLine.Count];
+                res.DispAt = new double[shownLine.Count];
+                res.DispMs = new double[shownLine.Count];
                 for (int i = 0; i < shownLine.Count; i++)
                 {
-                    res.LineAt[i] = (shownLine[i].Start - Zero) / (PerMs * 1000.0);
-                    res.LineMs[i] = (shownLine[i].End - shownLine[i].Start) / PerMs;
+                    res.DispAt[i] = (shownLine[i].Start - Zero) / (PerMs * 1000.0);
+                    res.DispMs[i] = (shownLine[i].End - shownLine[i].Start) / PerMs;
                 }
             }
+            if (res.OnScreen) { res.LineAt = res.DispAt; res.LineMs = res.DispMs; }
             else { res.LineAt = res.FrameAt; res.LineMs = res.FrameMs; }
             double[] sorted = (double[])res.LineMs.Clone();
             Array.Sort(sorted);
