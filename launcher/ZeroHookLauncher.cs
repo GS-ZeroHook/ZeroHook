@@ -27,6 +27,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -49,7 +50,9 @@ namespace ZeroHook
             "ShowWelcome",
             "ShowAllApps",
             "AfterUpdate",
-            "UserIsAdmin"
+            "UserIsAdmin",
+            "Report",
+            "ReportOnly"
         };
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -123,6 +126,9 @@ namespace ZeroHook
                 System.Windows.MessageBoxImage.Error);
         }
 
+        // The window that offers an update never opened, so the message says where a working version is
+        private const string DownloadAgainText = "\n\nIf ZeroHook doesn't open next time either, download the newest version from github.com/GS-ZeroHook/ZeroHook/releases.";
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static int RunEmbeddedScript(Dictionary<string, object> parsedArgs, string logDataDir, bool headless)
         {
@@ -131,7 +137,7 @@ namespace ZeroHook
             if (string.IsNullOrEmpty(scriptText))
             {
                 if (!headless) CloseSplashSafe();
-                ReportFatal("ZeroHook could not load its script resource.", headless);
+                ReportFatal("ZeroHook could not load its script resource." + DownloadAgainText, headless && !IsReportArgs(parsedArgs));
                 return 1;
             }
 
@@ -156,7 +162,7 @@ namespace ZeroHook
                         var sb = new StringBuilder();
                         foreach (ErrorRecord err in ps.Streams.Error)
                         {
-                            sb.AppendLine(err.ToString());
+                            sb.AppendLine(err.ToString() + GetScriptPosition(err));
                         }
                         WriteHostErrorLog(sb.ToString(), logDataDir, headless);
                     }
@@ -165,9 +171,19 @@ namespace ZeroHook
             return host.ExitCode;
         }
 
+        // Where in the script an error happened, on one line of its own: the message alone doesn't say which of the
+        // script's many lines it came from, and a bug report has only the log's last 80 lines
+        private static string GetScriptPosition(ErrorRecord err)
+        {
+            string trace = err != null ? err.ScriptStackTrace : null;
+            if (string.IsNullOrEmpty(trace)) return string.Empty;
+            return Environment.NewLine + "    " + Regex.Replace(trace.Trim(), @"\s*[\r\n]+\s*", " | ");
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
+            OwnProgram.Hold();
             HardenProcessEnvironment();
             Dictionary<string, object> parsedArgs = ParseArguments(args);
             bool headless = IsHeadlessArgs(parsedArgs);
@@ -206,7 +222,7 @@ namespace ZeroHook
                 // Pre-cache the small 26 KB icon before splash and MainScript load so ResourceManager
                 // can release its 9.5 MB MainScript LOH string immediately without re-hydrating later.
                 Properties.Resources.PreloadAppIcon();
-                StartSplashSafe();
+                if (Environment.UserInteractive) StartSplashSafe();
             }
             try
             {
@@ -215,8 +231,9 @@ namespace ZeroHook
             catch (Exception ex)
             {
                 if (!headless) CloseSplashSafe();
-                WriteHostErrorLog(ex.ToString(), logDataDir, headless);
-                ReportFatal("ZeroHook failed to start: " + ex.Message, headless);
+                var scriptError = ex as RuntimeException;
+                WriteHostErrorLog(ex.ToString() + GetScriptPosition(scriptError != null ? scriptError.ErrorRecord : null), logDataDir, headless);
+                ReportFatal("ZeroHook failed to start: " + ex.Message + DownloadAgainText, headless && !IsReportArgs(parsedArgs));
                 return 1;
             }
             finally
@@ -313,11 +330,18 @@ namespace ZeroHook
             return parsedArgs != null && parsedArgs.TryGetValue(name, out val) && val is bool && (bool)val;
         }
 
+        // -Report writes a bug report without the window: no start picture, but a fatal error is still shown
+        private static bool IsReportArgs(Dictionary<string, object> parsedArgs)
+        {
+            return IsSwitchEnabled(parsedArgs, "Report") || IsSwitchEnabled(parsedArgs, "ReportOnly");
+        }
+
         private static bool IsHeadlessArgs(Dictionary<string, object> parsedArgs)
         {
             return IsSwitchEnabled(parsedArgs, "AutoBlock") ||
                    IsSwitchEnabled(parsedArgs, "RgbTest") ||
-                   IsSwitchEnabled(parsedArgs, "ReapplyLaunchers");
+                   IsSwitchEnabled(parsedArgs, "ReapplyLaunchers") ||
+                   IsReportArgs(parsedArgs);
         }
 
         private static void BindArguments(PowerShell ps, Dictionary<string, object> parsedArgs)
@@ -359,6 +383,20 @@ namespace ZeroHook
                 if (!string.IsNullOrEmpty(Environment.SystemDirectory) && Directory.Exists(Environment.SystemDirectory))
                 {
                     Environment.CurrentDirectory = Environment.SystemDirectory;
+                }
+            }
+            catch { }
+
+            // An elevated program also gets its account's variables, which every normal program can set (HKCU\Environment).
+            // ZeroHook starts Windows' own tools from these folders, so they come from Windows itself.
+            try
+            {
+                string win = Path.GetDirectoryName(Environment.SystemDirectory);
+                if (!string.IsNullOrEmpty(win) && win.Length > 3)
+                {
+                    Environment.SetEnvironmentVariable("SystemDrive", win.Substring(0, 2));
+                    Environment.SetEnvironmentVariable("SystemRoot", win);
+                    Environment.SetEnvironmentVariable("windir", win);
                 }
             }
             catch { }
@@ -591,7 +629,8 @@ namespace ZeroHook
 
         private static void ReportFatal(string message, bool headless)
         {
-            if (headless) return;
+            // Without a desktop nobody can click the message away, and ZeroHook.exe would never end
+            if (headless || !Environment.UserInteractive) return;
             try
             {
                 ShowFatalMessageBox(message);
@@ -637,6 +676,127 @@ namespace ZeroHook
                 {
                     if (!_appIconLoaded) PreloadAppIcon();
                     return _cachedAppIcon;
+                }
+            }
+        }
+    }
+
+    // The exe this process was started from, held open from its first moment. Windows lets any program rename a running exe
+    // and put another file in its place, so what lies at the path later proves nothing. The script copies and compares this
+    // file: Auto-Run starts the copy as SYSTEM. The updater can still move the exe away, and nobody can write to it.
+    public static class OwnProgram
+    {
+        private static readonly object _sync = new object();
+        private static FileStream _file;
+        private static string _sha = string.Empty;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetModuleHandleW(string name);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr CreateFileMappingW(Microsoft.Win32.SafeHandles.SafeFileHandle hFile, IntPtr attributes, uint protect, uint sizeHigh, uint sizeLow, string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr MapViewOfFile(IntPtr map, uint access, uint offsetHigh, uint offsetLow, UIntPtr size);
+
+        [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool UnmapViewOfFile(IntPtr view);
+
+        [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("ntdll.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int NtAreMappedFilesTheSame(IntPtr runningImage, IntPtr mappedFile);
+
+        // Whether this process runs from the very file that is open. Windows compares the files themselves. Their names prove
+        // nothing: a program started by its short name, or again after its folder was renamed, still has the other name in memory.
+        private static bool IsRunningImage(FileStream file)
+        {
+            IntPtr map = CreateFileMappingW(file.SafeFileHandle, IntPtr.Zero, 2u, 0u, 0u, null); // PAGE_READONLY
+            if (map == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr view = MapViewOfFile(map, 4u, 0u, 0u, UIntPtr.Zero); // FILE_MAP_READ
+                if (view == IntPtr.Zero) return false;
+                try { return NtAreMappedFilesTheSame(GetModuleHandleW(null), view) == 0; }
+                finally { UnmapViewOfFile(view); }
+            }
+            finally { CloseHandle(map); }
+        }
+
+        internal static void Hold()
+        {
+            FileStream file = null;
+            try
+            {
+                file = new FileStream(typeof(OwnProgram).Assembly.Location, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                // Swapped before this line already
+                if (!IsRunningImage(file))
+                {
+                    file.Dispose();
+                    return;
+                }
+                _file = file;
+            }
+            catch
+            {
+                if (file != null) file.Dispose();
+            }
+        }
+
+        // -1 when the running program can't be read
+        public static long Length
+        {
+            get
+            {
+                try { return _file != null ? _file.Length : -1; }
+                catch { return -1; }
+            }
+        }
+
+        // Its content; null when there is none to read
+        public static Stream Open()
+        {
+            if (_file == null) return null;
+            lock (_sync)
+            {
+                var all = new byte[_file.Length];
+                _file.Position = 0;
+                int at = 0;
+                while (at < all.Length)
+                {
+                    int n = _file.Read(all, at, all.Length - at);
+                    if (n <= 0) throw new EndOfStreamException();
+                    at += n;
+                }
+                return new MemoryStream(all, false);
+            }
+        }
+
+        // As Get-FileSha256Hex writes it; empty when the running program can't be read
+        public static string Sha256
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    if (_sha.Length > 0) return _sha;
+                    try
+                    {
+                        using (Stream all = Open())
+                        using (var sha = System.Security.Cryptography.SHA256.Create())
+                        {
+                            if (all != null) _sha = BitConverter.ToString(sha.ComputeHash(all)).Replace("-", "");
+                        }
+                    }
+                    catch { }
+                    return _sha;
                 }
             }
         }
@@ -738,6 +898,29 @@ namespace ZeroHook
             }
         }
 
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+        // Windows 11 rounds the corners of this window like those of the app's other windows, and draws its edge. Windows 10 can't
+        // do that and answers with an error: there the window stays square, with an edge of its own.
+        private static bool RoundCorners(Window win)
+        {
+            try
+            {
+                IntPtr handle = new System.Windows.Interop.WindowInteropHelper(win).EnsureHandle();
+                int round = 2;
+                if (DwmSetWindowAttribute(handle, 33, ref round, sizeof(int)) != 0) return false;
+                int edge = 0x2F2424;    // #24242F, the other way round
+                DwmSetWindowAttribute(handle, 34, ref edge, sizeof(int));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static void RunSplash(object state)
         {
             try
@@ -750,39 +933,31 @@ namespace ZeroHook
 
                 string versionText = state as string;
                 var bgBrush = FrozenBrush(0x00, 0x00, 0x00);
-                var borderBrush = FrozenBrush(0x3D, 0x3D, 0x4C);
-                var greenAccent = FrozenBrush(0x16, 0xA3, 0x4A);
+                var borderBrush = FrozenBrush(0x24, 0x24, 0x2F);
                 var barTrack = FrozenBrush(0x17, 0x17, 0x1F);
                 var barFill = FrozenBrush(0x22, 0xC5, 0x5E);
                 var textPrimary = FrozenBrush(0xFF, 0xFF, 0xFF);
-                var textMuted = FrozenBrush(0xB4, 0xB4, 0xC2);
-                var textVersion = FrozenBrush(0xA1, 0xA1, 0xB0);
+                var textMuted = FrozenBrush(0xA1, 0xA1, 0xAE);
                 var uiFont = new FontFamily("Segoe UI");
 
                 var root = new Grid();
-                root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2) });
                 root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
                 root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-                var accentBar = new Border { Background = greenAccent };
-                Grid.SetRow(accentBar, 0);
-                root.Children.Add(accentBar);
 
                 var body = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(18, 12, 18, 8)
+                    Margin = new Thickness(18, 12, 18, 6)
                 };
-                Grid.SetRow(body, 1);
 
                 if (splashLogo != null)
                 {
                     var img = new Image
                     {
                         Source = splashLogo,
-                        Width = 38,
-                        Height = 38,
+                        Width = 42,
+                        Height = 42,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(0, 0, 14, 0)
                     };
@@ -796,7 +971,7 @@ namespace ZeroHook
                 {
                     Text = "ZeroHook",
                     FontFamily = uiFont,
-                    FontSize = 17,
+                    FontSize = 18,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = textPrimary
                 });
@@ -806,10 +981,10 @@ namespace ZeroHook
                     {
                         Text = "v" + versionText,
                         FontFamily = uiFont,
-                        FontSize = 11.5,
-                        Foreground = textVersion,
+                        FontSize = 12,
+                        Foreground = textMuted,
                         VerticalAlignment = VerticalAlignment.Bottom,
-                        Margin = new Thickness(7, 0, 0, 2)
+                        Margin = new Thickness(8, 0, 0, 2)
                     });
                 }
                 textCol.Children.Add(titleRow);
@@ -817,24 +992,27 @@ namespace ZeroHook
                 {
                     Text = "Starting...",
                     FontFamily = uiFont,
-                    FontSize = 12,
+                    FontSize = 12.5,
                     Foreground = textMuted,
-                    Margin = new Thickness(0, 2, 0, 0)
+                    Margin = new Thickness(0, 1, 0, 0)
                 });
                 body.Children.Add(textCol);
                 root.Children.Add(body);
 
-                var progress = new ProgressBar
+                // A short piece with round ends that runs through its track again and again
+                var bar = new Grid { Height = 4, Margin = new Thickness(18, 0, 18, 16) };
+                var move = new TranslateTransform(-90, 0);
+                bar.Children.Add(new Border { Background = barTrack, CornerRadius = new CornerRadius(2) });
+                bar.Children.Add(new Border
                 {
-                    IsIndeterminate = true,
-                    Height = 3,
-                    Background = barTrack,
-                    Foreground = barFill,
-                    BorderThickness = new Thickness(0),
-                    Margin = new Thickness(18, 0, 18, 14)
-                };
-                Grid.SetRow(progress, 2);
-                root.Children.Add(progress);
+                    Background = barFill,
+                    CornerRadius = new CornerRadius(2),
+                    Width = 90,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    RenderTransform = move
+                });
+                Grid.SetRow(bar, 1);
+                root.Children.Add(bar);
 
                 var outer = new Border
                 {
@@ -863,6 +1041,9 @@ namespace ZeroHook
                 try
                 {
                     disp = Dispatcher.CurrentDispatcher;
+                    // The script's handlers for all windows can't run on this thread, which has no PowerShell: an error here
+                    // must not end ZeroHook
+                    disp.UnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e) { e.Handled = true; };
                     var safetyTimer = new DispatcherTimer(DispatcherPriority.Normal, disp);
                     safetyTimer.Interval = TimeSpan.FromSeconds(20);
                     safetyTimer.Tick += delegate
@@ -889,7 +1070,19 @@ namespace ZeroHook
                     }
 
                     safetyTimer.Start();
+                    if (RoundCorners(win)) outer.BorderThickness = new Thickness(0);
+                    bar.Clip = new RectangleGeometry(new Rect(0, 0, 308 - 2 * outer.BorderThickness.Left, 4), 2, 2);
+                    // The main window can be there already
+                    lock (_sync)
+                    {
+                        if (_closed)
+                        {
+                            safetyTimer.Stop();
+                            return;
+                        }
+                    }
                     win.Show();
+                    move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-90, 310, new Duration(TimeSpan.FromSeconds(1.6))) { RepeatBehavior = RepeatBehavior.Forever });
                     if (!disp.HasShutdownStarted)
                     {
                         Dispatcher.Run();

@@ -135,6 +135,16 @@ namespace ZeroHook {
                             using (RegistryKey key = root.OpenSubKey(subKey, true)) {
                                 if (key != null) key.DeleteValue(name, false);
                             }
+                            // A key with nothing left in it would stay in the policy as an entry of its own
+                            string path = subKey;
+                            while (path != null) {
+                                using (RegistryKey key = root.OpenSubKey(path)) {
+                                    if (key != null && (key.ValueCount > 0 || key.SubKeyCount > 0)) break;
+                                }
+                                root.DeleteSubKey(path, false);
+                                int cut = path.LastIndexOf('\\');
+                                path = cut > 0 ? path.Substring(0, cut) : null;
+                            }
                         } else {
                             using (RegistryKey key = root.CreateSubKey(subKey)) {
                                 if (key == null) throw new System.IO.IOException("Failed to create local GPO registry subkey.");
@@ -164,15 +174,19 @@ namespace ZeroHook {
     public static class Win32Foreground {
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int lpdwProcessId);
-        public static int GetForegroundPid() {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+        public static int GetForegroundPid() { return GetWindowPid(GetForegroundWindow()); }
+        // A Store app's window belongs to Windows' frame host; the app's own window is inside it
+        public static int GetWindowPid(IntPtr hwnd) {
             int pid = 0;
-            IntPtr hwnd = GetForegroundWindow();
             if (hwnd == IntPtr.Zero) return 0;
-            uint tid = GetWindowThreadProcessId(hwnd, out pid);
+            IntPtr inner = FindWindowExW(hwnd, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+            uint tid = GetWindowThreadProcessId(inner != IntPtr.Zero ? inner : hwnd, out pid);
             return tid != 0 ? pid : 0;
         }
     }
 
+    // [exe only]
     public static class DwmNative {
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         public static int EnableDarkTitleBar(IntPtr hwnd) {
@@ -188,6 +202,7 @@ namespace ZeroHook {
             return hr;
         }
     }
+    // [/exe only]
 
     public static class PowerModeNative {
         public delegate void ModeCallback(int mode, IntPtr context);
@@ -829,6 +844,9 @@ namespace ZeroHook
         public bool HasKeyboard;
         public bool HasController;
         public bool HasWiredController;
+        // A mouse / controller on USB that isn't a keyboard's extra interface (UsbInputPathInfo.IsKeyboard)
+        public bool HasRealMouse;
+        public bool HasRealController;
         public bool HasAudio;
         public bool HasCamera;
         public bool HasDisk;
@@ -847,7 +865,7 @@ namespace ZeroHook
         public string Tag;                      // "Mouse" or "Controller"
         public string Name;
         public bool IsBluetooth;
-        public bool IsKeyboard;                 // a keyboard's extra mouse interface (mouse keys, macros), not a real mouse
+        public bool IsKeyboard;                 // a keyboard's extra mouse or (analog keys) gamepad interface, not a real one
         public int HubCount;                    // USB hubs between the device and its controller's root hub
         public string PciPnpId;                 // the USB host controller it ends up on
         public string ControllerName;
@@ -869,6 +887,46 @@ namespace ZeroHook
         public string[] AncestorIds;
     }
 
+    public sealed class UsbPortDeviceInfo
+    {
+        public int PortNumber;
+        public string DeviceName;
+        public string RoleTag;
+        public string DriverKey;
+        public string PnpInstanceId;
+        public bool IsHub;
+        public bool IsUserConnectable;
+        public bool IsTypeC;
+        public int SpeedCode;           // 0=Low, 1=Full, 2=High, 3=SuperSpeed, 4=SuperSpeedPlus
+        public string SpeedLabel;
+        public bool CapableSuperSpeed;
+        public bool CapableSuperSpeedPlus;
+        public bool SpeedDowngraded;
+        public int PowerState;          // 1=D0, 2=D1, 3=D2, 4=D3, 0=Unknown
+        public string PowerLabel;
+        public int ConnectionStatus;    // 1=Connected, >1=error
+        public string StatusWarning;
+        public int HubDepth;            // 0=direct on root hub, 1+=through hub(s)
+        public bool HubUnread;          // a hub whose ports couldn't be read: what is plugged into it is missing
+        public int ReportLimitHz;       // most reports a second the device asks for (a mouse, keyboard or controller), 0=unknown
+        public string ParentHubName;
+    }
+
+    public sealed class UsbHostControllerMapInfo
+    {
+        public string PciPnpId;
+        public string ControllerName;
+        public string ControllerService;
+        public string ControllerCompatibleIds;
+        public int TotalPorts;
+        public int UserConnectablePorts;
+        public int ConnectedCount;
+        public int EmptyUserPorts;
+        public int Usb3CapablePorts;
+        public bool OpenFailed;
+        public UsbPortDeviceInfo[] Devices;
+    }
+
     public sealed class CoreParkingAcInfo
     {
         public bool Ok;
@@ -882,6 +940,7 @@ namespace ZeroHook
         public string Name;
         public string ControllerName;
         public string ServiceName;
+        public PciUsbPathInfo BusPath;   // null when it can't be read
         public string PnpDeviceId;
         public uint CurrentLinkSpeed;
         public uint CurrentLinkWidth;
@@ -1385,10 +1444,21 @@ namespace ZeroHook
             public uint pid;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct SP_DEVICE_INTERFACE_DATA
+        {
+            public uint cbSize;
+            public Guid InterfaceClassGuid;
+            public uint Flags;
+            public IntPtr Reserved;
+        }
+
         static readonly Guid GUID_PCI_DEVPROP = new Guid("3ab22e31-8264-4b4e-9af5-a8d2d8e33e62");
         static readonly Guid GUID_DEVCLASS_SCSIADAPTER = new Guid("4d36e97b-e325-11ce-bfc1-08002be10318");
         static readonly Guid GUID_DEVCLASS_USB = new Guid("36fc9e60-c465-11cf-8056-444553540000");
         static readonly Guid GUID_DEVCLASS_HIDCLASS = new Guid("745a17a0-74d3-11d0-b6fe-00a0c90f57da");
+        static readonly Guid GUID_DEVINTERFACE_USB_HUB = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");
+        static readonly Guid GUID_DEVPROP_POWER_FMT = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0");
 
         [DllImport("cfgmgr32.dll")]
         static extern int CM_Get_Child(out uint child, uint devInst, uint flags);
@@ -1429,6 +1499,15 @@ namespace ZeroHook
         [DllImport("powrprof.dll")]
         static extern uint PowerReadACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupOfPowerSettingsGuid, ref Guid powerSettingGuid, out uint acValueIndex);
 
+        [DllImport("powrprof.dll")]
+        static extern uint PowerGetActualOverlayScheme(out Guid mode);
+
+        // SYSTEM_POWER_STATUS: 12 bytes, the first one is 0 on battery and 1 with mains power
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetSystemPowerStatus([Out] byte[] status);
+        static bool OnBattery() { byte[] s = new byte[12]; return GetSystemPowerStatus(s) && s[0] == 0; }
+
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern IntPtr SetupDiGetClassDevsW(ref Guid ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
 
@@ -1449,6 +1528,21 @@ namespace ZeroHook
 
         [DllImport("setupapi.dll", SetLastError = true)]
         static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInterfaces(IntPtr DeviceInfoSet, IntPtr DeviceInfoData, ref Guid InterfaceClassGuid, uint MemberIndex, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr DeviceInfoSet, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData, IntPtr DeviceInterfaceDetailData, uint DeviceInterfaceDetailDataSize, out uint RequiredSize, ref SP_DEVINFO_DATA DeviceInfoData);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode, byte[] lpInBuffer, uint nInBufferSize, byte[] lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr hObject);
 
         static uint GetPciDevUint32(IntPtr h, ref SP_DEVINFO_DATA d, uint pid)
         {
@@ -1586,6 +1680,79 @@ namespace ZeroHook
             return maxMb;
         }
 
+        // Radeon cards from the RX 5000 series on (and Vega) and Intel Arc have a PCIe switch of their own between the slot
+        // and the graphics chip. The chip's link is the one inside the card then and says nothing about the slot: that link
+        // belongs to the switch's upper port. ids: the chip and the devices above it, nearest first. Returns the index of
+        // that port, 0 without such a switch (the chip's link is the slot's), -1 for a switch whose upper port isn't there.
+        public static int FindCardSlotPort(string[] ids)
+        {
+            if (ids == null || ids.Length < 2) return 0;
+            if (IsPciId(ids[0], "VEN_1002&"))
+            {
+                if (IsPciId(ids[1], "VEN_1002&DEV_1479")) return (ids.Length > 2 && IsPciId(ids[2], "VEN_1002&DEV_1478")) ? 2 : -1;
+                if (IsPciId(ids[1], "VEN_1022&DEV_1471")) return (ids.Length > 2 && IsPciId(ids[2], "VEN_1022&DEV_1470")) ? 2 : -1;
+                return 0;
+            }
+            // Arc's switch has other IDs with every series: two Intel ports with one more port above them. Graphics built
+            // into the CPU sit right below the PC's root, and a chip without a switch below a root port.
+            if (IsPciId(ids[0], "VEN_8086&") && ids.Length > 3 && IsPciId(ids[1], "VEN_8086&") && IsPciId(ids[2], "VEN_8086&") && IsPciId(ids[3], "VEN_")) return 2;
+            return 0;
+        }
+
+        static bool IsPciId(string id, string start)
+        {
+            return id != null && id.StartsWith("PCI\\" + start, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Puts the slot's link in place of the chip's on such a card. Windows hasn't given the link of a port on the PCs seen
+        // so far: all four stay 0 then, "not known", because the chip's own numbers would be wrong.
+        static void UseCardSlotLink(PciGpuBarInfo info, uint devInst)
+        {
+            List<string> ids = new List<string>();
+            List<uint> insts = new List<uint>();
+            ids.Add(info.PnpDeviceId);
+            insts.Add(devInst);
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(512);
+            uint cur = devInst;
+            for (int hop = 0; hop < 3; hop++)
+            {
+                uint par;
+                if (CM_Get_Parent(out par, cur, 0) != 0) break;
+                sb.Clear();
+                if (CM_Get_Device_IDW(par, sb, sb.Capacity, 0) != 0) break;
+                ids.Add(sb.ToString());
+                insts.Add(par);
+                cur = par;
+            }
+            int port = FindCardSlotPort(ids.ToArray());
+            if (port == 0) return;
+            uint curS = 0, curW = 0, maxS = 0, maxW = 0;
+            if (port > 0)
+            {
+                curS = GetPciNodeUint32(insts[port], 9);
+                curW = GetPciNodeUint32(insts[port], 10);
+                maxS = GetPciNodeUint32(insts[port], 11);
+                maxW = GetPciNodeUint32(insts[port], 12);
+            }
+            bool known = curW > 0 && maxW > 0;
+            info.CurrentLinkSpeed = known ? curS : 0;
+            info.CurrentLinkWidth = known ? curW : 0;
+            info.MaxLinkSpeed = known ? maxS : 0;
+            info.MaxLinkWidth = known ? maxW : 0;
+        }
+
+        // GetPciDevUint32 for a device that isn't in a device list
+        static uint GetPciNodeUint32(uint devInst, uint pid)
+        {
+            DEVPROPKEY k = new DEVPROPKEY();
+            k.fmtid = GUID_PCI_DEVPROP;
+            k.pid = pid;
+            uint pt = 0, len = 16;
+            byte[] buf = new byte[16];
+            if (CM_Get_DevNode_PropertyW(devInst, ref k, out pt, buf, ref len, 0) == 0 && len >= 4) return BitConverter.ToUInt32(buf, 0);
+            return 0;
+        }
+
         public static PciGpuBarInfo[] GetPciGpuBars()
         {
             List<PciGpuBarInfo> list = new List<PciGpuBarInfo>();
@@ -1620,6 +1787,7 @@ namespace ZeroHook
                     info.CurrentLinkWidth = GetPciDevUint32(h, ref d, 10);
                     info.MaxLinkSpeed = GetPciDevUint32(h, ref d, 11);
                     info.MaxLinkWidth = GetPciDevUint32(h, ref d, 12);
+                    UseCardSlotLink(info, d.DevInst);
                     if (hKey != IntPtr.Zero && !string.IsNullOrEmpty(pdo))
                     {
                         byte[] raw = ReadRegRawBytes(hKey, pdo + ".Translated");
@@ -1867,6 +2035,7 @@ namespace ZeroHook
                     info.CurrentLinkWidth = curW;
                     info.MaxLinkSpeed = GetPciDevUint32(h, ref d, 11);
                     info.MaxLinkWidth = maxW;
+                    try { info.BusPath = BuildPciUsbPathInfo(d.DevInst, pnp, sb); } catch { }
                     list.Add(info);
                 }
             }
@@ -2264,6 +2433,19 @@ namespace ZeroHook
             return kbd && !mouse;
         }
 
+        // A keyboard with analog keys that also reports a game controller. A few real controllers and their receivers have
+        // a keyboard interface as well, for their extra buttons: their own name tells them apart.
+        static bool IsKeyboardWithGamepad(uint usbInst)
+        {
+            if (!IsBootKeyboardWithoutBootMouse(usbInst)) return false;
+            string name = GetDevNodeBusDesc(usbInst);
+            string[] padWords = new string[] { "controller", "gamepad", "joystick", "xbox", "x-box", "dualsense", "dualshock", "playstation", "8bitdo",
+                "gamesir", "flydigi", "gulikit", "scuf", "victrix", "wolverine", "raiju", "thrustmaster", "wheel", "pedal", "fightstick" };
+            foreach (string w in padWords)
+                if (name.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return true;
+        }
+
         static void NoteHidBootProtocol(string compatibleIds, ref bool kbd, ref bool mouse)
         {
             if (compatibleIds.IndexOf("Class_03&SubClass_01&Prot_01", StringComparison.OrdinalIgnoreCase) >= 0) kbd = true;
@@ -2382,6 +2564,9 @@ namespace ZeroHook
                             if (IsXboxWirelessAdapter(startId, friendly, desc)) continue;
                         }
                         if (tag == "Audio" && IsGamepadOnboardAudioId(startId)) continue;
+                        // A scanner (most are part of a printer) is in the same class as capture devices, but only sends
+                        // data while it scans
+                        if (tag == "Capture" && string.Equals(GetDevStrProp(h, ref d, 4).Trim(), "usbscan", StringComparison.OrdinalIgnoreCase)) continue; // SPDRP_SERVICE
                         bool viaUsb = startId.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) ||
                                       startId.StartsWith("XUSB\\", StringComparison.OrdinalIgnoreCase) ||
                                       startId.StartsWith("BTHENUM\\", StringComparison.OrdinalIgnoreCase) ||
@@ -2409,6 +2594,7 @@ namespace ZeroHook
                         string pciId = "";
                         uint pciInst = 0;
                         int hubCount = 0;
+                        bool pastBtBus = false;
                         for (int depth = 0; depth < 16; depth++)
                         {
                             uint par;
@@ -2487,7 +2673,9 @@ namespace ZeroHook
                             {
                                 isBt = true;
                             }
-                            if (string.IsNullOrEmpty(bestName) &&
+                            // From Windows' Bluetooth bus upward the names are the PC's Bluetooth radio's, not the device's
+                            if (pid.StartsWith("BTH\\", StringComparison.OrdinalIgnoreCase)) pastBtBus = true;
+                            if (string.IsNullOrEmpty(bestName) && !pastBtBus &&
                                 pid.IndexOf("ROOT_HUB", StringComparison.OrdinalIgnoreCase) < 0)
                             {
                                 string bn;
@@ -2561,7 +2749,12 @@ namespace ZeroHook
                                 p.Tag = tag;
                                 p.Name = bestName;
                                 p.IsBluetooth = isBt;
-                                p.IsKeyboard = (tag == "Mouse" && !isBt && ownUsbInst != 0 && IsBootKeyboardWithoutBootMouse(ownUsbInst));
+                                p.IsKeyboard = (!isBt && ownUsbInst != 0 &&
+                                    (tag == "Mouse" ? IsBootKeyboardWithoutBootMouse(ownUsbInst) : IsKeyboardWithGamepad(ownUsbInst)));
+                                if (!isBt && !p.IsKeyboard)
+                                {
+                                    if (tag == "Mouse") entry.HasRealMouse = true; else entry.HasRealController = true;
+                                }
                                 p.HubCount = isBt ? 0 : hubCount;
                                 p.PciPnpId = pciId;
                                 string[] pm;
@@ -2689,7 +2882,704 @@ namespace ZeroHook
             return list.ToArray();
         }
 
-        // --- Active Power Plan AC Core Parking values via powrprof.dll (no child process) ---
+        // --- Read-only USB Port Map via cached USB hub IOCTLs (no wire packets, no Config Descriptor wake) ---
+        sealed class UsbPnpLookupEntry
+        {
+            public uint DevInst;
+            public string PnpId;
+            public string DriverKey;
+            public string BusDesc;
+            public string Friendly;
+            public string Desc;
+            public string ClassGuid;
+            public string Service;
+            public int PowerState;
+        }
+
+        static bool IsIntelRateMatchingHub(uint devInst, string devId)
+        {
+            if (string.IsNullOrEmpty(devId)) return false;
+            if (devId.StartsWith("USB\\VID_8087&PID_0020", StringComparison.OrdinalIgnoreCase) ||
+                devId.StartsWith("USB\\VID_8087&PID_0024", StringComparison.OrdinalIgnoreCase) ||
+                devId.StartsWith("USB\\VID_8087&PID_8000", StringComparison.OrdinalIgnoreCase) ||
+                devId.StartsWith("USB\\VID_8087&PID_8001", StringComparison.OrdinalIgnoreCase) ||
+                devId.StartsWith("USB\\VID_8087&PID_8008", StringComparison.OrdinalIgnoreCase) ||
+                devId.StartsWith("USB\\VID_8087&PID_8009", StringComparison.OrdinalIgnoreCase)) return true;
+            return GetDevNodeBusDesc(devInst).IndexOf("Rate Matching", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static int GetDevNodePowerState(uint devInst)
+        {
+            if (devInst == 0) return 0;
+            DEVPROPKEY pk = new DEVPROPKEY();
+            pk.fmtid = GUID_DEVPROP_POWER_FMT;
+            pk.pid = 32; // DEVPKEY_Device_PowerData
+            uint pt = 0, len = 64;
+            byte[] buf = new byte[64];
+            if (CM_Get_DevNode_PropertyW(devInst, ref pk, out pt, buf, ref len, 0) == 0 && len >= 8)
+            {
+                int st = BitConverter.ToInt32(buf, 4); // PD_MostRecentPowerState: 1=D0..4=D3
+                if (st >= 1 && st <= 4) return st;
+            }
+            return 0;
+        }
+
+        static string FormatUsbPowerLabel(int powerState)
+        {
+            switch (powerState)
+            {
+                case 1: return "Awake (D0)";
+                case 2: return "Sleeping (D1)";
+                case 3: return "Suspended (D2)";
+                case 4: return "Off (D3)";
+                default: return "";
+            }
+        }
+
+        static string FormatUsbSpeedLabel(int speedCode)
+        {
+            switch (speedCode)
+            {
+                case 0: return "Low (1.5 Mbps)";
+                case 1: return "Full (12 Mbps)";
+                case 2: return "High (480 Mbps)";
+                case 3: return "SuperSpeed (5 Gbps)";
+                case 4: return "SuperSpeed+ (10+ Gbps)";
+                default: return "Unknown";
+            }
+        }
+
+        static string FormatUsbStatusWarning(int status)
+        {
+            switch (status)
+            {
+                case 1: return "";
+                case 2: return "Failed enumeration";
+                case 3: return "Device error";
+                case 4: return "Overcurrent";
+                case 5: return "Not enough power";
+                case 6: return "Not enough bandwidth";
+                case 7: return "Hub nested too deeply";
+                case 8: return "Incompatible legacy hub";
+                case 9: return "Enumerating";
+                case 10: return "Resetting";
+                default: return "Port error (" + status.ToString() + ")";
+            }
+        }
+
+        static bool ContainsWordAscii(string text, string word)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(word)) return false;
+            int idx = 0;
+            while ((idx = text.IndexOf(word, idx, StringComparison.Ordinal)) >= 0)
+            {
+                bool leftOk = (idx == 0) || !char.IsLetterOrDigit(text[idx - 1]);
+                int end = idx + word.Length;
+                bool rightOk = (end >= text.Length) || !char.IsLetterOrDigit(text[end]);
+                if (leftOk && rightOk) return true;
+                idx += word.Length;
+            }
+            return false;
+        }
+
+        static bool LooksLikePersonalMobileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string low = name.ToLowerInvariant();
+            if (ContainsWordAscii(low, "iphone") ||
+                ContainsWordAscii(low, "ipad") ||
+                ContainsWordAscii(low, "ipod") ||
+                ContainsWordAscii(low, "android") ||
+                ContainsWordAscii(low, "galaxy") ||
+                ContainsWordAscii(low, "pixel") ||
+                ContainsWordAscii(low, "airpods")) return true;
+            if (low.IndexOf("'s ", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("\u2019s ", StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
+        static string ClassifyUsbPortDevice(UsbPnpLookupEntry entry, bool isHub, byte usbClass, bool isUserConnectable, bool connectorPropsKnown, out string cleanName)
+        {
+            cleanName = "";
+            if (isHub)
+            {
+                string hn = (entry != null && !IsGenericUsbName(entry.BusDesc)) ? entry.BusDesc
+                    : ((entry != null && !string.IsNullOrEmpty(entry.Friendly)) ? entry.Friendly
+                    : ((entry != null && !string.IsNullOrEmpty(entry.Desc)) ? entry.Desc : "USB Hub"));
+                cleanName = string.IsNullOrEmpty(hn) ? "USB Hub" : hn;
+                return "Hub";
+            }
+
+            string rawName = "";
+            if (entry != null)
+            {
+                if (!IsGenericUsbName(entry.BusDesc)) rawName = entry.BusDesc;
+                else if (!IsGenericUsbName(entry.Friendly)) rawName = entry.Friendly;
+                else if (!IsGenericUsbName(entry.Desc)) rawName = entry.Desc;
+                else if (!string.IsNullOrEmpty(entry.Friendly)) rawName = entry.Friendly;
+                else rawName = entry.Desc ?? "";
+            }
+
+            bool isMtp = false, isWpd = false, isBt = (usbClass == 0xE0), isMouse = false, isKbd = false, isCtrl = false;
+            bool isCapture = false, isCam = (usbClass == 0x0E), isAudio = (usbClass == 0x01), isDisk = (usbClass == 0x08), isNet = false;
+
+            if (entry != null && entry.DevInst != 0)
+            {
+                string lowRaw = rawName.ToLowerInvariant();
+                if (entry.PnpId.IndexOf("VID_05AC", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    (lowRaw.IndexOf("apple mobile", StringComparison.Ordinal) >= 0 ||
+                     ContainsWordAscii(lowRaw, "iphone") ||
+                     ContainsWordAscii(lowRaw, "ipad")))
+                    isMtp = true;
+
+                Queue<uint> q = new Queue<uint>();
+                q.Enqueue(entry.DevInst);
+                int visited = 0;
+                while (q.Count > 0 && visited < 48)
+                {
+                    uint inst = q.Dequeue();
+                    visited++;
+                    string cg = GetDevNodeRegString(inst, 0x09u).Trim('{', '}').ToLowerInvariant(); // CM_DRP_CLASSGUID
+                    string svc = GetDevNodeRegString(inst, 0x05u).ToLowerInvariant(); // CM_DRP_SERVICE
+                    string hw = GetDevNodeRegString(inst, 0x01u); // CM_DRP_DEVICEDESC
+                    string hwid = GetDevNodeRegString(inst, 0x02u); // CM_DRP_HARDWAREID
+                    string cid = GetDevNodeRegString(inst, 0x03u); // CM_DRP_COMPATIBLEIDS
+
+                    bool nodeIsBt = (cg == "e0cbf06c-cd8b-4647-bb8a-263b43f0f974" || svc == "bthusb" || svc.StartsWith("ibtusb"));
+                    if (cid.IndexOf("MS_COMP_MTP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        hwid.IndexOf("USB\\MS_COMP_MTP", StringComparison.OrdinalIgnoreCase) >= 0)
+                        isMtp = true;
+                    else if (cg == "eec5ad98-8080-425f-922a-dabf3de3f69a")
+                        isWpd = true;
+                    else if (nodeIsBt)
+                        isBt = true;
+                    else if (cg == "4d36e96f-e325-11ce-bfc1-08002be10318")
+                    {
+                        if (!IsBootKeyboardWithoutBootMouse(entry.DevInst)) isMouse = true;
+                    }
+                    else if (cg == "d61ca365-5af4-4486-998b-9db4734c6ca3" || cg == "05f5cfe2-4733-4950-a6bb-07aad01a3a84")
+                    {
+                        if (!IsKeyboardWithGamepad(entry.DevInst)) isCtrl = true;
+                    }
+                    else if (cg == "745a17a0-74d3-11d0-b6fe-00a0c90f57da" &&
+                             (hwid.IndexOf("HID_DEVICE_SYSTEM_GAME", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                              cid.IndexOf("HID_DEVICE_SYSTEM_GAME", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        if (!IsKeyboardWithGamepad(entry.DevInst)) isCtrl = true;
+                    }
+                    else if (cg == "4d36e96b-e325-11ce-bfc1-08002be10318")
+                        isKbd = true;
+                    else if (cg == "6bdd1fc6-810f-11d0-bec7-08002be2092f" && svc != "usbscan") // not a scanner
+                        isCapture = true;
+                    else if (cg == "ca3e7ab9-b4c3-4ae6-8251-579ef933890f")
+                        isCam = true;
+                    else if (cg == "4d36e96c-e325-11ce-bfc1-08002be10318")
+                    {
+                        if (!IsGamepadOnboardAudioId(entry.PnpId)) isAudio = true;
+                    }
+                    else if (cg == "4d36e967-e325-11ce-bfc1-08002be10318" || cg == "4d36e965-e325-11ce-bfc1-08002be10318" || svc == "usbstor" || svc == "uaspstor")
+                        isDisk = true;
+                    else if (cg == "4d36e972-e325-11ce-bfc1-08002be10318")
+                    {
+                        if (!IsXboxWirelessAdapter(entry.PnpId, entry.Friendly, hw)) isNet = true;
+                        else isCtrl = true;
+                    }
+
+                    // Never pull names from children of a Bluetooth radio (those children include paired personal devices)
+                    if ((!isBt || inst == entry.DevInst) && (string.IsNullOrEmpty(rawName) || IsGenericUsbName(rawName)))
+                    {
+                        string cb = GetDevNodeBusDesc(inst);
+                        if (!IsGenericUsbName(cb)) rawName = cb;
+                        else
+                        {
+                            string cf = GetDevNodeRegString(inst, 0x0Du); // CM_DRP_FRIENDLYNAME
+                            if (!IsGenericUsbName(cf)) rawName = cf;
+                        }
+                    }
+
+                    // Stop walking below Bluetooth radio nodes so paired device names are never inspected
+                    if (isBt || nodeIsBt) continue;
+
+                    uint child;
+                    if (CM_Get_Child(out child, inst, 0) == 0)
+                    {
+                        int sib = 0;
+                        while (child != 0 && sib < 24)
+                        {
+                            q.Enqueue(child);
+                            uint next;
+                            if (CM_Get_Sibling(out next, child, 0) != 0) break;
+                            child = next;
+                            sib++;
+                        }
+                    }
+                }
+            }
+
+            // USB flash drives also create a WPD child node; only treat WPD as a phone when it is not a USB mass-storage disk
+            bool isPhone = isMtp || (isWpd && !isDisk);
+            string lowFinal = (rawName ?? "").ToLowerInvariant();
+            if (isPhone || LooksLikePersonalMobileName(rawName))
+            {
+                if (isPhone ||
+                    ContainsWordAscii(lowFinal, "iphone") ||
+                    ContainsWordAscii(lowFinal, "ipad") ||
+                    ContainsWordAscii(lowFinal, "ipod") ||
+                    ContainsWordAscii(lowFinal, "android") ||
+                    ContainsWordAscii(lowFinal, "galaxy") ||
+                    ContainsWordAscii(lowFinal, "pixel"))
+                {
+                    cleanName = "Phone / mobile device";
+                    return "Phone";
+                }
+            }
+
+            string role = "Other";
+            if (isBt) role = "Bluetooth";
+            else if (isMouse) role = "Mouse";
+            else if (isCtrl) role = "Controller";
+            else if (isKbd) role = "Keyboard";
+            else if (isCapture) role = "Capture";
+            else if (isCam) role = "Camera";
+            else if (isAudio) role = "Audio";
+            else if (isDisk) role = "Disk";
+            else if (isNet) role = "Network";
+            else if (connectorPropsKnown && !isUserConnectable) role = "Internal";
+
+            if (role == "Bluetooth")
+            {
+                cleanName = (!string.IsNullOrEmpty(rawName) && !LooksLikePersonalMobileName(rawName)) ? rawName : "Bluetooth radio";
+                return role;
+            }
+            if (LooksLikePersonalMobileName(rawName))
+            {
+                cleanName = role + " device";
+                return role;
+            }
+            cleanName = string.IsNullOrEmpty(rawName) ? (role == "Internal" ? "Internal USB device" : "USB device") : rawName;
+            return role;
+        }
+
+        // How often a device asks to be polled: the fastest of its open interrupt inputs, from the hub's answer about its port
+        // (USB_NODE_CONNECTION_INFORMATION_EX: speed at 23, number of pipes at 27, from 35 on 11 bytes for each pipe).
+        public static int GetUsbReportLimitHz(byte[] ex, int length)
+        {
+            if (ex == null || length > ex.Length || length < 35) return 0;
+            int speed = ex[23], pipes = BitConverter.ToInt32(ex, 27), best = 0;
+            for (int k = 0; k < pipes && 35 + k * 11 + 7 <= length; k++)
+            {
+                int o = 35 + k * 11, interval = ex[o + 6], hz = 0;
+                if ((ex[o + 2] & 0x80) == 0 || (ex[o + 3] & 3) != 3 || interval == 0) continue;
+                if (speed >= 2) hz = interval <= 13 ? 8000 >> (interval - 1) : 0;   // 125 us, doubled for each step
+                else   // low speed (0, many simple mice and keyboards) and full speed (1)
+                {
+                    int ms = 1;
+                    while (ms * 2 <= interval) ms *= 2;   // Windows rounds down to 1, 2, 4 ... ms
+                    hz = 1000 / ms;
+                }
+                if (hz > best) best = hz;
+            }
+            return best;
+        }
+
+        static void WalkUsbHubPorts(
+            string hubPath,
+            int depth,
+            string parentHubName,
+            Dictionary<string, UsbPnpLookupEntry> drvMap,
+            Dictionary<string, string> hubPathByDrvKey,
+            Dictionary<string, string> hubPathByPnpId,
+            HashSet<string> visitedHubs,
+            List<UsbPortDeviceInfo> outDevices,
+            ref int rootTotalPorts,
+            ref int rootUserPorts,
+            ref int rootEmptyUserPorts,
+            ref int rootUsb3Ports,
+            ref bool rootOpenFailed)
+        {
+            if (string.IsNullOrEmpty(hubPath) || depth > 6) return;
+            if (!visitedHubs.Add(hubPath)) return;
+
+            const uint IOCTL_USB_GET_NODE_INFORMATION = 0x00220408;
+            const uint IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX = 0x00220448;
+            const uint IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2 = 0x0022045C;
+            const uint IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES = 0x00220458;
+            const uint IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME = 0x00220420;
+
+            IntPtr hHub = CreateFileW(hubPath, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (hHub == IntPtr.Zero || hHub == new IntPtr(-1))
+            {
+                rootOpenFailed = true;
+                return;
+            }
+            try
+            {
+                byte[] ni = new byte[76];
+                uint br;
+                if (!DeviceIoControl(hHub, IOCTL_USB_GET_NODE_INFORMATION, ni, (uint)ni.Length, ni, (uint)ni.Length, out br, IntPtr.Zero))
+                {
+                    rootOpenFailed = true;
+                    return;
+                }
+                int numPorts = ni[6];
+                if (numPorts <= 0 || numPorts > 127) return;
+
+                bool[] pUser = new bool[numPorts + 1];
+                bool[] pConnPropOk = new bool[numPorts + 1];
+                bool[] pTypeC = new bool[numPorts + 1];
+                ushort[] pComp = new ushort[numPorts + 1];
+                bool[] pConn = new bool[numPorts + 1];
+                bool[] pUsb3 = new bool[numPorts + 1];
+                bool[] pSkipCount = new bool[numPorts + 1];
+
+                for (int port = 1; port <= numPorts; port++)
+                {
+                    byte[] cp = new byte[512];
+                    BitConverter.GetBytes(port).CopyTo(cp, 0);
+                    if (DeviceIoControl(hHub, IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, cp, (uint)cp.Length, cp, (uint)cp.Length, out br, IntPtr.Zero) && br >= 16)
+                    {
+                        uint props = BitConverter.ToUInt32(cp, 8);
+                        pConnPropOk[port] = true;
+                        pUser[port] = (props & 1u) != 0;
+                        pTypeC[port] = (props & 8u) != 0; // PortConnectorIsTypeC is bit 3 (0x08)
+                        pComp[port] = BitConverter.ToUInt16(cp, 14);
+                    }
+
+                    byte[] v2 = new byte[16];
+                    BitConverter.GetBytes(port).CopyTo(v2, 0);
+                    BitConverter.GetBytes(16).CopyTo(v2, 4);
+                    BitConverter.GetBytes(7).CopyTo(v2, 8);
+                    uint protos = 0, v2Flags = 0;
+                    if (DeviceIoControl(hHub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, v2, 16, v2, 16, out br, IntPtr.Zero) && br >= 16)
+                    {
+                        protos = BitConverter.ToUInt32(v2, 8);
+                        v2Flags = BitConverter.ToUInt32(v2, 12);
+                        pUsb3[port] = (protos & 4u) != 0;
+                    }
+
+                    byte[] ex = new byte[1024];
+                    BitConverter.GetBytes(port).CopyTo(ex, 0);
+                    if (!DeviceIoControl(hHub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, ex, (uint)ex.Length, ex, (uint)ex.Length, out br, IntPtr.Zero) || br < 35)
+                        continue;
+
+                    int status = BitConverter.ToInt32(ex, 31);
+                    if (status == 0) continue; // NoDeviceConnected
+                    pConn[port] = true;
+
+                    byte speed = ex[23];
+                    bool isHub = ex[24] != 0;
+                    byte usbClass = ex[8];
+                    int reportLimit = GetUsbReportLimitHz(ex, (int)br);
+                    bool opSS = (v2Flags & 1u) != 0;
+                    bool capSS = (v2Flags & 2u) != 0;
+                    bool opSSP = (v2Flags & 4u) != 0;
+                    bool capSSP = (v2Flags & 8u) != 0;
+                    int speedCode = opSSP ? 4 : (opSS ? 3 : (speed >= 4 ? 4 : (speed == 3 ? 3 : (speed == 2 ? 2 : (speed == 1 ? 1 : 0)))));
+
+                    string drvKey = "";
+                    byte[] dkBuf = new byte[512];
+                    BitConverter.GetBytes(port).CopyTo(dkBuf, 0);
+                    if (DeviceIoControl(hHub, IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, dkBuf, (uint)dkBuf.Length, dkBuf, (uint)dkBuf.Length, out br, IntPtr.Zero) && br > 8)
+                    {
+                        int byteLen = ((int)br - 8) & ~1;
+                        if (byteLen > 0)
+                        {
+                            drvKey = System.Text.Encoding.Unicode.GetString(dkBuf, 8, byteLen);
+                            int zIdx = drvKey.IndexOf('\0');
+                            if (zIdx >= 0) drvKey = drvKey.Substring(0, zIdx);
+                            drvKey = drvKey.Trim();
+                        }
+                    }
+
+                    UsbPnpLookupEntry pnp = null;
+                    if (!string.IsNullOrEmpty(drvKey)) drvMap.TryGetValue(drvKey, out pnp);
+
+                    string childHubPath = null;
+                    if (isHub)
+                    {
+                        if (!string.IsNullOrEmpty(drvKey)) hubPathByDrvKey.TryGetValue(drvKey, out childHubPath);
+                        if (string.IsNullOrEmpty(childHubPath) && pnp != null && !string.IsNullOrEmpty(pnp.PnpId))
+                            hubPathByPnpId.TryGetValue(pnp.PnpId, out childHubPath);
+                    }
+
+                    // Flatten Intel Rate Matching Hubs so tree depth, hub counts, and real socket counts match PC Health Check
+                    if (isHub && pnp != null && IsIntelRateMatchingHub(pnp.DevInst, pnp.PnpId))
+                    {
+                        if (!string.IsNullOrEmpty(childHubPath))
+                        {
+                            pSkipCount[port] = true;
+                            WalkUsbHubPorts(childHubPath, depth, parentHubName, drvMap, hubPathByDrvKey, hubPathByPnpId, visitedHubs, outDevices,
+                                ref rootTotalPorts, ref rootUserPorts, ref rootEmptyUserPorts, ref rootUsb3Ports, ref rootOpenFailed);
+                        }
+                        continue;
+                    }
+
+                    string cleanName;
+                    string roleTag = ClassifyUsbPortDevice(pnp, isHub, usbClass, pUser[port], pConnPropOk[port], out cleanName);
+                    int pwr = (pnp != null) ? pnp.PowerState : 0;
+
+                    UsbPortDeviceInfo d = new UsbPortDeviceInfo();
+                    d.PortNumber = port;
+                    d.DeviceName = cleanName;
+                    d.RoleTag = roleTag;
+                    d.DriverKey = drvKey;
+                    d.PnpInstanceId = (pnp != null) ? (pnp.PnpId ?? "") : "";
+                    d.IsHub = isHub;
+                    d.IsUserConnectable = pUser[port];
+                    d.IsTypeC = pTypeC[port];
+                    d.SpeedCode = speedCode;
+                    d.SpeedLabel = FormatUsbSpeedLabel(speedCode);
+                    d.ReportLimitHz = reportLimit;
+                    d.CapableSuperSpeed = capSS;
+                    d.CapableSuperSpeedPlus = capSSP;
+                    // Exclude USB hubs: USB 2 halves of USB 3 hubs can report USB 3 capability
+                    d.SpeedDowngraded = (!isHub && status == 1 && ((capSS && speedCode < 3) || (capSSP && speedCode < 4)));
+                    d.PowerState = pwr;
+                    d.PowerLabel = FormatUsbPowerLabel(pwr);
+                    d.ConnectionStatus = status;
+                    d.StatusWarning = FormatUsbStatusWarning(status);
+                    d.HubDepth = depth;
+                    d.ParentHubName = parentHubName ?? "";
+                    outDevices.Add(d);
+
+                    if (isHub && !string.IsNullOrEmpty(childHubPath))
+                    {
+                        int dummyT = 0, dummyU = 0, dummyE = 0, dummy3 = 0;
+                        // Only a root hub that can't be read makes the whole controller unreadable
+                        bool hubFailed = false;
+                        WalkUsbHubPorts(childHubPath, depth + 1, cleanName, drvMap, hubPathByDrvKey, hubPathByPnpId, visitedHubs, outDevices,
+                            ref dummyT, ref dummyU, ref dummyE, ref dummy3, ref hubFailed);
+                        if (hubFailed)
+                        {
+                            d.HubUnread = true;
+                            if (string.IsNullOrEmpty(d.StatusWarning)) d.StatusWarning = "This hub can't be read right now, so what is plugged into it is missing here";
+                        }
+                    }
+                }
+
+                if (depth == 0)
+                {
+                    // Collapse paired USB 2 + USB 3 companion ports into physical sockets where ACPI reports them
+                    bool[] counted = new bool[numPorts + 1];
+                    int totLocal = 0, userSocks = 0, emptyUser = 0, usb3Socks = 0;
+                    for (int p = 1; p <= numPorts; p++)
+                    {
+                        if (pSkipCount[p]) continue;
+                        totLocal++;
+                        if (counted[p]) continue;
+                        counted[p] = true;
+                        int c = (pComp[p] >= 1 && pComp[p] <= numPorts && pComp[p] != p && !pSkipCount[pComp[p]]) ? (int)pComp[p] : 0;
+                        if (c > 0) counted[c] = true;
+                        bool isUserSock = pUser[p] || (c > 0 && pUser[c]);
+                        bool isConnSock = pConn[p] || (c > 0 && pConn[c]);
+                        bool isUsb3Sock = pUsb3[p] || (c > 0 && pUsb3[c]);
+                        if (isUserSock)
+                        {
+                            userSocks++;
+                            if (isUsb3Sock) usb3Socks++;
+                            if (!isConnSock) emptyUser++;
+                        }
+                    }
+                    rootTotalPorts += totLocal;
+                    rootUserPorts += userSocks;
+                    rootEmptyUserPorts += emptyUser;
+                    rootUsb3Ports += usb3Socks;
+                }
+            }
+            finally
+            {
+                CloseHandle(hHub);
+            }
+        }
+
+        public static UsbHostControllerMapInfo[] GetUsbPortMap()
+        {
+            List<UsbHostControllerMapInfo> controllers = new List<UsbHostControllerMapInfo>();
+            Dictionary<string, UsbHostControllerMapInfo> ctrlByPci = new Dictionary<string, UsbHostControllerMapInfo>(StringComparer.OrdinalIgnoreCase);
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(512);
+
+            // 1. All present PCI USB host controllers (including empty ones)
+            Guid gUsbClass = GUID_DEVCLASS_USB;
+            IntPtr hPci = SetupDiGetClassDevsW(ref gUsbClass, "PCI", IntPtr.Zero, 2); // DIGCF_PRESENT
+            if (hPci != IntPtr.Zero && hPci != new IntPtr(-1))
+            {
+                try
+                {
+                    SP_DEVINFO_DATA d = new SP_DEVINFO_DATA();
+                    d.cbSize = (uint)Marshal.SizeOf(d);
+                    for (uint i = 0; SetupDiEnumDeviceInfo(hPci, i, ref d); i++)
+                    {
+                        uint st, prob;
+                        if (CM_Get_DevNode_Status(out st, out prob, d.DevInst, 0) != 0 || (st & 0x00000008u) == 0) continue;
+                        sb.Clear();
+                        uint req;
+                        if (!SetupDiGetDeviceInstanceIdW(hPci, ref d, sb, (uint)sb.Capacity, out req) || sb.Length == 0) continue;
+                        string pciId = sb.ToString();
+                        if (ctrlByPci.ContainsKey(pciId)) continue;
+                        string cn = GetDevNodeRegString(d.DevInst, 0x0Du);
+                        if (string.IsNullOrEmpty(cn)) cn = GetDevNodeRegString(d.DevInst, 0x01u);
+                        string cSvc = GetDevNodeRegString(d.DevInst, 0x05u);
+                        string cCompat = GetDevNodeRegString(d.DevInst, 0x03u).Replace('\0', ';').Trim(';');
+                        // Skip USB4 Host Routers (CC_0C0340) and USB Device endpoints (CC_0C03FE): they have no USB root hub ports of their own
+                        if (string.Equals(cSvc, "Usb4HostRouter", StringComparison.OrdinalIgnoreCase) ||
+                            cCompat.IndexOf("CC_0C0340", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            cCompat.IndexOf("CC_0C03FE", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        UsbHostControllerMapInfo info = new UsbHostControllerMapInfo();
+                        info.PciPnpId = pciId;
+                        info.ControllerName = cn ?? "";
+                        info.ControllerService = cSvc;
+                        info.ControllerCompatibleIds = cCompat;
+                        info.Devices = new UsbPortDeviceInfo[0];
+                        ctrlByPci[pciId] = info;
+                        controllers.Add(info);
+                    }
+                }
+                finally
+                {
+                    SetupDiDestroyDeviceInfoList(hPci);
+                }
+            }
+            if (controllers.Count == 0) return controllers.ToArray();
+
+            // 2. DriverKey -> PnP lookup table for all present USB devices
+            Dictionary<string, UsbPnpLookupEntry> drvMap = new Dictionary<string, UsbPnpLookupEntry>(StringComparer.OrdinalIgnoreCase);
+            IntPtr hUsb = SetupDiGetClassDevsW(IntPtr.Zero, "USB", IntPtr.Zero, 6); // DIGCF_PRESENT | DIGCF_ALLCLASSES
+            if (hUsb != IntPtr.Zero && hUsb != new IntPtr(-1))
+            {
+                try
+                {
+                    SP_DEVINFO_DATA d = new SP_DEVINFO_DATA();
+                    d.cbSize = (uint)Marshal.SizeOf(d);
+                    for (uint i = 0; SetupDiEnumDeviceInfo(hUsb, i, ref d); i++)
+                    {
+                        string dk = GetDevStrProp(hUsb, ref d, 9).Trim(); // SPDRP_DRIVER
+                        if (string.IsNullOrEmpty(dk) || drvMap.ContainsKey(dk)) continue;
+                        sb.Clear();
+                        uint req;
+                        string pnpId = SetupDiGetDeviceInstanceIdW(hUsb, ref d, sb, (uint)sb.Capacity, out req) ? sb.ToString() : "";
+                        UsbPnpLookupEntry ent = new UsbPnpLookupEntry();
+                        ent.DevInst = d.DevInst;
+                        ent.PnpId = pnpId;
+                        ent.DriverKey = dk;
+                        ent.BusDesc = GetDevNodeBusDesc(d.DevInst);
+                        ent.Friendly = GetDevStrProp(hUsb, ref d, 12).Trim();
+                        ent.Desc = GetDevStrProp(hUsb, ref d, 0).Trim();
+                        ent.ClassGuid = GetDevStrProp(hUsb, ref d, 8).Trim();
+                        ent.Service = GetDevStrProp(hUsb, ref d, 4).Trim();
+                        ent.PowerState = GetDevNodePowerState(d.DevInst);
+                        drvMap[dk] = ent;
+                    }
+                }
+                finally
+                {
+                    SetupDiDestroyDeviceInfoList(hUsb);
+                }
+            }
+
+            // 3. Map all present USB Hub interfaces (Root Hubs -> PCI controller, external hubs -> DriverKey/PnpId)
+            Dictionary<string, List<string>> rootHubsByPci = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> hubPathByDrvKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> hubPathByPnpId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            Guid gHubIf = GUID_DEVINTERFACE_USB_HUB;
+            IntPtr hHubs = SetupDiGetClassDevsW(ref gHubIf, null, IntPtr.Zero, 0x12u); // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+            if (hHubs != IntPtr.Zero && hHubs != new IntPtr(-1))
+            {
+                try
+                {
+                    SP_DEVICE_INTERFACE_DATA ifData = new SP_DEVICE_INTERFACE_DATA();
+                    ifData.cbSize = (uint)Marshal.SizeOf(ifData);
+                    for (uint idx = 0; SetupDiEnumDeviceInterfaces(hHubs, IntPtr.Zero, ref gHubIf, idx, ref ifData); idx++)
+                    {
+                        uint req = 0;
+                        SP_DEVINFO_DATA devInfo = new SP_DEVINFO_DATA();
+                        devInfo.cbSize = (uint)Marshal.SizeOf(devInfo);
+                        SetupDiGetDeviceInterfaceDetailW(hHubs, ref ifData, IntPtr.Zero, 0, out req, ref devInfo);
+                        if (req < 8 || req > 4096) continue;
+                        IntPtr mem = Marshal.AllocHGlobal((int)req);
+                        try
+                        {
+                            Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
+                            if (!SetupDiGetDeviceInterfaceDetailW(hHubs, ref ifData, mem, req, out req, ref devInfo)) continue;
+                            string hubPath = Marshal.PtrToStringUni(new IntPtr(mem.ToInt64() + 4));
+                            if (string.IsNullOrEmpty(hubPath)) continue;
+                            sb.Clear();
+                            string hubPnpId = (CM_Get_Device_IDW(devInfo.DevInst, sb, sb.Capacity, 0) == 0) ? sb.ToString() : "";
+                            string hubDrvKey = GetDevNodeRegString(devInfo.DevInst, 0x0Au); // CM_DRP_DRIVER
+                            if (!string.IsNullOrEmpty(hubDrvKey) && !hubPathByDrvKey.ContainsKey(hubDrvKey))
+                                hubPathByDrvKey[hubDrvKey] = hubPath;
+                            if (!string.IsNullOrEmpty(hubPnpId) && !hubPathByPnpId.ContainsKey(hubPnpId))
+                                hubPathByPnpId[hubPnpId] = hubPath;
+
+                            if (hubPnpId.IndexOf("ROOT_HUB", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                uint par;
+                                if (CM_Get_Parent(out par, devInfo.DevInst, 0) == 0)
+                                {
+                                    sb.Clear();
+                                    string pciId = (CM_Get_Device_IDW(par, sb, sb.Capacity, 0) == 0) ? sb.ToString() : "";
+                                    if (!string.IsNullOrEmpty(pciId))
+                                    {
+                                        List<string> rlist;
+                                        if (!rootHubsByPci.TryGetValue(pciId, out rlist))
+                                        {
+                                            rlist = new List<string>();
+                                            rootHubsByPci[pciId] = rlist;
+                                        }
+                                        rlist.Add(hubPath);
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(mem);
+                        }
+                    }
+                }
+                finally
+                {
+                    SetupDiDestroyDeviceInfoList(hHubs);
+                }
+            }
+
+            // 4. Walk each controller's root hub(s)
+            foreach (UsbHostControllerMapInfo ctrl in controllers)
+            {
+                List<string> rlist;
+                if (!rootHubsByPci.TryGetValue(ctrl.PciPnpId, out rlist) || rlist.Count == 0)
+                {
+                    ctrl.OpenFailed = true;
+                    continue;
+                }
+                List<UsbPortDeviceInfo> devs = new List<UsbPortDeviceInfo>();
+                HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int tot = 0, usr = 0, emp = 0, u3 = 0;
+                bool openFail = false;
+                foreach (string rh in rlist)
+                {
+                    WalkUsbHubPorts(rh, 0, "", drvMap, hubPathByDrvKey, hubPathByPnpId, visited, devs,
+                        ref tot, ref usr, ref emp, ref u3, ref openFail);
+                }
+                ctrl.TotalPorts = tot;
+                ctrl.UserConnectablePorts = usr;
+                ctrl.EmptyUserPorts = emp;
+                ctrl.Usb3CapablePorts = u3;
+                ctrl.OpenFailed = openFail;
+                ctrl.Devices = devs.ToArray();
+                int connLeaf = 0;
+                for (int i = 0; i < devs.Count; i++)
+                {
+                    if (!devs[i].IsHub) connLeaf++;
+                }
+                ctrl.ConnectedCount = connLeaf;
+            }
+            return controllers.ToArray();
+        }
+
+        // --- Core parking while plugged in, as it counts now: the active plan's numbers via powrprof.dll (no child process),
+        // or those of Windows' power mode, which lies over Balanced and its copies (see PowerPlanNative.ValueInMode).
+        // MinCores1Ac is for the fast cores of a CPU with two kinds of cores, and counts on no other one. ---
         public static CoreParkingAcInfo GetCoreParkingAc()
         {
             CoreParkingAcInfo info = new CoreParkingAcInfo();
@@ -2706,9 +3596,15 @@ namespace ZeroHook
                 Guid sub = new Guid("54533251-82be-4824-96c1-47b60b740d00");
                 Guid c0 = new Guid("0cc5b647-c1df-4637-891a-dec35c318583");
                 Guid c1 = new Guid("0cc5b647-c1df-4637-891a-dec35c318584");
-                uint v0 = 0, v1 = 0;
-                if (PowerReadACValueIndex(IntPtr.Zero, ref sch, ref sub, ref c0, out v0) == 0) info.MinCoresAc = (int)v0;
-                if (PowerReadACValueIndex(IntPtr.Zero, ref sch, ref sub, ref c1, out v1) == 0) info.MinCores1Ac = (int)v1;
+                Guid mode = PluggedInMode();
+                if (mode != Guid.Empty)
+                {
+                    Guid plain = new Guid("fea3413e-7e05-4911-9a71-700331f1c294"), type = new Guid("245d8541-3943-4422-b025-13a784f679b7");
+                    uint kind;   // 2: Balanced or a copy of it
+                    if (PowerReadACValueIndex(IntPtr.Zero, ref sch, ref plain, ref type, out kind) != 0 || kind != 2) mode = Guid.Empty;
+                }
+                info.MinCoresAc = ReadParking(sch, mode, sub, c0);
+                info.MinCores1Ac = ReadParking(sch, mode, sub, c1);
                 info.Ok = (info.MinCoresAc >= 0 || info.MinCores1Ac >= 0);
             }
             catch { }
@@ -2717,6 +3613,35 @@ namespace ZeroHook
                 if (pGuid != IntPtr.Zero) LocalFree(pGuid);
             }
             return info;
+        }
+
+        // Windows' power mode for mains power, also while the PC runs on battery (see Get-PowerModeGuid): the one Windows has
+        // noted. PowerGetActualOverlayScheme answers with the battery's then.
+        static Guid PluggedInMode()
+        {
+            Guid mode;
+            using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes", false))
+            {
+                if (k != null && Guid.TryParse(Convert.ToString(k.GetValue("ActiveOverlayAcPowerScheme")), out mode)) return mode;
+            }
+            if (OnBattery()) return Guid.Empty;
+            try { return PowerGetActualOverlayScheme(out mode) == 0 ? mode : Guid.Empty; } catch (EntryPointNotFoundException) { return Guid.Empty; }
+        }
+
+        static int ReadParking(Guid plan, Guid mode, Guid group, Guid setting)
+        {
+            uint own, over;
+            if (PowerReadACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out own) != 0) return -1;
+            if (mode == Guid.Empty) return (int)own;
+            foreach (string at in new string[] { "User\\PowerSchemes\\" + mode + "\\" + group + "\\" + setting, "PowerSettings\\" + group + "\\" + setting + "\\DefaultPowerSchemeValues\\" + mode })
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\Power\\" + at, false))
+                {
+                    if (k == null || (k.GetValue("ACSettingIndex") == null && k.GetValue("ProvAcSettingIndex") == null)) continue;
+                    return PowerReadACValueIndex(IntPtr.Zero, ref mode, ref group, ref setting, out over) == 0 ? (int)over : (int)own;
+                }
+            }
+            return (int)own;
         }
 
         public static int ReadPowerAcValueIndex(string schemeGuid, string subGroupGuid, string settingGuid)
@@ -3180,7 +4105,11 @@ namespace ZeroHook.DpcBench
         public int GcSkipped;
         public int GcOver500;
         public bool EcoQosDisabled;
+        // How long the PC slept or stood still meanwhile, 0 when it didn't
+        public double SleptSec;
         public ZhDpcTimerSpike[] WorstStalls;
+        // All over 1 ms, the longest first and 32 at most (ZhEtlDpcParser.StallSpans)
+        public ZhDpcTimerSpike[] LongStalls;
     }
 
     public sealed class ZhDpcTimerSpike
@@ -3242,6 +4171,9 @@ namespace ZeroHook.DpcBench
         static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
         [DllImport("kernel32.dll")]
         static extern uint SetThreadExecutionState(uint flags);
+        // Windows' time without the time it slept, in steps of 100 ns
+        [DllImport("kernel32.dll")]
+        static extern bool QueryUnbiasedInterruptTime(out ulong time);
 
         static readonly object sync = new object();
         static volatile bool cancelFlag;
@@ -3363,6 +4295,7 @@ namespace ZeroHook.DpcBench
             res.HighResolution = hiRes;
             res.TimerResMs = timerResMs;
             res.WorstStalls = new ZhDpcTimerSpike[0];
+            res.LongStalls = new ZhDpcTimerSpike[0];
             if (late == null || n <= 0) return res;
             if (n > late.Length) n = late.Length;
             int cleanCount = 0;
@@ -3387,6 +4320,7 @@ namespace ZeroHook.DpcBench
             res.MedianUs = med;
             ZhDpcTimerSpike[] topStalls = new ZhDpcTimerSpike[3];
             int stallCount = 0;
+            System.Collections.Generic.List<ZhDpcTimerSpike> longStalls = new System.Collections.Generic.List<ZhDpcTimerSpike>();
             for (int i = 0; i < n; i++)
             {
                 bool isGc = (gc != null && i < gc.Length && gc[i]);
@@ -3417,6 +4351,13 @@ namespace ZeroHook.DpcBench
                     }
                 }
                 if (ex > 1000.0) res.Over1000++;
+                if (ex > 1000.0 && atSec != null && i < atSec.Length)
+                {
+                    ZhDpcTimerSpike ls = new ZhDpcTimerSpike();
+                    ls.ExtraUs = ex;
+                    ls.AtSec = atSec[i];
+                    longStalls.Add(ls);
+                }
             }
             if (stallCount > 0)
             {
@@ -3428,6 +4369,9 @@ namespace ZeroHook.DpcBench
             res.P99ExtraUs = Quantile(vals, 0.99) - med;
             res.P999ExtraUs = Quantile(vals, 0.999) - med;
             res.WorstExtraUs = vals[useN - 1] - med;
+            longStalls.Sort(delegate(ZhDpcTimerSpike x, ZhDpcTimerSpike y) { return y.ExtraUs.CompareTo(x.ExtraUs); });
+            if (longStalls.Count > 32) longStalls.RemoveRange(32, longStalls.Count - 32);
+            res.LongStalls = longStalls.ToArray();
             return res;
         }
 
@@ -3495,6 +4439,9 @@ namespace ZeroHook.DpcBench
                 long first = Stopwatch.GetTimestamp();
                 long stop = first + (long)seconds * freq;
                 long lastEnd = first;
+                ulong awake0 = 0, awake1 = 0;
+                bool hasAwake = QueryUnbiasedInterruptTime(out awake0);
+                long pause = 2 * freq, paused = 0;
                 int n = 0;
                 while (n < max && !cancelFlag)
                 {
@@ -3504,14 +4451,27 @@ namespace ZeroHook.DpcBench
                     long s = Stopwatch.GetTimestamp();
                     if (s >= stop) break;
                     if (!SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) break;
-                    if (WaitForSingleObject(timer, 5000u) != 0u) break;
+                    bool rang = WaitForSingleObject(timer, 5000u) == 0u;
                     long e = Stopwatch.GetTimestamp();
+                    // Seconds instead of 1.25 ms: the PC slept or stood still, which is no delay of the timer. (Without that,
+                    // a wait that ends without the timer takes the 5 s.) When the check's time was over at the end of it, the
+                    // measured seconds end before it.
+                    if (e - s > pause && (rang || e - s > 7 * freq))
+                    {
+                        paused += e - s;
+                        if (e < stop) lastEnd = e;
+                        continue;
+                    }
+                    if (!rang) break;
                     late[n] = (e - s) * 1000000.0 / freq - 1250.0;
                     gc[n] = GC.CollectionCount(0) != c0 || GC.CollectionCount(1) != c1 || GC.CollectionCount(2) != c2;
                     atSec[n] = (s - first) / (double)freq;
                     lastEnd = e;
                     n++;
                 }
+                double slept = paused / (double)freq;
+                if (hasAwake && QueryUnbiasedInterruptTime(out awake1) && awake1 >= awake0)
+                    slept = Math.Max(slept, (Stopwatch.GetTimestamp() - first) / (double)freq - (awake1 - awake0) / 1e7);
                 if (n > 0)
                 {
                     Interlocked.Exchange(ref windowStartQpc, first);
@@ -3520,6 +4480,7 @@ namespace ZeroHook.DpcBench
 
                 ZhDpcTimerResult summary = Summarize(late, gc, atSec, n, hiRes, timerResMs);
                 summary.EcoQosDisabled = ecoQosDisabled;
+                summary.SleptSec = slept >= 1.0 ? slept : 0.0;
                 LastResult = summary;
             }
             catch { }
@@ -3643,6 +4604,88 @@ namespace ZeroHook.DpcBench
         public string PreemptedByDriver;
     }
 
+    // Long DPCs or ISRs of one driver that come at a fixed interval, as something that asks for them on a timer makes them
+    public sealed class ZhDpcRhythm
+    {
+        public string Kind;      // "DPC" or "ISR"
+        public string Driver;
+        public double EverySec;  // the interval
+        public int Count;        // how many times one came at that interval (several within 50 ms are one time)
+        public double MaxUs;     // the longest of these: a longer one that came in between says nothing about the rhythm
+
+        // The interval of a row of moments (in seconds, in time order), 0 when they have none. seconds: the measured ones.
+        // Moments under 50 ms apart are one. At least 6 are needed, over at least half of the check. The interval is the
+        // usual gap, from 0.2 s on; at least 5 gaps are that long (within 10%), and at least 80% of all are that long or
+        // two or three times as long (one or two in between were too short to count). Random moments pass in about
+        // 1 of 10,000 cases at most.
+        public static double Find(IList<double> at, double seconds)
+        {
+            int times;
+            return Find(at, seconds, new bool[at.Count], out times);
+        }
+
+        // on: which of the moments keep that interval to one next to them; times: how many of them, those under 50 ms apart as one
+        static double Find(IList<double> at, double seconds, bool[] on, out int times)
+        {
+            times = 0;
+            List<double> t = new List<double>();
+            int[] own = new int[at.Count];
+            for (int i = 0; i < own.Length; i++) { if (i == 0 || at[i] - at[i - 1] > 0.05) t.Add(at[i]); own[i] = t.Count - 1; }
+            int n = t.Count - 1;
+            if (n < 5 || t[n] - t[0] < 0.5 * seconds) return 0.0;
+            double[] gap = new double[n];
+            for (int i = 0; i < n; i++) gap[i] = t[i + 1] - t[i];
+            double[] sorted = (double[])gap.Clone();
+            Array.Sort(sorted);
+            double every = sorted[n / 2], sum = 0.0;
+            if (every < 0.2) return 0.0;
+            int near = 0;
+            foreach (double g in gap) { if (Math.Abs(g - every) <= 0.1 * every) { sum += g; near++; } }
+            every = sum / near;
+            int one = 0, fits = 0;
+            bool[] beat = new bool[n + 1];
+            for (int i = 0; i < n; i++)
+            {
+                double k = Math.Round(gap[i] / every);
+                if (k < 1.0 || k > 3.0 || Math.Abs(gap[i] - k * every) > 0.1 * every) continue;
+                fits++;
+                if (k == 1.0) one++;
+                beat[i] = true;
+                beat[i + 1] = true;
+            }
+            if (one < 5 || fits < 0.8 * n) return 0.0;
+            foreach (bool b in beat) { if (b) times++; }
+            for (int i = 0; i < own.Length; i++) on[i] = beat[own[i]];
+            return every;
+        }
+
+        // For each driver's long DPCs and ISRs: Key is the kind and the name, the values are the start in seconds and the length
+        internal static ZhDpcRhythm[] From(Dictionary<string, List<KeyValuePair<double, double>>> all, double seconds)
+        {
+            List<ZhDpcRhythm> res = new List<ZhDpcRhythm>();
+            foreach (KeyValuePair<string, List<KeyValuePair<double, double>>> kv in all)
+            {
+                if (kv.Value.Count < 6) continue;
+                kv.Value.Sort(delegate(KeyValuePair<double, double> x, KeyValuePair<double, double> y) { return x.Key.CompareTo(y.Key); });
+                List<double> at = new List<double>(kv.Value.Count);
+                foreach (KeyValuePair<double, double> v in kv.Value) at.Add(v.Key);
+                bool[] on = new bool[at.Count];
+                int times;
+                double every = Find(at, seconds, on, out times);
+                if (every <= 0.0) continue;
+                ZhDpcRhythm r = new ZhDpcRhythm();
+                r.Kind = kv.Key.Substring(0, 3);
+                r.Driver = kv.Key.Substring(3);
+                r.EverySec = every;
+                r.Count = times;
+                for (int i = 0; i < on.Length; i++) { if (on[i] && kv.Value[i].Value > r.MaxUs) r.MaxUs = kv.Value[i].Value; }
+                res.Add(r);
+            }
+            res.Sort(delegate(ZhDpcRhythm x, ZhDpcRhythm y) { return y.MaxUs.CompareTo(x.MaxUs); });
+            return res.ToArray();
+        }
+    }
+
     public sealed class ZhEtlParseResult
     {
         public bool Ok;
@@ -3667,6 +4710,8 @@ namespace ZeroHook.DpcBench
         public uint EventsLost;
         public uint BuffersLost;
         public int SkippedOver1s;
+        // Drivers whose long DPCs or ISRs (over 250 us) come at a fixed interval, the longest first; never null
+        public ZhDpcRhythm[] Rhythms;
     }
 
     // Native C# port of etl_dpcisr.py: parses uncompressed 64-bit Windows kernel ETL traces in milliseconds.
@@ -3759,11 +4804,39 @@ namespace ZeroHook.DpcBench
         // stutters: a game's stutters during the check (ZhFrameAnalyzer), to look up what ran inside them
         public static ZhEtlParseResult Parse(string etlPath, long windowStartQpc, long windowEndQpc, ZhFrameStutter[] stutters)
         {
+            return Parse(etlPath, windowStartQpc, windowEndQpc, stutters, null);
+        }
+
+        // The timer's long stalls as spans, to look them up in the trace like a game's stutters: from when the timer's thread
+        // should have run to when it did. AtSec, from windowStartQpc on, is where its wait of 1.25 ms began.
+        public static ZhFrameStutter[] StallSpans(ZhDpcTimerResult r, long windowStartQpc)
+        {
+            List<ZhFrameStutter> l = new List<ZhFrameStutter>();
+            if (r == null || r.LongStalls == null || windowStartQpc <= 0) return l.ToArray();
+            double perUs = Stopwatch.Frequency / 1000000.0;
+            foreach (ZhDpcTimerSpike s in r.LongStalls)
+            {
+                ZhFrameStutter f = new ZhFrameStutter();
+                f.AtSec = s.AtSec;
+                f.FrameMs = s.ExtraUs / 1000.0;
+                f.EndQpc = windowStartQpc + (long)((s.AtSec * 1000000.0 + 1250.0 + r.MedianUs + s.ExtraUs) * perUs);
+                f.StartQpc = f.EndQpc - (long)(s.ExtraUs * perUs);
+                f.LongestKind = ""; f.LongestDriver = ""; f.BusiestDriver = "";
+                f.LongestCpu = -1; f.BusiestCpu = -1;
+                l.Add(f);
+            }
+            return l.ToArray();
+        }
+
+        // stalls: the timer's long stalls (StallSpans), for the driver work inside them
+        public static ZhEtlParseResult Parse(string etlPath, long windowStartQpc, long windowEndQpc, ZhFrameStutter[] stutters, ZhFrameStutter[] stalls)
+        {
             ZhEtlParseResult res = new ZhEtlParseResult();
             res.TopDpc = new ZhDriverDpcRow[0];
             res.TopIsr = new ZhDriverDpcRow[0];
             res.WorstSpikes = new ZhDpcSpikeRow[0];
             res.GraphSpikes = new ZhDpcSpikeRow[0];
+            res.Rhythms = new ZhDpcRhythm[0];
             try
             {
                 if (string.IsNullOrWhiteSpace(etlPath) || !File.Exists(etlPath)) { res.Error = "Trace file not found."; return res; }
@@ -3933,6 +5006,8 @@ namespace ZeroHook.DpcBench
                 int[] rCacheSlot = new int[256];
                 for (int ci = 0; ci < 256; ci++) rCacheSlot[ci] = -1;
                 int counted = 0;
+                // Start and length of the long ones, for each driver and kind (ZhDpcRhythm)
+                Dictionary<string, List<KeyValuePair<double, double>>> longOnes = new Dictionary<string, List<KeyValuePair<double, double>>>(StringComparer.OrdinalIgnoreCase);
                 ZhDpcSpikeRow[] graphSpikes = windowed ? new ZhDpcSpikeRow[ZhFrameGraph.MaxColumns] : null;
 
                 for (int i = 0; i < events.Count; i++)
@@ -3993,6 +5068,13 @@ namespace ZeroHook.DpcBench
                     if (us > 1000.0) a.Over1000++;
                     a.CpuCounts[ev.Cpu]++;
 
+                    if (us > 250.0)
+                    {
+                        string whose = (isIsr ? "ISR" : "DPC") + ((slot < imgs.Length) ? imgs[slot].Name : "unknown");
+                        List<KeyValuePair<double, double>> own;
+                        if (!longOnes.TryGetValue(whose, out own)) { own = new List<KeyValuePair<double, double>>(); longOnes[whose] = own; }
+                        if (own.Count < 20000) own.Add(new KeyValuePair<double, double>(atSec, us));
+                    }
                     if (us > 250.0 && graphSpikes != null)
                     {
                         double from = (double)(ev.StartTs - (ulong)windowStartQpc);
@@ -4061,6 +5143,13 @@ namespace ZeroHook.DpcBench
                     try { MatchStutters(events, imgs, bases, freq, firstTs, lastTs, winStart, winEnd, stutters); }
                     catch { }
                 }
+                // On their own: a stall can lie inside a stutter, and spans that overlap can't be looked up together. Not in a
+                // trace with gaps: what is missing there can be the driver work inside a stall.
+                if (stalls != null && stalls.Length > 0 && res.EventsLost == 0 && res.BuffersLost == 0 && events.Count < MaxEvents && clockType == 1 && freq == (ulong)Stopwatch.Frequency)
+                {
+                    try { MatchStutters(events, imgs, bases, freq, firstTs, lastTs, winStart, winEnd, stalls); }
+                    catch { }
+                }
 
                 Dictionary<string, Acc> dpcStats = MergeAccByName(dpcArr, imgs);
                 Dictionary<string, Acc> isrStats = MergeAccByName(isrArr, imgs);
@@ -4068,6 +5157,9 @@ namespace ZeroHook.DpcBench
                 res.TopIsr = BuildRows("ISR", isrStats, span, 100);
                 res.WorstSpikes = spikes.ToArray();
                 res.HighestEvent = highestEv;
+                // An extra: a problem with it must not cost the driver tables
+                try { res.Rhythms = ZhDpcRhythm.From(longOnes, span); }
+                catch { }
                 if (graphSpikes != null) res.GraphSpikes = Array.FindAll(graphSpikes, delegate(ZhDpcSpikeRow x) { return x != null; });
                 if (windowed) res.TotalEvents = counted;
                 res.Ok = true;
@@ -4633,6 +5725,176 @@ namespace ZeroHook.DpcBench
         public double GapSec;
     }
 
+    // The Windows services that run inside svchost.exe, which would say nothing by itself. Their names are English on every PC: from
+    // the list below, else the service's own short name (Windows has its long names in the PC's language).
+    public static class ZhServiceHost
+    {
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool EnumServicesStatusExW(IntPtr manager, int level, uint type, uint state, IntPtr buffer, int size, out int needed, out int count, ref int resume, string group);
+        [DllImport("advapi32.dll")]
+        static extern bool CloseServiceHandle(IntPtr handle);
+
+        static readonly Dictionary<string, string> Known = Table(
+            "DoSvc", "Delivery Optimization", "wuauserv", "Windows Update", "UsoSvc", "Update Orchestrator", "WaaSMedicSvc", "Windows Update Medic",
+            "BITS", "Background Transfer", "InstallService", "Microsoft Store Install", "AppXSvc", "App Deployment", "ClipSVC", "Store Licenses",
+            "StateRepository", "App State Repository", "SysMain", "SysMain", "StorSvc", "Storage", "defragsvc", "Optimize Drives",
+            "DiagTrack", "Windows Telemetry", "DPS", "Diagnostic Policy", "WdiServiceHost", "Diagnostic Service Host", "WdiSystemHost", "Diagnostic System Host",
+            "PcaSvc", "Program Compatibility", "InventorySvc", "Compatibility Inventory", "DusmSvc", "Data Usage", "EventLog", "Windows Event Log",
+            "Schedule", "Task Scheduler", "Winmgmt", "Windows Management Instrumentation", "CryptSvc", "Cryptographic Services",
+            "Audiosrv", "Windows Audio", "AudioEndpointBuilder", "Windows Audio Devices", "Dnscache", "DNS Client", "Dhcp", "DHCP Client",
+            "nsi", "Network Store Interface", "iphlpsvc", "IP Helper", "NlaSvc", "Network Location", "netprofm", "Network List",
+            "LanmanServer", "File Sharing Server", "LanmanWorkstation", "File Sharing Client", "WlanSvc", "Wi-Fi",
+            "mpssvc", "Windows Firewall", "BFE", "Windows Firewall", "RpcSs", "Remote Procedure Call", "RpcEptMapper", "Remote Procedure Call",
+            "DcomLaunch", "Windows' core services", "ProfSvc", "User Profile", "UserManager", "User Manager", "gpsvc", "Group Policy",
+            "Themes", "Themes", "FontCache", "Font Cache", "bthserv", "Bluetooth", "BthAvctpSvc", "Bluetooth Audio Control", "hidserv", "Input Devices",
+            "DeviceAssociationService", "Device Association", "WpnService", "Notifications", "WpnUserService", "Notifications",
+            "CDPSvc", "Connected Devices", "CDPUserSvc", "Connected Devices", "cbdhsvc", "Clipboard", "camsvc", "App Permissions",
+            "TokenBroker", "Web Account Manager", "wscsvc", "Security Center", "wlidsvc", "Microsoft Account",
+            "XblAuthManager", "Xbox Sign-in", "XblGameSave", "Xbox Game Save", "XboxNetApiSvc", "Xbox Networking", "XboxGipSvc", "Xbox Accessories",
+            "WerSvc", "Windows Error Reporting", "W32Time", "Windows Time");
+
+        static Dictionary<string, string> Table(params string[] pairs)
+        {
+            Dictionary<string, string> t = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i + 1 < pairs.Length; i += 2) t[pairs[i]] = pairs[i + 1];
+            return t;
+        }
+
+        // Whether a name (what is in the brackets) is one of the list's: other makers' services can run in svchost.exe too
+        public static bool IsKnown(string title)
+        {
+            foreach (string t in Known.Values) { if (t.Equals(title, StringComparison.OrdinalIgnoreCase)) return true; }
+            return false;
+        }
+
+        // A service of one account only (CDPUserSvc_1a2b3c) has a number at its end that is another one after each sign-in
+        static string Title(string service)
+        {
+            int cut = service.LastIndexOf('_'), digits = service.Length - cut - 1;
+            if (cut > 0 && digits >= 4 && digits <= 16)
+            {
+                bool hex = true;
+                for (int i = cut + 1; i < service.Length; i++) hex &= Uri.IsHexDigit(service[i]);
+                if (hex) service = service.Substring(0, cut);
+            }
+            string t;
+            return Known.TryGetValue(service, out t) ? t : service;
+        }
+
+        // "svchost.exe (Delivery Optimization)": 64 characters at most, which is where the graph's file cuts a name
+        static string Named(string what)
+        {
+            what = ZhStutterTrace.Clean(what);
+            if (what.Length > 50) what = what.Substring(0, 50).Trim();
+            return what.Length == 0 ? "svchost.exe" : "svchost.exe (" + what + ")";
+        }
+
+        // The word after an option in a command line: -s has the service, -k the group of services that share a process
+        static string After(string line, string option)
+        {
+            line = line ?? "";
+            int at = line.IndexOf(" " + option + " ", StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return "";
+            string rest = line.Substring(at + option.Length + 2).Trim();
+            int end = rest.IndexOf(' ');
+            return (end < 0 ? rest : rest.Substring(0, end)).Trim('"');
+        }
+
+        static string Group(string line)
+        {
+            string group = After(line, "-k");
+            // Windows writes these two in two ways
+            if (group.Equals("netsvcs", StringComparison.OrdinalIgnoreCase)) return "netsvcs";
+            if (group.Equals("LocalService", StringComparison.OrdinalIgnoreCase)) return "LocalService";
+            return group;
+        }
+
+        // Several services in one process. No list and no count: they change from check to check, and two runs have to match.
+        static string Shared(string group)
+        {
+            switch (group.ToLowerInvariant())
+            {
+                case "rpcss": return "Remote Procedure Call";
+                case "dcomlaunch": return "Windows' core services";
+                case "localservicenonetworkfirewall": return "Windows Firewall";
+                case "": return "several services";
+            }
+            return "several services: " + group;
+        }
+
+        // The name for a svchost.exe of the kernel trace. Services: from Now, null when Windows didn't say.
+        public static string Name(string line, uint process, Dictionary<int, string> services)
+        {
+            string one = After(line, "-s"), name;
+            if (one.Length > 0) return Named(Title(one));
+            if (services == null) return Named("");
+            if (services.TryGetValue(unchecked((int)process), out name)) return name;
+            // It ended before Windows was asked
+            string group = Group(line);
+            return Named(group.Length > 0 ? "group " + group : "");
+        }
+
+        // The names of the processes with services that run now, by process. Read-only, about 20 ms.
+        public static Dictionary<int, string> Now()
+        {
+            Dictionary<int, List<string>> all = null;
+            IntPtr m = OpenSCManagerW(null, null, 4);
+            int error = m == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+            if (m != IntPtr.Zero)
+            {
+                try
+                {
+                    // 256 KB is the most that Windows takes for this
+                    for (int size = 65536; all == null && size <= 262144; size *= 2)
+                    {
+                        IntPtr b = Marshal.AllocHGlobal(size);
+                        try
+                        {
+                            int needed, count, resume = 0;
+                            // 0x30: the services that run in a process, also those of one account. 1: only the ones that run.
+                            if (EnumServicesStatusExW(m, 0, 0x30, 1, b, size, out needed, out count, ref resume, null)) all = Read(b, count);
+                            else { error = Marshal.GetLastWin32Error(); if (error != 234) break; }
+                        }
+                        finally { Marshal.FreeHGlobal(b); }
+                    }
+                }
+                finally { CloseServiceHandle(m); }
+            }
+            if (all == null) throw new InvalidOperationException("Windows' error " + error);
+            Dictionary<int, string> names = new Dictionary<int, string>();
+            foreach (KeyValuePair<int, List<string>> kv in all) names[kv.Key] = Named(kv.Value.Count == 1 ? Title(kv.Value[0]) : Shared(Group(CommandOf(kv.Value[0]))));
+            return names;
+        }
+
+        // ENUM_SERVICE_STATUS_PROCESS, 64-bit: 56 bytes each, the address of the name at 0, the process at 44
+        static Dictionary<int, List<string>> Read(IntPtr b, int count)
+        {
+            Dictionary<int, List<string>> all = new Dictionary<int, List<string>>();
+            for (int i = 0; i < count; i++)
+            {
+                int id = Marshal.ReadInt32(b, i * 56 + 44);
+                string name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(b, i * 56));
+                if (id == 0 || string.IsNullOrEmpty(name)) continue;
+                List<string> l;
+                if (!all.TryGetValue(id, out l)) { l = new List<string>(1); all[id] = l; }
+                l.Add(name);
+            }
+            return all;
+        }
+
+        static string CommandOf(string service)
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + service))
+                    return k == null ? "" : k.GetValue("ImagePath") as string ?? "";
+            }
+            catch { return ""; }
+        }
+    }
+
     // Looks up in the kernel trace what happened while a game's stutters lasted: which programs' threads ran on which CPU
     // (the thread switches), the game's disk reads and the pages it had to wait for, and the programs that were started.
     public static class ZhStutterTrace
@@ -4641,7 +5903,9 @@ namespace ZeroHook.DpcBench
         const int MaxReads = 1000000;
         const double MaxSeconds = 10.0;  // of stutters together: 24 bytes are kept per thread switch inside them
 
-        struct Run { public ulong From; public ulong To; public uint Thread; public byte Cpu; public bool Pushed; }
+        // Why: what the thread began to wait for at the end of its run (Windows' wait reason), 255 when it didn't wait or the
+        // stretch ended first
+        struct Run { public ulong From; public ulong To; public uint Thread; public byte Cpu; public bool Pushed; public byte Why; }
         struct Io { public ulong From; public ulong To; public uint Thread; public uint Bytes; public bool Fault; }
         // Windows uses a thread's or a process' number again once it is free, so each one has the time it holds from
         struct Owner { public ulong Since; public uint Process; }
@@ -4681,14 +5945,14 @@ namespace ZeroHook.DpcBench
             return l[best].Process;
         }
 
-        // Whether a read is kept for later: one at a time that counts. With very many of them, only those of the game and of
-        // threads that aren't known yet.
+        // Whether a read is kept for later: one at a time that counts. With very many of them, only those of the game, of
+        // Windows' own threads (up to half of the places) and of threads that aren't known yet.
         static bool Keep(List<Io> ios, ulong from, ulong to, ulong first, ulong last, uint thread, Dictionary<uint, List<Owner>> owners, uint game)
         {
             if (ios.Count >= MaxReads || to <= first || from >= last) return false;
             if (ios.Count < MaxReads / 4) return true;
             uint p = ProcessOf(owners, thread, to);
-            return p == game || p == uint.MaxValue;
+            return p == game || p == uint.MaxValue || (p == 4 && ios.Count < MaxReads / 2);
         }
 
         static void Note(Dictionary<uint, List<Program>> map, uint process, string name, ulong since)
@@ -4716,19 +5980,36 @@ namespace ZeroHook.DpcBench
             return l[best].Name;
         }
 
-        // The program's name in a process event: it comes after the user's SID, whose length differs
-        static string ProgramName(byte[] d, int at, int length)
+        // Where the program's name begins in a process event: after the user's SID, whose length differs. -1 when that is cut off.
+        static int NameAt(byte[] d, int at, int length)
         {
             int o = at + 36, end = at + length;
-            if (length < 41) return "";
+            if (length < 41) return -1;
             if (ZhEtlDpcParser.U32(d, o) == 0) o += 4;
             else
             {
                 // TOKEN_USER (16 bytes), then the SID: revision, count, authority (6 bytes), count x 4 bytes
-                if (o + 18 > end || d[o + 16] != 1 || d[o + 17] > 15) return "";
+                if (o + 18 > end || d[o + 16] != 1 || d[o + 17] > 15) return -1;
                 o += 16 + 8 + 4 * d[o + 17];
             }
-            int n = 0;
+            return o;
+        }
+
+        // The command line in a process event, in UTF-16 behind the program's name. "" when its end is missing.
+        static string CommandLine(byte[] d, int at, int length)
+        {
+            int o = NameAt(d, at, length), end = at + length, n = 0;
+            if (o < 0) return "";
+            while (o < end && d[o] != 0) o++;
+            o++;
+            while (o + n + 1 < end && n < 4096 && (d[o + n] != 0 || d[o + n + 1] != 0)) n += 2;
+            return n == 0 || n >= 4096 || o + n + 1 >= end ? "" : Encoding.Unicode.GetString(d, o, n);
+        }
+
+        static string ProgramName(byte[] d, int at, int length)
+        {
+            int o = NameAt(d, at, length), end = at + length, n = 0;
+            if (o < 0) return "";
             while (o + n < end && d[o + n] != 0 && n < 260) n++;
             if (n == 0 || o + n >= end) return "";
             return Clean(Encoding.Default.GetString(d, o, n));
@@ -4764,6 +6045,12 @@ namespace ZeroHook.DpcBench
         // gameProcess: the game's process (ZhFrameResult.Pid). windowStartQpc / windowEndQpc: the measured seconds. stutters:
         // the longest first; what is found goes into them.
         public static ZhActivity Read(string etlPath, long windowStartQpc, long windowEndQpc, int gameProcess, ZhFrameStutter[] stutters)
+        {
+            return Read(etlPath, windowStartQpc, windowEndQpc, gameProcess, stutters, null);
+        }
+
+        // Services: the names for svchost.exe by process (ZhServiceHost.Now)
+        public static ZhActivity Read(string etlPath, long windowStartQpc, long windowEndQpc, int gameProcess, ZhFrameStutter[] stutters, Dictionary<int, string> services)
         {
             ZhActivity res = new ZhActivity();
             try
@@ -4845,6 +6132,7 @@ namespace ZeroHook.DpcBench
                                             r.Thread = before;
                                             r.Cpu = (byte)cpu;
                                             r.Pushed = pushed && ts <= wins[k].To;
+                                            r.Why = state == 5 && ts < wins[k].To ? d[at + 12] : (byte)255;
                                             wins[k].Runs.Add(r);
                                             runs++;
                                         }
@@ -4870,6 +6158,7 @@ namespace ZeroHook.DpcBench
                             {
                                 uint id = ZhEtlDpcParser.U32(d, at + 8);
                                 string name = ProgramName(d, at, len);
+                                if (name.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase)) name = ZhServiceHost.Name(CommandLine(d, at, len), id, services);
                                 if (name.Length > 0) Note(programs, id, name, etl.Type == 1 ? ts : 0UL);
                                 if (etl.Type == 1) starts.Add(new KeyValuePair<ulong, uint>(ts, id));
                             }
@@ -4926,10 +6215,15 @@ namespace ZeroHook.DpcBench
 
                 // The game's disk reads and the pages it waited for
                 ZhSpans reads = new ZhSpans(), faults = new ZhSpans();
+                // What Windows' own threads read: most reads that a program makes go through Windows' cache, and these threads
+                // do them, so the game's own ones above don't have them
+                ZhSpans cache = new ZhSpans();
                 List<Io> own = new List<Io>();
                 foreach (Io o in ios)
                 {
-                    if (ProcessOf(owners, o.Thread, o.To) != game) continue;
+                    uint by = ProcessOf(owners, o.Thread, o.To);
+                    if (by == 4 && !o.Fault) cache.Add(o.From, o.To);
+                    if (by != game) continue;
                     own.Add(o);
                     reads.Add(o.From, o.To);
                     if (o.Fault) faults.Add(o.From, o.To);
@@ -4951,12 +6245,13 @@ namespace ZeroHook.DpcBench
                 }
 
                 if (tooMany) res.Error = "Too much happened in the stutters to look it all up.";
-                double usualMs = 0.0, usualKept = 0.0;
+                double usualMs = 0.0, usualKept = 0.0, usualScan = 0.0, usualCache = 0.0;
                 foreach (Stretch w in wins)
                 {
                     if (tooMany || w.From < firstSwitch || w.To > lastSwitch) continue;
-                    Explain(w, owners, programs, game, own, starts, cpus, perMs);
+                    Explain(w, owners, programs, game, own, cache, starts, cpus, perMs);
                     if (w.Usual) { usualMs += (w.To - w.From) / perMs; usualKept += w.Stutter.KeptMs; }
+                    if (w.Usual) { usualScan += w.Stutter.ScanMs; usualCache += w.Stutter.CacheMs; }
                 }
                 foreach (Stretch w in wins)
                 {
@@ -4965,6 +6260,8 @@ namespace ZeroHook.DpcBench
                     w.Stutter.FaultUsualPct = faultUsual;
                     w.Stutter.KeptUsualPct = usualMs > 0.0 ? 100.0 * usualKept / usualMs : 0.0;
                     w.Stutter.OthersUsualPct = res.OthersPct;
+                    w.Stutter.ScanUsualPct = usualMs > 0.0 ? 100.0 * usualScan / usualMs : 0.0;
+                    w.Stutter.CacheUsualPct = usualMs > 0.0 ? 100.0 * usualCache / usualMs : 0.0;
                 }
                 res.Ok = true;
             }
@@ -5048,7 +6345,7 @@ namespace ZeroHook.DpcBench
             }
         }
 
-        static void Explain(Stretch w, Dictionary<uint, List<Owner>> owners, Dictionary<uint, List<Program>> programs, uint game, List<Io> own, List<KeyValuePair<ulong, uint>> starts, int cpus, double perMs)
+        static void Explain(Stretch w, Dictionary<uint, List<Owner>> owners, Dictionary<uint, List<Program>> programs, uint game, List<Io> own, ZhSpans cache, List<KeyValuePair<ulong, uint>> starts, int cpus, double perMs)
         {
             ZhFrameStutter s = w.Stutter;
             s.Explained = true;
@@ -5088,6 +6385,7 @@ namespace ZeroHook.DpcBench
             }
             foreach (KeyValuePair<uint, double> kv in byThread) s.GameBusyMs = Math.Max(s.GameBusyMs, kv.Value / perMs);
             Kept(w, process, programs, game, perMs);
+            Waited(w, process, programs, game, cache, perMs);
 
             ZhSpans read = new ZhSpans(), fault = new ZhSpans();
             foreach (Io o in own)
@@ -5107,6 +6405,72 @@ namespace ZeroHook.DpcBench
                 if (st.Key + early < w.From || st.Key > w.To || st.Value == game) continue;
                 s.Started = NameOf(programs, st.Value, st.Key);
                 if (s.Started.Length > 0) break;
+            }
+        }
+
+        // Antivirus programs that check a file while the program that opens it waits
+        static readonly HashSet<string> Scanners = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "MsMpEng.exe", "MBAMService.exe", "AvastSvc.exe", "AVGSvc.exe", "ekrn.exe", "avp.exe", "bdservicehost.exe", "vsserv.exe" };
+
+        // What the game's threads waited for: the one with the most of it, all its waits together. Only waits that ended inside
+        // the frame: it didn't wait for one that went on.
+        // An antivirus program's check: the thread that opens a file waits inside Windows (reasons 0 and 7, Executive), and at
+        // that moment one of the antivirus program's threads begins to work, on any CPU, until the check is done. That the
+        // program works meanwhile isn't enough: it often does, and a wait for the graphics card can look the same.
+        // Windows' reads for its cache: a wait for a page of a file (reasons 2 and 9, PageIn) that they fill.
+        static void Waited(Stretch w, uint[] process, Dictionary<uint, List<Program>> programs, uint game, ZhSpans cache, double perMs)
+        {
+            ZhFrameStutter s = w.Stutter;
+            List<Run> runs = w.Runs;
+            List<int> own = new List<int>(), found = new List<int>();
+            for (int i = 0; i < runs.Count; i++)
+            {
+                if (process[i] == game) own.Add(i);
+                // One that goes on from before the frame didn't begin with a wait
+                else if (runs[i].From > w.From && Scanners.Contains(NameOf(programs, process[i], w.To))) found.Add(i);
+            }
+            if (found.Count == 0 && cache.Count == 0) return;
+            own.Sort(delegate(int x, int y) { int c = runs[x].Thread.CompareTo(runs[y].Thread); return c != 0 ? c : runs[x].From.CompareTo(runs[y].From); });
+            int[] scans = found.ToArray();
+            ulong[] began = new ulong[scans.Length];
+            for (int i = 0; i < scans.Length; i++) began[i] = runs[scans[i]].From;
+            Array.Sort(began, scans);
+            ulong before = (ulong)(0.05 * perMs), after = (ulong)(0.25 * perMs);
+            double scan = 0.0, read = 0.0, longest = 0.0;
+            string by = "";
+            for (int i = 0; i + 1 < own.Count; i++)
+            {
+                Run r = runs[own[i]], next = runs[own[i + 1]];
+                if (next.Thread != r.Thread) { scan = 0.0; read = 0.0; longest = 0.0; continue; }
+                if (next.From <= r.To) continue;
+                double half = 0.5 * (next.From - r.To);
+                if (r.Why == 2 || r.Why == 9)
+                {
+                    double covered = cache.Covered(r.To, next.From);
+                    if (covered < half) continue;
+                    read += covered;
+                    s.CacheMs = Math.Max(s.CacheMs, read / perMs);
+                    continue;
+                }
+                if (r.Why != 0 && r.Why != 7) continue;
+                int j = Array.BinarySearch(began, r.To - before);
+                if (j < 0) j = ~j;
+                double worked = 0.0;
+                int who = -1;
+                for (; j < scans.Length && began[j] <= r.To + after; j++)
+                {
+                    double t = 0.0;
+                    uint one = runs[scans[j]].Thread;
+                    for (int k = j; k < scans.Length && began[k] < next.From; k++)
+                    {
+                        Run o = runs[scans[k]];
+                        if (o.Thread == one && o.To > r.To) t += Math.Min(o.To, next.From) - Math.Max(o.From, r.To);
+                    }
+                    if (t > worked) { worked = t; who = scans[j]; }
+                }
+                if (who < 0 || worked < half) continue;
+                scan += worked;
+                if (worked > longest) { longest = worked; by = NameOf(programs, process[who], w.To); }
+                if (scan / perMs > s.ScanMs) { s.ScanMs = scan / perMs; s.ScanBy = by; }
             }
         }
 
@@ -5182,6 +6546,9 @@ namespace ZeroHook.DpcBench
         public const string Provider = "{5d8087dd-3a9b-4f56-90df-49196cdc4f11}";
         public const string Keywords = "0x2000000000000400";
         public const int Level = 4;
+        // Windows ends the session when its file is this big. A full graphics card is what fills it: Windows then writes every
+        // program's budget again and again, over 1 MB a second in all.
+        public const int MaxFileMB = 256;
         const int StartEvent = 155;
         const int EndEvent = 156;
         const int MaxEvents = 2000000;
@@ -5199,7 +6566,7 @@ namespace ZeroHook.DpcBench
             try
             {
                 if (gameProcess <= 0 || windowStartQpc <= 0 || windowEndQpc <= windowStartQpc) { res.Error = "No game to look up."; return res; }
-                ulong ws = (ulong)windowStartQpc, we = (ulong)windowEndQpc;
+                ulong ws = (ulong)windowStartQpc, we = (ulong)windowEndQpc, last = 0;
                 double perMs = Stopwatch.Frequency / 1000.0;
                 // A compile's two events come from the same thread, which can move to another CPU meanwhile. Each mark has
                 // its time, and the thread x 2 (+ 1 at the end of a compile).
@@ -5212,12 +6579,16 @@ namespace ZeroHook.DpcBench
                         byte[] d = etl.Data;
                         while (etl.NextEvent())
                         {
-                            if (etl.Group != -1 || (etl.Type != StartEvent && etl.Type != EndEvent)) continue;
+                            if (etl.Group != -1) continue;
+                            if (etl.Time > last) last = etl.Time;
+                            if (etl.Type != StartEvent && etl.Type != EndEvent) continue;
                             if (ZhEtlDpcParser.U32(d, etl.Header + 12) != (uint)gameProcess || !IsProvider(d, etl.Header + 24) || marks.Count >= MaxEvents) continue;
                             marks.Add(new KeyValuePair<ulong, ulong>(etl.Time, (ulong)ZhEtlDpcParser.U32(d, etl.Header + 8) * 2UL + (etl.Type == EndEvent ? 1UL : 0UL)));
                         }
                     }
                     if (!etl.SameClock) { res.Error = "The trace has another clock."; return res; }
+                    // Windows ends the session when its file is full: what came later isn't known
+                    if (etl.Size > (MaxFileMB - 1) * 1048576.0 && last < we) we = Math.Max(ws, last);
                 }
                 marks.Sort(delegate(KeyValuePair<ulong, ulong> x, KeyValuePair<ulong, ulong> y) { int c = x.Key.CompareTo(y.Key); return c != 0 ? c : x.Value.CompareTo(y.Value); });
                 Dictionary<ulong, ulong> open = new Dictionary<ulong, ulong>();
@@ -5244,6 +6615,7 @@ namespace ZeroHook.DpcBench
                 {
                     if (s == null || s.StartQpc <= 0 || s.EndQpc <= s.StartQpc) continue;
                     st.Add(s);
+                    if ((ulong)s.EndQpc > we) continue;
                     inside += s.EndQpc - s.StartQpc;
                     insideOn += all.Covered((ulong)s.StartQpc, (ulong)s.EndQpc);
                 }
@@ -5283,6 +6655,329 @@ namespace ZeroHook.DpcBench
             }
             catch (Exception ex) { res.Ok = false; res.Error = ex.Message; }
             return res;
+        }
+    }
+
+    // The video memory that Windows gave a game during a check, and what the game used of it (ZhVramTrace.Read). A MB has
+    // 1024 x 1024 bytes.
+    public sealed class ZhVramResult
+    {
+        public bool Ok;
+        public string Error = "";
+        public bool Dedicated;     // the graphics card that the game uses the most has video memory of its own
+        public double BudgetMB;    // what Windows let the game use when it came closest to that
+        public double UsageMB;     // what it used then: Windows goes on counting what it moved to the RAM
+        public double NeedPct;     // that as a share of the budget
+        public double DemotedMB;   // the most that lay in the RAM instead of video memory
+        public double MovedMB;     // all that was moved out, or back in
+        public double FullSec;     // how long the video memory was full (Card.Full)
+        public double ReadSec;     // the trace's file was full early: only this much of the measured time is in it. 0: all of it
+        public int Events;
+    }
+
+    // Windows' own events about the video memory that each program may use and does use, and what of it was moved to the RAM.
+    // They come from the kernel and go into the shader trace's session, so no game is opened or asked for anything.
+    public static class ZhVramTrace
+    {
+        // Microsoft-Windows-DxgKrnl and its keyword References. Never the Performance one: it switches on far more events.
+        const string Provider = "{802ec45a-1e99-4b83-9920-87c98277ba9d}";
+        const ulong Keyword = 4UL;
+        const int Level = 4;
+        const int BudgetEvent = 366, UsageEvent = 367, DemotedEvent = 370;
+        const int MaxEvents = 2000000;
+        const double MB = 1048576.0;
+        // Windows begins to move memory out a little before the budget is used up
+        const double FullPct = 90.0, FullMB = 64.0;
+        // The budget changes whenever another program takes or frees video memory, and memory that gets another priority is there
+        // twice for a moment. So the figures to report are the highest that were reached for this long, all together. The report
+        // calls the memory full from the same time on (Format-DpcVramLine), so the two always fit each other.
+        const double HeldSec = 1.0;
+        static readonly byte[] ProviderBytes = new Guid(Provider).ToByteArray();
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        static extern uint ControlTraceW(ulong session, string name, IntPtr properties, uint code);
+        [DllImport("advapi32.dll")]
+        static extern uint EnableTraceEx2(ulong session, ref Guid provider, uint code, byte level, ulong anyKeyword, ulong allKeyword, uint timeout, IntPtr parameters);
+
+        // Adds the three events to a running trace session (logman can't pick single events), then asks Windows to write every
+        // program's figures as they are now, so nothing has to be polled. 0 or Windows' error.
+        public static uint Attach(string sessionName)
+        {
+            const int Size = 120 + 4096;   // EVENT_TRACE_PROPERTIES (x64) and room for the two names that a query returns
+            IntPtr p = IntPtr.Zero, ids = IntPtr.Zero, filter = IntPtr.Zero, with = IntPtr.Zero;
+            try
+            {
+                p = Marshal.AllocHGlobal(Size);
+                ids = Marshal.AllocHGlobal(16);
+                filter = Marshal.AllocHGlobal(16);
+                with = Marshal.AllocHGlobal(48);
+                for (int i = 0; i < Size; i += 8) Marshal.WriteInt64(p, i, 0L);
+                Marshal.WriteInt32(p, 0, Size);
+                Marshal.WriteInt32(p, 112, 120 + 2048);  // LogFileNameOffset
+                Marshal.WriteInt32(p, 116, 120);         // LoggerNameOffset
+                uint rc = ControlTraceW(0UL, sessionName, p, 0u); // EVENT_TRACE_CONTROL_QUERY
+                if (rc != 0u) return rc;
+                ulong session = (ulong)Marshal.ReadInt64(p, 8);  // Wnode.HistoricalContext: the session's handle
+                // EVENT_FILTER_EVENT_ID: FilterIn (+0), Count (+2), the ids (+4)
+                Marshal.WriteInt64(ids, 0, 0L);
+                Marshal.WriteInt64(ids, 8, 0L);
+                Marshal.WriteByte(ids, 0, 1);
+                Marshal.WriteInt16(ids, 2, 3);
+                Marshal.WriteInt16(ids, 4, (short)BudgetEvent);
+                Marshal.WriteInt16(ids, 6, (short)UsageEvent);
+                Marshal.WriteInt16(ids, 8, (short)DemotedEvent);
+                // EVENT_FILTER_DESCRIPTOR: Ptr (+0), Size (+8), Type (+12)
+                Marshal.WriteInt64(filter, 0, ids.ToInt64());
+                Marshal.WriteInt32(filter, 8, 10);
+                Marshal.WriteInt32(filter, 12, unchecked((int)0x80000200u)); // EVENT_FILTER_TYPE_EVENT_ID
+                // ENABLE_TRACE_PARAMETERS: Version (+0), EnableFilterDesc (+32), FilterDescCount (+40)
+                for (int i = 0; i < 48; i += 8) Marshal.WriteInt64(with, i, 0L);
+                Marshal.WriteInt32(with, 0, 2);
+                Marshal.WriteInt64(with, 32, filter.ToInt64());
+                Marshal.WriteInt32(with, 40, 1);
+                Guid g = new Guid(Provider);
+                rc = EnableTraceEx2(session, ref g, 1u, Level, Keyword, 0UL, 0u, with);          // EVENT_CONTROL_CODE_ENABLE_PROVIDER
+                if (rc == 0u) EnableTraceEx2(session, ref g, 2u, Level, Keyword, 0UL, 0u, with); // EVENT_CONTROL_CODE_CAPTURE_STATE
+                return rc;
+            }
+            finally
+            {
+                if (p != IntPtr.Zero) Marshal.FreeHGlobal(p);
+                if (ids != IntPtr.Zero) Marshal.FreeHGlobal(ids);
+                if (filter != IntPtr.Zero) Marshal.FreeHGlobal(filter);
+                if (with != IntPtr.Zero) Marshal.FreeHGlobal(with);
+            }
+        }
+
+        struct Ev
+        {
+            public ulong Time;
+            public int Order;      // in the file, for events with the same time
+            public int Id;
+            public int Kind;       // budget and usage: 0 for the card's own memory, 1 for the PC's. Moved out: the memory's priority
+            public ulong Card;
+            public double Now;
+            public double Before;
+            public bool Switch;    // the game went behind another window, or came back: Windows gave it another importance
+        }
+
+        // What one graphics card has for the game, as the events change it
+        sealed class Card
+        {
+            public double Budget = -1.0, Usage = -1.0, Peak, Demoted;
+            public bool Own;       // it has memory of its own: only then Windows also gives the game a budget for the PC's
+            readonly double[] byPriority = new double[256];
+
+            public double Need { get { return Budget > 0.0 && Usage >= 0.0 ? 100.0 * Usage / Budget : 0.0; } }
+            public bool Full { get { return Budget > 0.0 && (Usage > Budget || (Demoted >= FullMB && Need >= FullPct)); } }
+
+            public void Set(Ev e, double mb)
+            {
+                if (e.Id == BudgetEvent) { if (e.Kind == 0) Budget = mb; else if (mb > 0.0) Own = true; }
+                else if (e.Id == UsageEvent) { if (e.Kind == 0) { Usage = mb; Peak = Math.Max(Peak, mb); } }
+                else { Demoted += mb - byPriority[e.Kind]; byPriority[e.Kind] = mb; }
+            }
+        }
+
+        struct Held { public double Need; public double Budget; public double Usage; public double Demoted; public double Sec; }
+
+        // front: the times the game was in front, from and to in turns (ZhFrameResult.Front). Only they count, because Windows
+        // gives a game less behind another window. When nobody knows them, all of the measured seconds count.
+        public static ZhVramResult Read(string etlPath, long windowStartQpc, long windowEndQpc, int gameProcess, ZhFrameStutter[] stutters, long[] front)
+        {
+            ZhVramResult res = new ZhVramResult();
+            try
+            {
+                if (gameProcess <= 0 || windowStartQpc <= 0 || windowEndQpc <= windowStartQpc) { res.Error = "No game to look up."; return res; }
+                ulong ws = (ulong)windowStartQpc, we = (ulong)windowEndQpc, last = 0;
+                List<Ev> all = new List<Ev>();
+                using (ZhEtlFile etl = ZhEtlFile.Open(etlPath))
+                {
+                    if (etl == null) { res.Error = "Trace file could not be opened."; return res; }
+                    while (etl.NextBuffer())
+                    {
+                        byte[] d = etl.Data;
+                        while (etl.NextEvent())
+                        {
+                            if (etl.Group != -1) continue;
+                            if (etl.Time > last) last = etl.Time;
+                            if (etl.Type != BudgetEvent && etl.Type != UsageEvent && etl.Type != DemotedEvent) continue;
+                            int h = etl.Header, a = etl.At;
+                            // Another version, data in front of the event's own (0x01), or from a 32-bit PC (0x20): not these fields
+                            if (etl.Length < (etl.Type == BudgetEvent ? 35 : 31) || d[h + 42] != 0 || (ZhEtlDpcParser.U16(d, h + 4) & 0x21) != 0) continue;
+                            // The game is in the data: some of these events come from Windows' own process
+                            if (ZhEtlDpcParser.U32(d, a + 24) != (uint)gameProcess || all.Count >= MaxEvents || !IsProvider(d, h + 24)) continue;
+                            Ev e = new Ev();
+                            e.Time = etl.Time;
+                            e.Order = all.Count;
+                            e.Id = etl.Type;
+                            e.Now = ZhEtlDpcParser.U64(d, a) / MB;
+                            e.Before = ZhEtlDpcParser.U64(d, a + 8) / MB;
+                            // Linked cards have one address: the number (+28) tells them apart
+                            e.Card = ZhEtlDpcParser.U64(d, a + 16) + ZhEtlDpcParser.U16(d, a + 28);
+                            e.Kind = d[a + (etl.Type == BudgetEvent ? 34 : 30)];
+                            e.Switch = etl.Type == BudgetEvent && (d[a + 30] != d[a + 31] || d[a + 32] != d[a + 33]);
+                            all.Add(e);
+                        }
+                    }
+                    if (!etl.SameClock) { res.Error = "The trace has another clock."; return res; }
+                    // Windows ends the session when its file is full: what came later isn't known
+                    if (etl.Size > (ZhShaderTrace.MaxFileMB - 1) * MB && last < we)
+                    {
+                        if (we - last > 2.0 * Stopwatch.Frequency) res.ReadSec = Math.Max(1.0, (last > ws ? last - ws : 0UL) / (double)Stopwatch.Frequency);
+                        we = last;
+                    }
+                }
+                all.Sort(delegate(Ev x, Ev y) { int c = x.Time.CompareTo(y.Time); return c != 0 ? c : x.Order.CompareTo(y.Order); });
+                res.Events = all.Count;
+
+                Dictionary<ulong, Card> cards = new Dictionary<ulong, Card>();
+                foreach (Ev e in all)
+                {
+                    Card c;
+                    if (!cards.TryGetValue(e.Card, out c)) { c = new Card(); cards[e.Card] = c; }
+                    c.Set(e, e.Before);
+                    c.Set(e, e.Now);
+                }
+                ulong main = 0;
+                Card best = null;
+                foreach (KeyValuePair<ulong, Card> kv in cards) { if (best == null || kv.Value.Peak > best.Peak) { best = kv.Value; main = kv.Key; } }
+                if (best == null || best.Peak <= 0.0) { res.Error = "Windows reported nothing about the game's video memory."; return res; }
+                res.Dedicated = best.Own;
+                if (!best.Own) { res.Ok = true; return res; }
+                all.RemoveAll(delegate(Ev e) { return e.Card != main; });
+                int n = all.Count;
+
+                // The figures before the first event of each kind are the ones that it says were there before
+                Card now = new Card();
+                for (int k = n - 1; k >= 0; k--) now.Set(all[k], all[k].Before);
+
+                double perSec = Stopwatch.Frequency, frontSec = 0.0;
+                double[] moved = Moved(all, perSec), need = new double[n];  // for each event: what it moved, and the need after it
+                double first = now.Need;
+                bool[] counts = new bool[n];  // in front, in the measured seconds
+                List<KeyValuePair<ulong, ulong>> spans = new List<KeyValuePair<ulong, ulong>>();
+                for (int k = 0; front != null && k + 1 < front.Length; k += 2)
+                {
+                    ulong a = Math.Max(ws, (ulong)Math.Max(0L, front[k])), b = Math.Min(we, (ulong)Math.Max(0L, front[k + 1]));
+                    if (b > a) spans.Add(new KeyValuePair<ulong, ulong>(a, b));
+                }
+                if ((front == null || front.Length < 2) && we > ws) spans.Add(new KeyValuePair<ulong, ulong>(ws, we));
+                List<Held> held = new List<Held>();
+                int i = 0;
+                foreach (KeyValuePair<ulong, ulong> s in spans)
+                {
+                    for (; i < n && all[i].Time <= s.Key; i++) { now.Set(all[i], all[i].Now); need[i] = now.Need; }
+                    ulong since = s.Key;
+                    for (; i < n && all[i].Time < s.Value; i++)
+                    {
+                        Note(res, held, now, (all[i].Time - since) / perSec);
+                        since = all[i].Time;
+                        now.Set(all[i], all[i].Now);
+                        need[i] = now.Need;
+                        counts[i] = true;
+                        res.MovedMB += moved[i];
+                    }
+                    Note(res, held, now, (s.Value - since) / perSec);
+                    frontSec += (s.Value - s.Key) / perSec;
+                }
+                for (; i < n; i++) { now.Set(all[i], all[i].Now); need[i] = now.Need; }
+                if (held.Count == 0) { res.Error = "Windows reported nothing about the game's video memory in the measured seconds."; return res; }
+                held.Sort(delegate(Held x, Held y) { return y.Demoted.CompareTo(x.Demoted); });
+                res.DemotedMB = Math.Max(0.0, Reached(held).Demoted);
+                held.Sort(delegate(Held x, Held y) { return y.Need.CompareTo(x.Need); });
+                Held top = Reached(held);
+                res.NeedPct = top.Need; res.BudgetMB = top.Budget; res.UsageMB = top.Usage;
+
+                List<ZhFrameStutter> st = new List<ZhFrameStutter>();
+                ZhSpans near = new ZhSpans();
+                double rest = res.MovedMB;
+                foreach (ZhFrameStutter s in stutters ?? new ZhFrameStutter[0])
+                {
+                    if (s == null || s.StartQpc <= 0 || s.EndQpc <= s.StartQpc) continue;
+                    // The graphics card is a frame or two behind the game: what was moved just before the frame counts too
+                    ulong from = (ulong)Math.Max(1.0, s.StartQpc - Math.Min(0.05, 0.002 * s.UsualMs) * perSec), to = (ulong)s.EndQpc;
+                    int lo = 0, hi = n;
+                    while (lo < hi) { int mid = (lo + hi) / 2; if (all[mid].Time < from) lo = mid + 1; else hi = mid; }
+                    // A game that went behind another window, or came back, up to a second before: that is why it was moved
+                    bool other = false;
+                    for (int k = lo - 1; k >= 0 && from - all[k].Time <= (ulong)perSec && !other; k--) other = all[k].Switch;
+                    double sum = 0.0, most = lo > 0 ? need[lo - 1] : first;
+                    for (int k = lo; k < n && all[k].Time <= to; k++)
+                    {
+                        sum += moved[k];
+                        most = Math.Max(most, need[k]);
+                        other |= all[k].Switch;
+                        if (counts[k]) { counts[k] = false; rest -= moved[k]; }
+                    }
+                    s.VramMovedMB = other ? 0.0 : sum;
+                    s.VramNeedPct = most;
+                    near.Add(from, to);
+                    st.Add(s);
+                }
+                foreach (KeyValuePair<ulong, ulong> s in spans) frontSec -= near.Covered(s.Key, s.Value) / perSec;
+                foreach (ZhFrameStutter s in st) s.VramUsualMBs = frontSec > 0.0 ? Math.Max(0.0, rest) / frontSec : 0.0;
+                res.Ok = true;
+            }
+            catch (Exception ex) { res.Ok = false; res.Error = ex.Message; }
+            return res;
+        }
+
+        static bool IsProvider(byte[] d, int at)
+        {
+            for (int i = 0; i < 16; i++) { if (d[at + i] != ProviderBytes[i]) return false; }
+            return true;
+        }
+
+        // A state that lasted: the seconds the memory was full, and the figures that the report picks from
+        static void Note(ZhVramResult res, List<Held> held, Card c, double sec)
+        {
+            if (sec <= 0.0 || c.Budget <= 0.0 || c.Usage < 0.0) return;
+            if (c.Full) res.FullSec += sec;
+            Held x = new Held();
+            x.Need = c.Need; x.Budget = c.Budget; x.Usage = c.Usage; x.Demoted = c.Demoted; x.Sec = sec;
+            held.Add(x);
+        }
+
+        // Of states with the highest first: the one with which they lasted HeldSec all together
+        static Held Reached(List<Held> held)
+        {
+            double sec = 0.0;
+            foreach (Held x in held) { sec += x.Sec; if (sec >= HeldSec) return x; }
+            return held[held.Count - 1];
+        }
+
+        // How much each event says was moved. More in the RAM: moved out. Less: moved back in, except for what the game freed.
+        // Its usage falls then as well, a little earlier.
+        static double[] Moved(List<Ev> all, double perSec)
+        {
+            double[] moved = new double[all.Count];
+            List<KeyValuePair<ulong, double>> freed = new List<KeyValuePair<ulong, double>>();
+            foreach (Ev e in all) { if (e.Id == UsageEvent && e.Kind == 0 && e.Now < e.Before) freed.Add(new KeyValuePair<ulong, double>(e.Time, e.Before - e.Now)); }
+            ulong before = (ulong)(0.1 * perSec), after = (ulong)(0.02 * perSec);
+            int next = 0;
+            double left = freed.Count > 0 ? freed[0].Value : 0.0;
+            for (int i = 0; i < moved.Length; i++)
+            {
+                if (all[i].Id != DemotedEvent) continue;
+                double by = all[i].Now - all[i].Before;
+                if (by >= 0.0) { moved[i] = by; continue; }
+                by = -by;
+                while (next < freed.Count && freed[next].Key <= all[i].Time + after)
+                {
+                    if (freed[next].Key + before >= all[i].Time)
+                    {
+                        double t = Math.Min(by, left);
+                        by -= t;
+                        left -= t;
+                        if (left > 0.0) break;
+                    }
+                    next++;
+                    left = next < freed.Count ? freed[next].Value : 0.0;
+                }
+                moved[i] = by;
+            }
+            return moved;
         }
     }
 
@@ -5330,6 +7025,18 @@ namespace ZeroHook.DpcBench
         public double FaultMs;
         public double FaultUsualPct;
         public string Started = "";
+        // The longest that one of the game's threads waited for an antivirus program's check of a file (ScanBy did it), and for
+        // what Windows read from the disk for its cache (ZhStutterTrace.Waited)
+        public double ScanMs;
+        public string ScanBy = "";
+        public double ScanUsualPct;
+        public double CacheMs;
+        public double CacheUsualPct;
+        // From the video memory's events (ZhVramTrace): how much was moved between the graphics card and the RAM just before and
+        // inside the frame, the most of its budget that the game used then, and how much was moved per second outside the stutters
+        public double VramMovedMB;
+        public double VramNeedPct;
+        public double VramUsualMBs;
         // From the shader trace (ZhShaderTrace): the compiles that ended inside the frame, and the time they covered
         public int Shaders;
         public double ShaderMs;
@@ -5368,6 +7075,10 @@ namespace ZeroHook.DpcBench
         // seconds it was in front, -1 when that wasn't watched.
         public bool InFront;
         public double InFrontPct;
+        // Seconds that the game spent in another swap chain, before or after, that couldn't be counted with this one
+        public double OtherSec;
+        // With InFront: the times the game was in front, from and to in turns (QueryPerformanceCounter values)
+        public long[] Front = new long[0];
         // What set the pace, as shares of the counted time (see Limits). GpuBusyPct is -1 without GPU times.
         public double GpuBusyPct;
         public double GpuPct;
@@ -5416,6 +7127,7 @@ namespace ZeroHook.DpcBench
         public double[] StutterMs = new double[0];
         public double[] StutterUsual = new double[0];
         public bool[] StutterHit = new bool[0];
+        public int StutterCount; // all of them, also those over MaxStutters; 0: not known (ToText doesn't write it)
         // What was behind each stutter (ZeroHook.ps1 sets that): a short name for the badge and a sentence, "" without one
         public string[] StutterCause = new string[0];
         public string[] StutterText = new string[0];
@@ -5515,14 +7227,22 @@ namespace ZeroHook.DpcBench
             return new double[][] { at.ToArray(), ms.ToArray() };
         }
 
-        // The same for the compiled shaders: those inside a stutter, else the others
+        // Whether a shader's compile ended in the frame that ran then. One that went on after it isn't counted: the frame
+        // didn't wait for it (as in ZhShaderTrace, whose counts name a stutter's cause). Kept times are rounded: 1 ms more.
+        bool ShaderEndedIn(int i, double from, double to)
+        {
+            double end = ShaderAt[i] + ShaderMs[i] / 1000.0;
+            return end > from && end <= to + 0.001;
+        }
+
+        // The same for the compiled shaders: those that ended inside a stutter, else the others
         public double[][] ShaderMarks(bool inStutter)
         {
             List<double> at = new List<double>(), ms = new List<double>();
             for (int i = 0; i < ShaderAt.Length && i < ShaderMs.Length; i++)
             {
                 bool hit = false;
-                for (int k = 0; !hit && k < StutterAt.Length; k++) hit = ShaderAt[i] <= StutterAt[k] + StutterMs[k] / 1000.0 && ShaderAt[i] + ShaderMs[i] / 1000.0 >= StutterAt[k];
+                for (int k = 0; !hit && k < StutterAt.Length; k++) hit = ShaderEndedIn(i, StutterAt[k], StutterAt[k] + StutterMs[k] / 1000.0);
                 if (hit != inStutter) continue;
                 at.Add(ShaderAt[i]);
                 ms.Add(ShaderMs[i]);
@@ -5541,6 +7261,14 @@ namespace ZeroHook.DpcBench
                 ms += ShaderMs[i];
             }
             return new double[] { n, ms };
+        }
+
+        // How many of them ended in a stutter's frame
+        public int ShadersEndedIn(double from, double to)
+        {
+            int n = 0;
+            for (int i = 0; i < ShaderAt.Length && i < ShaderMs.Length; i++) { if (ShaderEndedIn(i, from, to)) n++; }
+            return n;
         }
 
         // The longest driver spike between two moments (its place in Spikes), -1 for none
@@ -5860,6 +7588,14 @@ namespace ZeroHook.DpcBench
         public double WayGameMs;
         public double WayGpuMs;
         public double WayScreenMs;
+        // The same for every game, but without the input's part: from the start of a frame until the game hands it over, until
+        // the graphics card has finished it, and until the screen gets it. All 0 with frame generation (a generated frame has
+        // no start of its own) and when fewer than 40% of the frames have the times. QueueMs: how long the frames waited for
+        // the graphics card after the game had handed them over.
+        public double LagGameMs;
+        public double LagGpuMs;
+        public double LagScreenMs;
+        public double QueueMs;
 
         // --- Where things are ---
 
@@ -6188,7 +7924,20 @@ namespace ZeroHook.DpcBench
             return sb.ToString();
         }
 
+        // The middle one of a frame and the 14 on each side of it
+        static double MedianAround(double[] v, int at)
+        {
+            double[] near = new double[29];
+            int n = 0;
+            for (int i = Math.Max(0, at - 14); i < v.Length && i <= at + 14; i++) if (v[i] > 0.0) near[n++] = v[i];
+            if (n == 0) return 0.0;
+            Array.Sort(near, 0, n);
+            return near[(n - 1) / 2];
+        }
+
         // Smooth centered moving average (radius 14 frames) with outlier capping so spikes don't pull the baseline.
+        // A frame that is long for the whole check but usual among its neighbors is no outlier: play after a fast menu, or
+        // the rendered frames with several generated ones between them.
         public string MovingAvgPath(string kind, double from, double to, double width, double height, double minVal, double maxVal)
         {
             double[] at, dur, val;
@@ -6214,16 +7963,24 @@ namespace ZeroHook.DpcBench
                 if (ok && isFps)
                 {
                     v = Math.Min(2000.0, 1000.0 / v);
-                    if (fpsFloor > 0.0 && v < fpsFloor) ok = false;
+                    if (fpsFloor > 0.0 && v < fpsFloor && val[first + i] > 2.5 * MedianAround(val, first + i)) ok = false;
                 }
-                else if (ok && msCap > 0.0 && v > msCap) v = msCap;
+                else if (ok && msCap > 0.0 && v > msCap)
+                {
+                    double mid = MedianAround(val, first + i);
+                    v = (mid > 0.85 * msCap) ? Math.Min(v, 2.0 * mid) : msCap;
+                }
                 pref[i + 1] = pref[i] + (ok ? v : 0.0);
                 pCnt[i + 1] = pCnt[i] + (ok ? 1 : 0);
             }
             int buckets = Math.Max(2, Math.Min((int)width, 240));
             double[] bSum = new double[buckets];
             int[] bCnt = new int[buckets];
+            // Where the line begins anew: after a stretch without counted frames. In a close look most buckets have no
+            // frame's beginning in them, which is no reason to break it.
+            bool[] cut = new bool[buckets];
             double scale = buckets / (to - from);
+            double hole = Math.Max(0.05, 1.0 / scale);
             const int Rad = 14;
             for (int i = 0; i < count; i++)
             {
@@ -6232,6 +7989,7 @@ namespace ZeroHook.DpcBench
                 if (cNum == 0) continue;
                 double avg = (pref[r] - pref[l]) / cNum;
                 int b = Math.Max(0, Math.Min(buckets - 1, (int)((at[first + i] - from) * scale)));
+                if (i > 0 && at[first + i] - (at[first + i - 1] + dur[first + i - 1] / 1000.0) > hole) cut[b] = true;
                 bSum[b] += avg;
                 bCnt[b]++;
             }
@@ -6239,11 +7997,13 @@ namespace ZeroHook.DpcBench
             bool open = false;
             for (int b = 0; b < buckets; b++)
             {
-                if (bCnt[b] == 0) { open = false; continue; }
+                if (bCnt[b] == 0) continue;
+                if (cut[b]) open = false;
                 double mv = Math.Max(minVal, Math.Min(maxVal, bSum[b] / bCnt[b]));
                 string x = N((b + 0.5) * width / buckets);
                 string y = N(height * (1.0 - (mv - minVal) / ySpan));
                 sb.Append(open ? " L" : " M").Append(x).Append(',').Append(y);
+                if (!open) sb.Append(" h0.5");
                 open = true;
             }
             return sb.ToString();
@@ -6497,6 +8257,8 @@ namespace ZeroHook.DpcBench
         public static double ToolCpuMs = -1.0;
         // How many more times Stop asks Windows to end the shader trace: 0 when none runs
         static int shadersOn;
+        // Whether the shader trace also records the game's video memory (ZhVramTrace): 0, or Windows' error; -1 without a trace
+        public static long VramCode = -1;
 
         public static bool IsRunning
         {
@@ -6613,19 +8375,22 @@ namespace ZeroHook.DpcBench
 
         // Next to PresentMon: Windows' own events about the shaders that Direct3D 12 compiles (ZhShaderTrace), in a small
         // trace session of their own. One that a killed ZeroHook left behind is ended first. False when it didn't start.
+        // The events about the video memory go into the same session. Without them (VramCode) the shaders are still recorded.
         public static bool StartShaders(string logmanPath, string etlPath)
         {
             lock (sync)
             {
+                VramCode = -1;
                 if (tool == null) return false;
-                string start = string.Format(CultureInfo.InvariantCulture, "start {0} -p \"{1}\" {2} {3} -ct perf -bs 64 -nb 16 64 -max 64 -o \"{4}\" -ets",
-                    ZhShaderTrace.SessionName, ZhShaderTrace.Provider, ZhShaderTrace.Keywords, ZhShaderTrace.Level, etlPath);
+                string start = string.Format(CultureInfo.InvariantCulture, "start {0} -p \"{1}\" {2} {3} -ct perf -bs 64 -nb 16 64 -max {5} -o \"{4}\" -ets",
+                    ZhShaderTrace.SessionName, ZhShaderTrace.Provider, ZhShaderTrace.Keywords, ZhShaderTrace.Level, etlPath, ZhShaderTrace.MaxFileMB);
                 if (Logman(logmanPath, start) != 0)
                 {
                     Logman(logmanPath, "stop " + ZhShaderTrace.SessionName + " -ets");
                     if (Logman(logmanPath, start) != 0) return false;
                 }
                 shadersOn = 2;
+                try { VramCode = (long)ZhVramTrace.Attach(ZhShaderTrace.SessionName); } catch { }
                 return true;
             }
         }
@@ -6740,6 +8505,7 @@ namespace ZeroHook.DpcBench
             public int Sync;
             public int Mode;
             public int Line;     // the row's number in the file
+            public int Part;     // the swap chain it comes from, when the game went on in a new one (see Joined)
             public bool Tear;
         }
 
@@ -6749,6 +8515,10 @@ namespace ZeroHook.DpcBench
             public string App = "";
             public string Runtime = "";
             public readonly List<Fr> Rows = new List<Fr>(4096);
+            // Its frames that can be counted: how long they took, and from when to when
+            public double Ms;
+            public long First;
+            public long Last;
         }
 
         struct Span { public long Start; public long End; }
@@ -6763,6 +8533,7 @@ namespace ZeroHook.DpcBench
             public double Cpu;
             public double Pc;
             public int Sync;
+            public int Part;
         }
 
         sealed class Slice
@@ -6998,7 +8769,10 @@ namespace ZeroHook.DpcBench
                 if (rows[used[k]].D > 0) shown.Add(k);
             }
             shown.Sort(delegate(int x, int y) { int by = rows[used[x]].D.CompareTo(rows[used[y]].D); return by != 0 ? by : x.CompareTo(y); });
-            for (int i = 1; i < shown.Count; i++) change[shown[i]] = (rows[used[shown[i]]].D - rows[used[shown[i - 1]]].D) / perMs;
+            // Without one as well: the first after rows that don't count (another swap chain, or the game in the background)
+            int[] stretch = new int[used.Count];
+            for (int k = 1; k < used.Count; k++) stretch[k] = stretch[k - 1] + (used[k] - 1 == used[k - 1] ? 0 : 1);
+            for (int i = 1; i < shown.Count; i++) { if (stretch[shown[i]] == stretch[shown[i - 1]]) change[shown[i]] = (rows[used[shown[i]]].D - rows[used[shown[i - 1]]].D) / perMs; }
             string[] lines = new string[used.Count];
             StringBuilder o = new StringBuilder("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange,MsUntilDisplayed");
             using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
@@ -7089,6 +8863,137 @@ namespace ZeroHook.DpcBench
 
         // --- The result ---
 
+        // Which rows count: the ones that end a frame inside the measured seconds, and with useFront while the game was in front
+        static List<int> Counted(List<Fr> rows, long ws, long we, List<Span> front, bool useFront, double perMs, out double total)
+        {
+            List<int> used = new List<int>(rows.Count);
+            total = 0.0;
+            for (int i = 1; i < rows.Count; i++)
+            {
+                long a = rows[i - 1].P, b = rows[i].P;
+                if (a < ws || b > we || b <= a) continue;
+                // Between two swap chains there is no frame
+                if (rows[i - 1].Part != rows[i].Part) continue;
+                if (useFront && !Inside(front, a, b)) continue;
+                used.Add(i);
+                total += (b - a) / perMs;
+            }
+            return used;
+        }
+
+        // A game can go on in a new swap chain, as after a change of HDR, resolution or frame generation. Its chains that
+        // follow each other (up to 250 ms of overlap) count together, when frame generation is on in all of them or in none.
+        // Those that run at the same time as the one with the most frames never count. Nor do short ones (under 10 seconds
+        // and under a quarter of the longest): games also show loading screens and videos that way. otherSec: the seconds
+        // that the game spent in such a chain without them being counted, also before or after the counted ones in one that
+        // partly ran at the same time.
+        static List<Fr> Joined(Chain best, List<Chain> chains, long ws, long we, List<Span> front, bool useFront, double perMs, out double otherSec)
+        {
+            otherSec = 0.0;
+            List<Chain> more = new List<Chain>();
+            foreach (Chain c in chains) { if (c != best && c.Pid == best.Pid && (c.Ms >= 10000.0 || c.Ms >= 0.25 * best.Ms)) more.Add(c); }
+            if (more.Count == 0) return best.Rows;
+            more.Sort(delegate(Chain x, Chain y) { int by = y.Ms.CompareTo(x.Ms); return by != 0 ? by : x.First.CompareTo(y.First); });
+            long lap = (long)(250.0 * perMs);
+            double total, tinyMs;
+            bool gen = Generated(best.Rows, Counted(best.Rows, ws, we, front, useFront, perMs, out total), perMs, total, out tinyMs);
+            List<Chain> parts = new List<Chain>();
+            parts.Add(best);
+            List<Chain> beside = new List<Chain>();
+            double joinedMs = 0.0;
+            foreach (Chain c in more)
+            {
+                bool follows = true;
+                foreach (Chain p in parts)
+                {
+                    if (!(c.First > p.First && c.Last > p.Last && c.First >= p.Last - lap) && !(p.First > c.First && p.Last > c.Last && p.First >= c.Last - lap)) follows = false;
+                }
+                if (!follows) { beside.Add(c); continue; }
+                if (Generated(c.Rows, Counted(c.Rows, ws, we, front, useFront, perMs, out total), perMs, total, out tinyMs) != gen) { otherSec += c.Ms / 1000.0; continue; }
+                parts.Add(c);
+                joinedMs += c.Ms;
+            }
+            long from = long.MaxValue, to = 0;
+            foreach (Chain p in parts) { from = Math.Min(from, p.First); to = Math.Max(to, p.Last); }
+            double early = 0.0, late = 0.0;
+            foreach (Chain c in beside)
+            {
+                Counted(c.Rows, ws, from, front, useFront, perMs, out total);
+                early = Math.Max(early, total);
+                Counted(c.Rows, to, we, front, useFront, perMs, out total);
+                late = Math.Max(late, total);
+            }
+            if (early >= 10000.0 || early >= 0.25 * best.Ms) otherSec += early / 1000.0;
+            if (late >= 10000.0 || late >= 0.25 * best.Ms) otherSec += late / 1000.0;
+            if (parts.Count == 1) return best.Rows;
+            parts.Sort(delegate(Chain x, Chain y) { return x.First.CompareTo(y.First); });
+            List<Fr> rows = new List<Fr>();
+            for (int k = 0; k < parts.Count; k++)
+            {
+                // Where two overlap, the new one counts: its first frames are the slow ones
+                long until = k + 1 < parts.Count ? parts[k + 1].First : long.MaxValue;
+                foreach (Fr r in parts[k].Rows)
+                {
+                    if (r.P < parts[k].First || r.P > parts[k].Last || r.P >= until) continue;
+                    Fr f = r;
+                    f.Part = k;
+                    rows.Add(f);
+                }
+            }
+            if (Generated(rows, Counted(rows, ws, we, front, useFront, perMs, out total), perMs, total, out tinyMs) == gen) return rows;
+            otherSec += joinedMs / 1000.0;
+            return best.Rows;
+        }
+
+        // While a loading screen or a video runs in another swap chain, the game's own one stands still. That isn't one long
+        // frame: from a second on, such a pause splits the chain like a change to a new one. The other chain has to show at
+        // least ten frames a second for half of the pause, and none right before and after it: a second window that shows
+        // frames all the time doesn't mean that the game wasn't hanging.
+        static void CutPauses(List<Fr> rows, List<Chain> chains, int pid, double perMs)
+        {
+            int cuts = 0;
+            for (int i = 1; i < rows.Count && chains.Count > 1; i++)
+            {
+                long a = rows[i - 1].P, b = rows[i].P;
+                double elsewhere = 0.0;
+                if ((b - a) / perMs >= 1000.0)
+                {
+                    foreach (Chain c in chains)
+                    {
+                        long first = 0, last = 0;
+                        int inside = 0, beside = 0;
+                        if (c.Pid != pid) continue;
+                        foreach (Fr r in c.Rows)
+                        {
+                            double early = (a - r.P) / perMs, late = (r.P - b) / perMs;
+                            if (early < 0.0 && late < 0.0) { if (inside++ == 0) first = r.P; last = r.P; }
+                            else if ((early > 250.0 && early < 1000.0) || (late > 250.0 && late < 1000.0)) beside++;
+                        }
+                        if (beside == 0 && inside >= (last - first) / perMs / 100.0) elsewhere += (last - first) / perMs;
+                    }
+                    if (elsewhere >= 0.5 * (b - a) / perMs) cuts++;
+                }
+                if (cuts == 0) continue;
+                Fr f = rows[i];
+                f.Part += cuts;
+                rows[i] = f;
+            }
+        }
+
+        // ShownSpans for each swap chain on its own: from one to the next there is no frame
+        static List<Span> ShownByPart(List<Fr> rows, List<int> used, long ws, List<Span> front, bool useFront)
+        {
+            List<Span> all = new List<Span>(used.Count);
+            for (int i = 0; i < used.Count; )
+            {
+                int j = i;
+                while (j < used.Count && rows[used[j]].Part == rows[used[i]].Part) j++;
+                all.AddRange(ShownSpans(rows, used.GetRange(i, j - i), ws, front, useFront));
+                i = j;
+            }
+            return all;
+        }
+
         // apps: the names of the game's program files. windowStartQpc / windowEndQpc: the measured seconds (ZhDpcTimer),
         // 0 / 0 for the whole file. focusQpc / focusPids: ZhFrameCapture's samples of the program in front. hags:
         // Hardware-accelerated GPU scheduling is on (see Limits).
@@ -7144,7 +9049,8 @@ namespace ZeroHook.DpcBench
                 }
 
                 // The game's swap chain with the most frames in the measured seconds, counted only while the game was in
-                // front when that leaves at least two seconds and a quarter of them
+                // front when that leaves at least two seconds and a quarter of them, or when it was in front all the time
+                // anyway (then each of its swap chains can be too short for that)
                 Chain best = null;
                 bool useFront = false;
                 for (int pass = 0; pass < 2 && best == null; pass++)
@@ -7154,6 +9060,7 @@ namespace ZeroHook.DpcBench
                     {
                         int cnt = 0;
                         double ms = 0.0;
+                        c.First = 0; c.Last = 0;
                         for (int i = 1; i < c.Rows.Count; i++)
                         {
                             long a = c.Rows[i - 1].P, b = c.Rows[i].P;
@@ -7161,9 +9068,12 @@ namespace ZeroHook.DpcBench
                             if (pass == 0 && !Inside(front, a, b)) continue;
                             cnt++;
                             ms += (b - a) / perMs;
+                            if (c.First == 0) c.First = a;
+                            c.Last = b;
                         }
+                        c.Ms = ms;
                         if (pass == 0 && (ms < 2000.0 || ms < 0.25 * (we - ws) / perMs)) continue;
-                        if (cnt > most) { most = cnt; best = c; useFront = pass == 0; }
+                        if (cnt > most) { most = cnt; best = c; useFront = pass == 0 || res.InFrontPct >= 99.0; }
                     }
                 }
                 if (best == null) { res.Error = "PresentMon saw no frames from the game in the measured seconds."; return res; }
@@ -7171,19 +9081,21 @@ namespace ZeroHook.DpcBench
                 res.Pid = best.Pid;
                 res.Runtime = best.Runtime;
                 res.InFront = useFront;
-
-                List<Fr> rows = best.Rows;
-                List<int> used = new List<int>(rows.Count);
-                double total = 0.0;
-                for (int i = 1; i < rows.Count; i++)
+                if (useFront)
                 {
-                    long a = rows[i - 1].P, b = rows[i].P;
-                    if (a < ws || b > we || b <= a) continue;
-                    if (useFront && !Inside(front, a, b)) continue;
-                    used.Add(i);
-                    total += (b - a) / perMs;
+                    res.Front = new long[2 * front.Count];
+                    for (int i = 0; i < front.Count; i++) { res.Front[2 * i] = front[i].Start; res.Front[2 * i + 1] = front[i].End; }
                 }
+
+                List<Fr> rows = Joined(best, chains, ws, we, front, useFront, perMs, out res.OtherSec);
+                CutPauses(rows, chains, best.Pid, perMs);
+                double total;
+                List<int> used = Counted(rows, ws, we, front, useFront, perMs, out total);
                 if (used.Count < 30 || total < 1000.0) { res.Error = "PresentMon saw too few frames from the game to judge (" + used.Count.ToString(CultureInfo.InvariantCulture) + ")."; return res; }
+
+                // Chains that ran at the same time have the same seconds: never more than aren't counted
+                double room = (we - ws) / perMs * (useFront ? 0.01 * res.InFrontPct : 1.0) - total;
+                res.OtherSec = Math.Max(0.0, Math.Min(res.OtherSec, room / 1000.0));
 
                 double tinyMs;
                 res.FrameGen = Generated(rows, used, perMs, total, out tinyMs);
@@ -7195,7 +9107,7 @@ namespace ZeroHook.DpcBench
                 for (int i = 0; i < ft.Length; i++) { ft[i] = frames[i].Ms; ftSum += ft[i]; }
 
                 // The FPS figures: the presents, or with frame generation the times the frames reached the screen
-                List<Span> line = res.FrameGen ? ShownSpans(rows, used, ws, front, useFront) : null;
+                List<Span> line = res.FrameGen ? ShownByPart(rows, used, ws, front, useFront) : null;
                 bool onScreen = line != null && line.Count >= 30;
                 if (!onScreen)
                 {
@@ -7220,7 +9132,15 @@ namespace ZeroHook.DpcBench
                 res.RenderedFps = 1000.0 * ft.Length / ftSum;
 
                 // Stutters, on the frames the game rendered
-                double[] avg = MovingAverage(ft);
+                // Each swap chain on its own: beside a faster one's average, the first frames of a slower one would all be long
+                double[] avg = new double[ft.Length];
+                for (int from = 0, to = 0; from < ft.Length; from = to)
+                {
+                    while (to < ft.Length && frames[to].Part == frames[from].Part) to++;
+                    double[] own = new double[to - from];
+                    Array.Copy(ft, from, own, 0, own.Length);
+                    MovingAverage(own).CopyTo(avg, from);
+                }
                 List<double> gpuTimes = new List<double>(frames.Count);
                 foreach (Frame f in frames) { if (f.Gpu > 0.0) gpuTimes.Add(f.Gpu); }
                 double gpuUsual = Median(gpuTimes);
@@ -7316,6 +9236,7 @@ namespace ZeroHook.DpcBench
                 cur.Wait += rows[i].Wait;
                 if (rows[i].Pc > 0.0) { cur.Pc += rows[i].Pc; pcs++; }
                 cur.Sync = Math.Max(cur.Sync, rows[i].Sync);
+                cur.Part = rows[i].Part;
                 last = b;
                 if (frameGen && (b - a) / perMs < tinyMs && ++inRow <= MaxGenerated) continue;
                 inRow = 0;
@@ -7391,6 +9312,8 @@ namespace ZeroHook.DpcBench
             List<Span> parts = new List<Span>(); // the stretches without a gap
             double total = 0.0, wayGame = 0.0, wayGpu = 0.0, wayScreen = 0.0;
             int ways = 0;
+            double lagGame = 0.0, lagGpu = 0.0, lagScreen = 0.0, queue = 0.0;
+            int lags = 0;
             bool hasDone, hasSim;
             using (StreamReader rd = new StreamReader(new MemoryStream(csv), Encoding.UTF8, true, 65536))
             {
@@ -7402,6 +9325,7 @@ namespace ZeroHook.DpcBench
                 for (int i = 0; i < names.Length; i++) { string n = names[i].Trim(); if (n.Length > 0 && !map.ContainsKey(n)) map[n] = i; }
                 int cAt = Col(map, "TimeInSeconds"), cMs = Col(map, "MsBetweenPresents"), cShown = Col(map, "MsUntilDisplayed");
                 int cCpu = Col(map, "MsCPUBusy", "CPUBusy"), cGpu = Col(map, "MsGPUBusy", "GPUBusy"), cPc = Col(map, "MsPCLatency"), cDone = Col(map, "MsRenderPresentLatency"), cSim = Col(map, "MsBetweenSimulationStart");
+                int cBegan = Col(map, "MsGPULatency", "GPULatency");
                 if (cAt < 0 || cMs < 0) return null;
                 hasDone = cDone >= 0;
                 hasSim = cSim >= 0;
@@ -7438,6 +9362,17 @@ namespace ZeroHook.DpcBench
                         wayGpu += done;
                         wayScreen += shown - done;
                         ways++;
+                    }
+                    double ready = TimeMs(line, cut, n, cDone);
+                    if (f.Cpu > 0.0 && f.Gpu > 0.0 && shown > 0.0 && ready > 0.0)
+                    {
+                        // MsGPULatency counts from the start of the CPU's work, so that part comes off for the queue
+                        ready = Math.Min(ready, shown);
+                        lagGame += f.Cpu;
+                        lagGpu += ready;
+                        lagScreen += shown - ready;
+                        queue += Math.Max(0.0, TimeMs(line, cut, n, cBegan) - f.Cpu);
+                        lags++;
                     }
                     Span open = parts[parts.Count - 1];
                     open.End = Math.Max(open.End, Math.Max(f.P, f.D));
@@ -7514,6 +9449,13 @@ namespace ZeroHook.DpcBench
                 res.WayGpuMs = hasDone ? wayGpu / ways : 0.0;
                 res.WayScreenMs = wayScreen / ways;
             }
+            if (!res.FrameGen && lags > 0 && lags >= 0.4 * used.Count)
+            {
+                res.LagGameMs = lagGame / lags;
+                res.LagGpuMs = lagGpu / lags;
+                res.LagScreenMs = lagScreen / lags;
+                res.QueueMs = queue / lags;
+            }
             return res;
         }
 
@@ -7558,6 +9500,7 @@ namespace ZeroHook.DpcBench
                 }
             }
             int k = res.Stutters.Length;
+            g.StutterCount = res.StutterCount;
             g.StutterAt = new double[k];
             g.StutterMs = new double[k];
             g.StutterUsual = new double[k];
@@ -7607,7 +9550,8 @@ namespace ZeroHook.DpcBench
         //   presented with a sync interval.
         // - GPU: the GPU was busy at least 90% of the time. With Hardware-accelerated GPU scheduling, GPU times can read
         //   about 0.5 ms per frame too high, so without that half millisecond it must still be 90%, or the game must have
-        //   waited for the GPU in its Present calls; otherwise it counts as "maybe" (GpuMaybePct).
+        //   waited for the GPU in its Present calls; otherwise it counts as "maybe" (GpuMaybePct). So does a GPU that was
+        //   busy 85 to 90% of the time while the game waited in its Present calls: a CPU limit has no such waiting.
         // - CPU: the rest.
         static void Limits(ZhFrameResult res, List<Frame> frames, long ws, double perMs, double total, bool hags)
         {
@@ -7656,7 +9600,9 @@ namespace ZeroHook.DpcBench
                     bool sure = !hags || w >= 0.1 || (s.Gpu - 0.5 * s.Count) / s.Ms >= 0.9;
                     s.Kind = sure ? 'G' : 'g';
                 }
-                else if (s.Kind == '?' && w >= 0.25 && (!hasGpu || g < 0.85))
+                else if (s.Kind == '?' && hasGpu && g >= 0.85 && w >= 0.25)
+                    s.Kind = 'g';
+                else if (s.Kind == '?' && w >= 0.25)
                     s.Kind = s.SyncMs >= 0.8 * s.Ms ? 'V' : 'C';
                 sumMs += s.Ms;
                 if (s.Kind == 'G') gMs += s.Ms;
@@ -7956,6 +9902,15 @@ namespace ZeroHook
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetFileInformationByHandle(SafeFileHandle hFile, int fileInformationClass, ref FILE_DISPOSITION_INFO info, uint bufferSize);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle hFile, int fileInformationClass, byte[] info, uint bufferSize);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+        const uint MOVEFILE_REPLACE_EXISTING = 0x00000001u;
+        const uint MOVEFILE_WRITE_THROUGH = 0x00000008u;
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern IntPtr FindFirstFileExW(string lpFileName, int fInfoLevelId, out WIN32_FIND_DATAW lpFindFileData, int fSearchOp, IntPtr lpSearchFilter, uint dwAdditionalFlags);
 
@@ -8028,6 +9983,7 @@ namespace ZeroHook
         {
             public HandleAccessRule(IdentityReference identity, int accessMask, bool isInherited, InheritanceFlags inheritanceFlags, PropagationFlags propagationFlags, AccessControlType type)
                 : base(identity, accessMask, isInherited, inheritanceFlags, propagationFlags, type) { }
+            public int Mask { get { return AccessMask; } }
         }
 
         sealed class HandleFileSecurity : NativeObjectSecurity
@@ -8049,6 +10005,21 @@ namespace ZeroHook
                 return new FileSystemAuditRule(identityReference, (FileSystemRights)accessMask, inheritanceFlags, propagationFlags, flags);
             }
 
+            // Takes the block for one SID off: Read & Execute, as every version denied it, and Synchronize, which icacls adds
+            // to each deny. Windows loads no DLL that is denied reading (0x1), running (0x20) or Synchronize (0x100000), so a
+            // deny with one of them is a block. What else somebody denied by hand (Write, against updates) stays.
+            bool RemoveBlock(SecurityIdentifier sid)
+            {
+                bool found = false;
+                foreach (AccessRule r in GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                {
+                    HandleAccessRule h = r as HandleAccessRule;
+                    if (h != null && h.AccessControlType == AccessControlType.Deny && sid.Equals(h.IdentityReference) && (h.Mask & 0x100021) != 0) found = true;
+                }
+                if (found) RemoveAccessRule(new HandleAccessRule(sid, DENY_READ_EXEC_MASK | 0x100000, false, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
+                return found;
+            }
+
             public bool ApplyOrRestoreDeny(SafeFileHandle handle, bool applyDeny, bool interactiveOnly)
             {
                 SecurityIdentifier worldSid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
@@ -8057,44 +10028,21 @@ namespace ZeroHook
                 {
                     if (interactiveOnly)
                     {
-                        foreach (AccessRule r in GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                        {
-                            if (r.AccessControlType == AccessControlType.Deny && r.IdentityReference.Value == "S-1-1-0")
-                            {
-                                RemoveAccessRuleSpecific(r);
-                            }
-                        }
-                        SetAccessRule(new HandleAccessRule(interSid, DENY_READ_EXEC_MASK, false, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
+                        RemoveBlock(worldSid);
+                        AddAccessRule(new HandleAccessRule(interSid, DENY_READ_EXEC_MASK, false, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
                     }
                     else
                     {
-                        foreach (AccessRule r in GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                        {
-                            if (r.AccessControlType == AccessControlType.Deny && r.IdentityReference.Value == "S-1-5-4")
-                            {
-                                RemoveAccessRuleSpecific(r);
-                            }
-                        }
-                        SetAccessRule(new HandleAccessRule(worldSid, DENY_READ_EXEC_MASK, false, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
+                        RemoveBlock(interSid);
+                        AddAccessRule(new HandleAccessRule(worldSid, DENY_READ_EXEC_MASK, false, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
                     }
                     Persist(handle, AccessControlSections.Access);
                     return true;
                 }
                 else
                 {
-                    bool removed = false;
-                    foreach (AccessRule r in GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                    {
-                        if (r.AccessControlType == AccessControlType.Deny)
-                        {
-                            string sidVal = r.IdentityReference.Value;
-                            if (sidVal == "S-1-1-0" || sidVal == "S-1-5-4")
-                            {
-                                RemoveAccessRuleSpecific(r);
-                                removed = true;
-                            }
-                        }
-                    }
+                    bool removed = RemoveBlock(worldSid);
+                    if (RemoveBlock(interSid)) removed = true;
                     if (removed) Persist(handle, AccessControlSections.Access);
                     return removed;
                 }
@@ -8380,10 +10328,19 @@ namespace ZeroHook
         // and its DACL grants no write/modify/take-ownership rights to any non-admin principal.
         public static bool TestPathAdminOwnedOnly(string path)
         {
-            if (string.IsNullOrWhiteSpace(path)) return false;
+            return AdminOnlyState(path) == 3;
+        }
+
+        // Who can change a file or folder: 1 when administrators, SYSTEM or Windows' installer own it, plus 2 when its
+        // permissions let nobody else change it. An owner can always change the permissions too, so only 3 is safe from every
+        // other program. -2 when Windows refuses even to show its permissions: administrators' own files never do that. -1 when
+        // it can't be told: not there, a link, or really somewhere else.
+        public static int AdminOnlyState(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return -1;
             string full;
-            try { full = Path.GetFullPath(path); } catch { return false; }
-            if (!IsLocalDrivePath(full)) return false;
+            try { full = Path.GetFullPath(path); } catch { return -1; }
+            if (!IsLocalDrivePath(full)) return -1;
             try
             {
                 using (SafeFileHandle h = CreateFileW(
@@ -8395,22 +10352,22 @@ namespace ZeroHook
                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
                     IntPtr.Zero))
                 {
-                    if (h.IsInvalid) return false;
+                    if (h.IsInvalid) return Marshal.GetLastWin32Error() == 5 ? -2 : -1; // ERROR_ACCESS_DENIED
                     BY_HANDLE_FILE_INFORMATION fi;
-                    if (!GetFileInformationByHandle(h, out fi)) return false;
-                    if ((fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+                    if (!GetFileInformationByHandle(h, out fi)) return -1;
+                    if ((fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return -1;
                     string finalPath = GetFinalPathClean(h).TrimEnd('\\');
                     string expectedFull = ExpandShortPath(full).TrimEnd('\\');
                     if (string.IsNullOrEmpty(finalPath) || !string.Equals(finalPath, expectedFull, StringComparison.OrdinalIgnoreCase))
-                        return false;
+                        return -1;
                     IntPtr pOwner, pDacl, pSd;
                     uint rc = GetSecurityInfo(h, 1, 1u | 4u, out pOwner, IntPtr.Zero, out pDacl, IntPtr.Zero, out pSd);
-                    if (rc != 0 || pSd == IntPtr.Zero) return false;
+                    if (rc != 0 || pSd == IntPtr.Zero) return -1;
                     byte[] sdBytes;
                     try
                     {
                         uint len = GetSecurityDescriptorLength(pSd);
-                        if (len == 0 || len > 1048576u) return false;
+                        if (len == 0 || len > 1048576u) return -1;
                         sdBytes = new byte[len];
                         Marshal.Copy(pSd, sdBytes, 0, (int)len);
                     }
@@ -8419,8 +10376,8 @@ namespace ZeroHook
                         LocalFree(pSd);
                     }
                     RawSecurityDescriptor rsd = new RawSecurityDescriptor(sdBytes, 0);
-                    if (rsd.Owner == null || !IsAdminOrSystemSid(rsd.Owner.Value)) return false;
-                    if (rsd.DiscretionaryAcl == null) return false;
+                    int state = (rsd.Owner != null && IsAdminOrSystemSid(rsd.Owner.Value)) ? 1 : 0;
+                    if (rsd.DiscretionaryAcl == null) return state;
                     const int WriteBits = 0x00000002 | 0x00000004 | 0x00000010 | 0x00000040 | 0x00000100 |
                                           0x00010000 | 0x00040000 | 0x00080000 | 0x10000000 | 0x40000000;
                     for (int i = 0; i < rsd.DiscretionaryAcl.Count; i++)
@@ -8430,22 +10387,398 @@ namespace ZeroHook
                             ace.AceType == AceType.AccessAllowedCallback || ace.AceType == AceType.AccessAllowedCallbackObject)
                         {
                             KnownAce ka = ace as KnownAce;
-                            if (ka == null || ka.SecurityIdentifier == null) return false;
+                            if (ka == null || ka.SecurityIdentifier == null) return state;
                             // Standard Windows admin directories (Program Files, System32) carry an InheritOnly
                             // CREATOR OWNER (S-1-3-0) GenericAll ACE that grants no direct access to this object.
                             if ((ace.AceFlags & AceFlags.InheritOnly) != 0 && ka.SecurityIdentifier.Value == "S-1-3-0")
                                 continue;
                             if (!IsAdminOrSystemSid(ka.SecurityIdentifier.Value) && (ka.AccessMask & WriteBits) != 0)
-                                return false;
+                                return state;
                         }
                     }
-                    return true;
+                    return state | 2;
                 }
             }
             catch
             {
-                return false;
+                return -1;
             }
+        }
+
+        // The content of a plain file in a folder that other programs can write to, read through the one handle that was
+        // checked, so nothing can take the file's place in between: no link, only one name, and really where it was asked for.
+        // null when it isn't there, isn't such a file or is larger than maxBytes.
+        public static byte[] ReadPlainFile(string path, string rootFolder, int maxBytes)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(rootFolder)) return null;
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (!IsLocalDrivePath(full)) return null;
+                using (SafeFileHandle h = CreateFileW(
+                    ToExtendedPath(full),
+                    0x80000000u, // GENERIC_READ
+                    0x00000001u, // FILE_SHARE_READ
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT,
+                    IntPtr.Zero))
+                {
+                    if (h.IsInvalid) return null;
+                    BY_HANDLE_FILE_INFORMATION fi;
+                    if (!GetFileInformationByHandle(h, out fi)) return null;
+                    if ((fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 || fi.nNumberOfLinks > 1u) return null;
+                    if (fi.nFileSizeHigh != 0 || fi.nFileSizeLow > (uint)maxBytes) return null;
+                    string finalPath = GetFinalPathClean(h);
+                    string root = ExpandShortPath(rootFolder).TrimEnd('\\') + "\\";
+                    if (string.IsNullOrEmpty(finalPath) || !finalPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+                    if (!string.Equals(finalPath, ExpandShortPath(full), StringComparison.OrdinalIgnoreCase)) return null;
+                    byte[] data = new byte[(int)fi.nFileSizeLow];
+                    using (FileStream fs = new FileStream(h, FileAccess.Read, 4096, false))
+                    {
+                        int at = 0;
+                        while (at < data.Length)
+                        {
+                            int n = fs.Read(data, at, data.Length - at);
+                            if (n <= 0) return null;
+                            at += n;
+                        }
+                    }
+                    return data;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // True when everything directly in a folder belongs to Administrators, SYSTEM or TrustedInstaller, nobody else may
+        // change it, and none of it is a link. Also true for an empty folder.
+        public static bool AllEntriesAdminOnly(string folder)
+        {
+            foreach (string entry in Directory.GetFileSystemEntries(folder))
+            {
+                if (!TestPathAdminOwnedOnly(entry)) return false;
+            }
+            return true;
+        }
+
+        // One level of a folder that ZeroHook secures: removes the links directly in it (the link itself, never what it points
+        // to; nothing ZeroHook keeps there is a link) and returns the real folders in it. Throws when a link stays.
+        public static string[] RemoveLinksAndListFolders(string folder)
+        {
+            List<string> folders = new List<string>();
+            foreach (FileSystemInfo entry in new DirectoryInfo(folder).GetFileSystemInfos())
+            {
+                bool isFolder = (entry.Attributes & FileAttributes.Directory) != 0;
+                if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                {
+                    if (isFolder) folders.Add(entry.FullName);
+                }
+                else if (isFolder) Directory.Delete(entry.FullName, false);
+                else File.Delete(entry.FullName);
+            }
+            return folders.ToArray();
+        }
+
+        // Puts a copy of the running program (OwnProgram.Open in the launcher) in place as a whole: when copying fails half-way
+        // (a full drive, a stick pulled out), the file from before is still there as it was. It also stays, and this throws,
+        // while it is running or open.
+        public static void CopyFileWhole(Stream from, string to)
+        {
+            if (from == null) throw new IOException("The ZeroHook.exe that is running can't be read, or it was moved while it started. Close ZeroHook and open it again.");
+            string part = to + ".new";
+            try
+            {
+                using (from)
+                using (FileStream fs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None)) from.CopyTo(fs);
+                PutFileInPlace(part, to);
+            }
+            finally
+            {
+                try { if (File.Exists(part)) File.Delete(part); } catch { }
+            }
+        }
+
+        // The second half of it, for a file that lies next to its place already. Not with File.Replace: that also replaces a
+        // running program, whose old file stays behind under another name, and hands the old file's internet mark on. The old
+        // file is there until the new one takes its place in one step, also when that never works or the power goes.
+        public static void PutFileInPlace(string part, string to)
+        {
+            File.SetAttributes(part, FileAttributes.Normal);
+            try
+            {
+                FileSecurity security = new FileSecurity();
+                security.SetOwner(new SecurityIdentifier("S-1-5-32-544"));
+                File.SetAccessControl(part, security);
+            }
+            catch { }
+            using (FileStream fs = new FileStream(part, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) fs.Flush(true);
+            if (File.Exists(to))
+            {
+                File.SetAttributes(to, FileAttributes.Normal);
+                using (new FileStream(to, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            }
+            // An antivirus that has just opened one of the two can hold it for a moment longer
+            for (int i = 1; ; i++)
+            {
+                if (MoveFileExW(ToExtendedPath(Path.GetFullPath(part)), ToExtendedPath(Path.GetFullPath(to)), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
+                int err = Marshal.GetLastWin32Error();
+                if (i >= 20) throw new Win32Exception(err);
+                System.Threading.Thread.Sleep(50);
+            }
+        }
+
+        // Writes a plain file in a folder that other programs can write to, through the one handle that was checked, as
+        // ReadPlainFile reads one: no link, only one name, and really where it was asked for. expected: the content the caller
+        // looked at; when another program has changed the file since, nothing is written. null: there is no such file yet.
+        // Returns the new content's SHA-256.
+        public static string WritePlainFile(string path, string rootFolder, byte[] expected, byte[] data)
+        {
+            return PutBackPlainFile(path, rootFolder, expected, data, DateTime.MinValue, (FileAttributes)0);
+        }
+
+        // The same for a file that is put back: with the time it was last changed and its attributes from before (0: as they are)
+        public static string PutBackPlainFile(string path, string rootFolder, byte[] expected, byte[] data, DateTime changedUtc, FileAttributes attributes)
+        {
+            string full = Path.GetFullPath(path);
+            if (data == null || string.IsNullOrWhiteSpace(rootFolder) || !IsLocalDrivePath(full)) throw new IOException("This file can't be written safely.");
+            bool isNew = expected == null;
+            using (SafeFileHandle h = CreateFileW(
+                ToExtendedPath(full),
+                0x80000000u | 0x40000000u | (isNew ? DELETE : 0u), // GENERIC_READ, GENERIC_WRITE
+                0x00000001u, // FILE_SHARE_READ
+                IntPtr.Zero,
+                isNew ? 1u : OPEN_EXISTING, // CREATE_NEW
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero))
+            {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                bool written = false;
+                try
+                {
+                    BY_HANDLE_FILE_INFORMATION fi;
+                    string root = ExpandShortPath(rootFolder).TrimEnd('\\') + "\\";
+                    string finalPath = GetFinalPathClean(h);
+                    if (!GetFileInformationByHandle(h, out fi) || (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+                        fi.nNumberOfLinks > 1u || string.IsNullOrEmpty(finalPath) || !finalPath.StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(finalPath, ExpandShortPath(full), StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("The file is a link or was moved, so it was left alone.");
+                    FileStream fs = new FileStream(h, FileAccess.ReadWrite, 4096, false);
+                    if (!isNew)
+                    {
+                        bool same = fs.Length == expected.Length;
+                        byte[] now = new byte[same ? expected.Length : 0];
+                        for (int at = 0; same && at < now.Length; )
+                        {
+                            int n = fs.Read(now, at, now.Length - at);
+                            if (n <= 0) same = false;
+                            at += n;
+                        }
+                        for (int i = 0; same && i < now.Length; i++) same = now[i] == expected[i];
+                        if (!same) throw new IOException("Another program changed the file at this moment.");
+                    }
+                    fs.Position = 0;
+                    fs.Write(data, 0, data.Length);
+                    fs.SetLength(data.Length);
+                    fs.Flush(true);
+                    if (changedUtc > DateTime.MinValue)
+                    {
+                        FILE_BASIC_INFO bi = new FILE_BASIC_INFO();
+                        bi.LastWriteTime = changedUtc.ToFileTimeUtc();
+                        bi.FileAttributes = (uint)attributes;
+                        SetFileInformationByHandle(h, 0, ref bi, (uint)Marshal.SizeOf(typeof(FILE_BASIC_INFO)));
+                    }
+                    written = true;
+                }
+                finally
+                {
+                    if (isNew && !written) MarkDeleteOnHandle(h, true);
+                }
+            }
+            return Sha256Hex(data);
+        }
+
+        // Deletes a plain file from a folder that other programs can write to, through the one handle that was checked, as
+        // ReadPlainFile reads one. expected: the content the caller has kept; a file that was changed since stays.
+        public static void DeletePlainFile(string path, string rootFolder, byte[] expected)
+        {
+            string full = Path.GetFullPath(path);
+            if (expected == null || string.IsNullOrWhiteSpace(rootFolder) || !IsLocalDrivePath(full)) throw new IOException("This file can't be deleted safely.");
+            using (SafeFileHandle h = CreateFileW(
+                ToExtendedPath(full),
+                0x80000000u | DELETE | FILE_WRITE_ATTRIBUTES, // GENERIC_READ
+                0x00000001u, // FILE_SHARE_READ
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero))
+            {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                BY_HANDLE_FILE_INFORMATION fi;
+                string root = ExpandShortPath(rootFolder).TrimEnd('\\') + "\\";
+                string finalPath = GetFinalPathClean(h);
+                if (!GetFileInformationByHandle(h, out fi) || (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+                    fi.nNumberOfLinks > 1u || string.IsNullOrEmpty(finalPath) || !finalPath.StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(finalPath, ExpandShortPath(full), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The file is a link or was moved, so it was left alone.");
+                using (FileStream fs = new FileStream(h, FileAccess.Read, 4096, false))
+                {
+                    bool same = fs.Length == expected.Length;
+                    for (int i = 0; same && i < expected.Length; i++) same = fs.ReadByte() == expected[i];
+                    if (!same) throw new IOException("Another program changed the file at this moment.");
+                    ClearReadOnlyOnHandle(h, fi.dwFileAttributes);
+                    if (!MarkDeleteOnHandle(h, true)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+            }
+        }
+
+        // Whether the open handle is a plain file with one name only, really where it was asked for, below rootFolder
+        static bool IsPlainFileAt(SafeFileHandle h, string full, string rootFolder, out BY_HANDLE_FILE_INFORMATION fi)
+        {
+            string finalPath = GetFinalPathClean(h);
+            return GetFileInformationByHandle(h, out fi) && (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 && fi.nNumberOfLinks <= 1u &&
+                !string.IsNullOrEmpty(finalPath) && finalPath.StartsWith(ExpandShortPath(rootFolder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(finalPath, ExpandShortPath(full), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Gives a plain file in a folder that other programs can write to the Read-Only mark, or takes it away, through the one
+        // handle that was checked, as ReadPlainFile reads one. Its other attributes stay.
+        public static void SetPlainFileReadOnly(string path, string rootFolder, bool readOnly)
+        {
+            string full = Path.GetFullPath(path);
+            if (string.IsNullOrWhiteSpace(rootFolder) || !IsLocalDrivePath(full)) throw new IOException("This file can't be changed safely.");
+            using (SafeFileHandle h = CreateFileW(ToExtendedPath(full), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
+            {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                BY_HANDLE_FILE_INFORMATION fi;
+                if (!IsPlainFileAt(h, full, rootFolder, out fi)) throw new IOException("The file is a link or was moved, so it was left alone.");
+                bool done = true;
+                if (!readOnly) done = ClearReadOnlyOnHandle(h, fi.dwFileAttributes);
+                else if ((fi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) == 0)
+                {
+                    FILE_BASIC_INFO bi = new FILE_BASIC_INFO();
+                    bi.FileAttributes = (fi.dwFileAttributes & ~0x00000080u) | FILE_ATTRIBUTE_READONLY; // without FILE_ATTRIBUTE_NORMAL
+                    done = SetFileInformationByHandle(h, 0, ref bi, (uint)Marshal.SizeOf(typeof(FILE_BASIC_INFO)));
+                }
+                if (!done) throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+
+        // Writes over a plain file that another program has open right now, as far as that program lets others write to it,
+        // through the handle that was checked. What was in it doesn't matter.
+        public static void OverwritePlainFile(string path, string rootFolder, byte[] data)
+        {
+            string full = Path.GetFullPath(path);
+            if (data == null || string.IsNullOrWhiteSpace(rootFolder) || !IsLocalDrivePath(full)) throw new IOException("This file can't be written safely.");
+            using (SafeFileHandle h = CreateFileW(ToExtendedPath(full), 0x80000000u | 0x40000000u, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) // GENERIC_READ, GENERIC_WRITE
+            {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                BY_HANDLE_FILE_INFORMATION fi;
+                if (!IsPlainFileAt(h, full, rootFolder, out fi)) throw new IOException("The file is a link or was moved, so it was left alone.");
+                FileStream fs = new FileStream(h, FileAccess.ReadWrite, 4096, false);
+                fs.Write(data, 0, data.Length);
+                fs.SetLength(data.Length);
+                fs.Flush(true);
+            }
+        }
+
+        // Gives an open file another name, in place of the file that has it now
+        static bool RenameOnHandle(SafeFileHandle h, string to)
+        {
+            // FILE_RENAME_INFO: replace, a folder's handle (none), the name's length in bytes, the name
+            byte[] name = Encoding.Unicode.GetBytes(ToExtendedPath(to));
+            int at = IntPtr.Size * 2 + 4;
+            byte[] info = new byte[at + name.Length + 2];
+            info[0] = 1;
+            BitConverter.GetBytes(name.Length).CopyTo(info, IntPtr.Size * 2);
+            name.CopyTo(info, at);
+            return SetFileInformationByHandle(h, 3, info, (uint)info.Length);
+        }
+
+        // Like WritePlainFile over a file that is there, but in one step: a program that opens it finds the old file or the
+        // whole new one. The new one is made next to it and stays open until it has the old one's place. For as long as it is
+        // open, Windows lets nobody rename the folder or put a link there. It takes over the old file's permissions,
+        // attributes and time of creation. A file that can't be replaced, because a program has it open, is written over.
+        public static void ReplacePlainFile(string path, string rootFolder, byte[] expected, byte[] data)
+        {
+            string full = Path.GetFullPath(path);
+            if (expected == null || data == null || string.IsNullOrWhiteSpace(rootFolder) || !IsLocalDrivePath(full)) throw new IOException("This file can't be written safely.");
+            BY_HANDLE_FILE_INFORMATION old, fi;
+            FileSecurity rights = new FileSecurity();
+            using (SafeFileHandle h = CreateFileW(ToExtendedPath(full), 0x80000000u, 0x00000001u, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) // GENERIC_READ, FILE_SHARE_READ
+            {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!IsPlainFileAt(h, full, rootFolder, out old)) throw new IOException("The file is a link or was moved, so it was left alone.");
+                if ((old.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0) throw new IOException("The file is write-protected.");
+                using (FileStream fs = new FileStream(h, FileAccess.Read, 4096, false))
+                {
+                    bool same = fs.Length == expected.Length;
+                    for (int i = 0; same && i < expected.Length; i++) same = fs.ReadByte() == expected[i];
+                    if (!same) throw new IOException("Another program changed the file at this moment.");
+                    IntPtr pOwner, pDacl, pSd;
+                    uint rc = GetSecurityInfo(h, 1, 4u, out pOwner, IntPtr.Zero, out pDacl, IntPtr.Zero, out pSd);
+                    if (rc != 0 || pSd == IntPtr.Zero) throw new Win32Exception((int)rc);
+                    try
+                    {
+                        byte[] sd = new byte[GetSecurityDescriptorLength(pSd)];
+                        Marshal.Copy(pSd, sd, 0, sd.Length);
+                        rights.SetSecurityDescriptorBinaryForm(sd, AccessControlSections.Access);
+                    }
+                    finally
+                    {
+                        LocalFree(pSd);
+                    }
+                }
+            }
+            string part = full + ".zh." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+            using (SafeFileHandle h = CreateFileW(ToExtendedPath(part), 0x80000000u | 0x40000000u | DELETE | WRITE_DAC, 0u, IntPtr.Zero, 1u, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) // CREATE_NEW
+            {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                bool placed = false;
+                try
+                {
+                    if (!IsPlainFileAt(h, part, rootFolder, out fi)) throw new IOException("The file is a link or was moved, so it was left alone.");
+                    FileStream fs = new FileStream(h, FileAccess.ReadWrite, 4096, false);
+                    fs.Write(data, 0, data.Length);
+                    fs.Flush(true);
+                    fs.SetAccessControl(rights);
+                    FILE_BASIC_INFO bi = new FILE_BASIC_INFO();
+                    bi.CreationTime = ((long)old.ftCreationTimeHigh << 32) | old.ftCreationTimeLow;
+                    bi.FileAttributes = old.dwFileAttributes;
+                    SetFileInformationByHandle(h, 0, ref bi, (uint)Marshal.SizeOf(typeof(FILE_BASIC_INFO)));
+                    for (int i = 1; !placed && i <= 3; i++)
+                    {
+                        placed = RenameOnHandle(h, full);
+                        if (!placed) System.Threading.Thread.Sleep(40);
+                    }
+                }
+                finally
+                {
+                    if (!placed) MarkDeleteOnHandle(h, true);
+                }
+                if (placed) return;
+            }
+            WritePlainFile(path, rootFolder, expected, data);
+        }
+
+        // As Get-FileSha256Hex writes it
+        public static string Sha256Hex(byte[] data)
+        {
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+        }
+
+        // What File.WriteAllText would write: the encoding's mark at the start, when it has one, and the text
+        public static byte[] TextBytes(string text, Encoding encoding)
+        {
+            byte[] mark = encoding.GetPreamble();
+            byte[] body = encoding.GetBytes(text ?? "");
+            byte[] all = new byte[mark.Length + body.Length];
+            Buffer.BlockCopy(mark, 0, all, 0, mark.Length);
+            Buffer.BlockCopy(body, 0, all, mark.Length, body.Length);
+            return all;
         }
 
         // Verifies on an open FILE_FLAG_OPEN_REPARSE_POINT handle that path is a regular non-reparse file,
@@ -9323,6 +11656,22 @@ namespace ZeroHook
             return found.ToArray();
         }
 
+        // The same list from the registry, where Windows keeps it: PowerEnumerate gets slower with every entry, and
+        // the CPU has almost a hundred. Asks Windows when the registry gives none.
+        static Guid[] SettingsListed(Guid group)
+        {
+            List<Guid> found = new List<Guid>();
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\Power\\PowerSettings\\" + group, false))
+                {
+                    if (k != null) foreach (string name in k.GetSubKeyNames()) { Guid g; if (Guid.TryParse(name, out g)) found.Add(g); }
+                }
+            }
+            catch { found.Clear(); }
+            return found.Count > 0 ? found.ToArray() : SettingsOf(group);
+        }
+
         // A setting's number on a plan, and the one that Windows and the CPU's maker have for a type of plan on this PC
         // (the type is named by the GUID of Windows' own plan, or of its power mode)
         public static long Value(Guid plan, Guid group, Guid setting) { uint v; return PowerReadACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out v) == 0 ? (long)v : -1L; }
@@ -9336,20 +11685,30 @@ namespace ZeroHook
 
         // The number that counts with this power mode (Guid.Empty: the mode "Balanced", which changes nothing). A mode has
         // numbers of its own for a few settings only, such as "Best performance" for two of the CPU's; they count more
-        // than the plan's, also when the plan was changed by hand.
+        // than the plan's, also when the plan was changed by hand. A mode's own number can be changed like a plan's, and
+        // Windows uses the changed one, so that is what is read; the shipped one only when there is no answer.
         public static long ValueInMode(Guid plan, Guid mode, Guid group, Guid setting)
         {
             long own = Value(plan, group, setting);
             if (own < 0 || mode == Guid.Empty || !ModeHas(mode, group, setting) || !UsesMode(plan)) return own;
-            long over = DefaultValue(mode, group, setting);
+            long over = Value(mode, group, setting);
+            if (over < 0) over = DefaultValue(mode, group, setting);
             return over >= 0 ? over : own;
         }
+        // Whether a mode has a number of its own for mains power: one that somebody set, or a shipped one. Windows itself
+        // doesn't say so: asked about any other setting, it answers with Balanced's number.
         static bool ModeHas(Guid mode, Guid group, Guid setting)
+        {
+            const string At = "SYSTEM\\CurrentControlSet\\Control\\Power\\";
+            return HasNumber(At + "User\\PowerSchemes\\" + mode + "\\" + group + "\\" + setting)
+                || HasNumber(At + "PowerSettings\\" + group + "\\" + setting + "\\DefaultPowerSchemeValues\\" + mode);
+        }
+        static bool HasNumber(string at)
         {
             try
             {
-                string at = "SYSTEM\\CurrentControlSet\\Control\\Power\\PowerSettings\\" + group + "\\" + setting + "\\DefaultPowerSchemeValues\\" + mode;
-                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(at, false)) { return k != null; }
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(at, false))
+                    return k != null && (k.GetValue("ACSettingIndex") != null || k.GetValue("ProvAcSettingIndex") != null);
             }
             catch { return false; }
         }
@@ -9370,6 +11729,7 @@ namespace ZeroHook
         [StructLayout(LayoutKind.Sequential)] struct PowerStatus { public byte Line; public byte Battery; public byte Percent; public byte Saver; public uint LifeTime; public uint FullLifeTime; }
         [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetSystemPowerStatus(out PowerStatus status);
         public static bool SaverOn() { PowerStatus s; return GetSystemPowerStatus(out s) && s.Saver == 1; }
+        public static bool OnBattery() { PowerStatus s; return GetSystemPowerStatus(out s) && s.Line == 0; }
 
         // Whether a company policy lets a user choose another plan (0: yes) and make one
         public static int MayChoose() { return (int)PowerSettingAccessCheck(19, IntPtr.Zero); }
@@ -9381,7 +11741,7 @@ namespace ZeroHook
         public static PowerPlanValue[] Wanted()
         {
             List<PowerPlanValue> list = new List<PowerPlanValue>();
-            foreach (Guid s in SettingsOf(CpuGroup))
+            foreach (Guid s in SettingsListed(CpuGroup))
             {
                 long v;
                 if (Array.IndexOf(LowestClock, s) >= 0) v = 100;
@@ -9486,6 +11846,7 @@ namespace ZeroHook
     {
         public int Used;         // % of the life it is rated for; can go past 100
         public int Spare;        // % of its spare blocks that are left
+        public int Warning;      // its critical warning bits: 1 spare below its limit, 4 less reliable, 8 read-only
         public int Celsius;
         public double Hours;     // switched on
         public double Written;   // bytes in its life
@@ -9662,6 +12023,7 @@ namespace ZeroHook
                 {
                     Celsius = BitConverter.ToUInt16(b, At + 1) - 273,
                     Spare = b[At + 3],
+                    Warning = b[At],
                     Used = b[At + 5],
                     Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
                     Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
@@ -9893,3 +12255,3550 @@ namespace ZeroHook
         }
     }
 }
+
+// --- 20. ProgramUseNative (what each program did during a check: disk, page faults, thread switches) ---
+namespace ZeroHook
+{
+    // What a program did between two looks, all its processes together
+    public sealed class ProgramUse
+    {
+        public string Name;     // steam.exe; "Windows (System)" for process 4
+        public double ReadMB;   // read from the drives
+        public double Faults;   // times it had to wait for memory that was on the disk (hard page faults)
+        public double Wakes;    // how often Windows switched to one of its threads, per second
+    }
+
+    // Windows' own counters of every process, looked at before and after a check: nothing runs in between. Read-only.
+    // The kernel trace can't tell who reads: Windows' own threads do most of the reading for the programs.
+    public sealed class ProgramUseSnap
+    {
+        [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int infoClass, IntPtr info, int length, out int needed);
+
+        sealed class Proc { public int Pid; public string Name; public ulong Read; public uint Faults; public ulong Wakes; }
+
+        public bool Ok;
+        public string Error = "";
+        long tick;
+        // The key is the process' number and its start: Windows uses a number again once it is free
+        readonly Dictionary<string, Proc> all = new Dictionary<string, Proc>();
+
+        public ProgramUseSnap()
+        {
+            if (IntPtr.Size != 8) { Error = "not a 64-bit process"; return; }
+            int size = 2 << 20;
+            for (int turn = 0; turn < 4; turn++)
+            {
+                IntPtr p = Marshal.AllocHGlobal(size);
+                try
+                {
+                    int needed;
+                    tick = Stopwatch.GetTimestamp();
+                    int status = NtQuerySystemInformation(148, p, size, out needed);
+                    if (status == 0) { Parse(p, size); Ok = all.Count > 0; Error = Ok ? "" : "no processes"; return; }
+                    Error = "0x" + status.ToString("X8");
+                    if (status != unchecked((int)0xC0000004) || size >= (64 << 20)) return;  // anything but "too small"
+                    size = Math.Max(needed + (512 << 10), size * 2);
+                }
+                finally { Marshal.FreeHGlobal(p); }
+            }
+        }
+
+        // SystemFullProcessInformation (148): each process has an entry (256 bytes), its threads (136 bytes each), its disk
+        // counters (40 bytes) and how often its threads were switched to, also the ones that have ended since
+        void Parse(IntPtr info, int size)
+        {
+            byte[] b = new byte[size];
+            Marshal.Copy(info, b, 0, size);
+            long start = info.ToInt64();
+            int at = 0;
+            while (at + 256 <= size)
+            {
+                int next = BitConverter.ToInt32(b, at), threads = BitConverter.ToInt32(b, at + 4), bytes = BitConverter.ToUInt16(b, at + 56);
+                long name = BitConverter.ToInt64(b, at + 64) - start, disk = at + 256 + (long)threads * 136;
+                if (threads < 0 || disk + 48 > size) break;
+                long pid = BitConverter.ToInt64(b, at + 80);
+                if (pid != 0)
+                {
+                    Proc q = new Proc();
+                    string image = bytes > 0 && name >= 0 && name + bytes <= size ? Encoding.Unicode.GetString(b, (int)name, bytes) : "";
+                    image = pid == 4 ? "Windows (System)" : image.Substring(image.LastIndexOf('\\') + 1);
+                    q.Pid = (int)pid;
+                    q.Name = image.Length > 64 ? image.Substring(0, 64) : image;
+                    q.Faults = BitConverter.ToUInt32(b, at + 16);
+                    q.Read = BitConverter.ToUInt64(b, (int)disk);
+                    q.Wakes = BitConverter.ToUInt64(b, (int)disk + 40);
+                    all[pid + "|" + BitConverter.ToInt64(b, at + 32)] = q;
+                }
+                if (next <= 0) break;
+                at += next;
+            }
+        }
+
+        // Seconds from an earlier look to this one, 0 without one
+        public double SecondsSince(ProgramUseSnap a)
+        {
+            return a == null || !a.Ok || !Ok || tick <= a.tick ? 0.0 : (tick - a.tick) / (double)Stopwatch.Frequency;
+        }
+
+        // What the programs did between two looks, the one that read the most first. Without: a process that is left out
+        // (the check's own), 0 for none. A program that closed in between is missing, one that was started counts from
+        // its start.
+        public static ProgramUse[] Diff(ProgramUseSnap a, ProgramUseSnap b, int without)
+        {
+            return Diff(a, b, without, null);
+        }
+
+        // Services: the names for svchost.exe by process (ZhServiceHost.Now), null for none
+        public static ProgramUse[] Diff(ProgramUseSnap a, ProgramUseSnap b, int without, Dictionary<int, string> services)
+        {
+            double secs = b == null ? 0.0 : b.SecondsSince(a);
+            if (secs <= 0.0) return new ProgramUse[0];
+            Dictionary<string, ProgramUse> by = new Dictionary<string, ProgramUse>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, Proc> kv in b.all)
+            {
+                Proc now = kv.Value, had;
+                if (now.Name.Length == 0 || now.Pid == without) continue;
+                a.all.TryGetValue(kv.Key, out had);
+                ProgramUse u;
+                string name = now.Name, service;
+                if (services != null && name.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) && services.TryGetValue(now.Pid, out service)) name = service;
+                if (!by.TryGetValue(name, out u)) { u = new ProgramUse(); u.Name = name; by[name] = u; }
+                u.ReadMB += (now.Read - (had == null ? 0UL : Math.Min(had.Read, now.Read))) / 1048576.0;
+                u.Faults += unchecked(now.Faults - (had == null ? 0U : had.Faults));
+                u.Wakes += (now.Wakes - (had == null ? 0UL : Math.Min(had.Wakes, now.Wakes))) / secs;
+            }
+            List<ProgramUse> l = new List<ProgramUse>(by.Values);
+            l.Sort(delegate(ProgramUse x, ProgramUse y) { int c = y.ReadMB.CompareTo(x.ReadMB); return c != 0 ? c : string.CompareOrdinal(x.Name, y.Name); });
+            return l.ToArray();
+        }
+    }
+}
+
+// --- 18. DpcWatchNative (the CPU's speed, programs on the graphics card and USB drop-outs during a check) ---
+namespace ZeroHook.DpcWatch
+{
+    // One program's time on one engine of a graphics card while a check measured
+    public sealed class ZhGpuUse
+    {
+        public int Pid;
+        // The program's full path, "" when Windows didn't give it, "*" when the program had closed by then. It can hold the
+        // account's name: a report gets the file name.
+        public string Path = "";
+        // The graphics card (0x00000000_0x0000ABCD_phys_0) and its engine: 3D, Compute_0, Copy, VideoDecode...
+        public string Adapter = "";
+        public int Engine;
+        public string EngineType = "";
+        // Share of the measured time in percent
+        public double AvgPct;
+    }
+
+    public sealed class ZhUsageResult
+    {
+        // GpuOk: Gpu has the programs' times on the graphics card. GpuError: why it has none, for the log.
+        public bool GpuOk;
+        public string GpuError = "";
+        public ZhGpuUse[] Gpu = new ZhGpuUse[0];
+        // How fast the CPU ran while it worked, in percent of its base speed over the measured time (-1: unknown): all cores
+        // together, and the fastest one
+        public double CpuSpeedPct = -1.0;
+        public double CpuFastestPct = -1.0;
+        // CpuOk: Windows said how fast the CPU may run. In how many of the samples that was below 100%, their share, and the
+        // middle one of those limits.
+        public bool CpuOk;
+        public int CpuSamples;
+        public int CpuLimitedSamples;
+        public double CpuLimitedShare;
+        public double CpuLimitPct = 100.0;
+        // Windows' reasons for a limit, seen meanwhile. What they mean isn't documented for this counter: for the log only.
+        public int CpuLimitFlags;
+        public int Samples;
+        public double Seconds;
+    }
+
+    // Reads two of Windows' performance counter sets while a check measures: how fast the CPU ran and may run (Processor
+    // Information), and with a game each program's time on the graphics card (GPU Engine). All averages come from running
+    // totals, so a sample every few seconds is enough. One thread opens the counters, reads them and closes them; the methods
+    // only tell it what to do. So each of them can be called from any thread, at any time and more than once, nothing starts
+    // again after Stop or Dispose, and a check only has to dispose this, however it ends.
+    public sealed class ZhUsageSampler : IDisposable
+    {
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        static extern uint PdhOpenQueryW(IntPtr source, IntPtr user, out IntPtr query);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr user, out IntPtr counter);
+        [DllImport("pdh.dll")]
+        static extern uint PdhCollectQueryData(IntPtr query);
+        [DllImport("pdh.dll")]
+        static extern uint PdhCloseQuery(IntPtr query);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        static extern uint PdhGetRawCounterArrayW(IntPtr counter, ref uint size, out uint count, IntPtr buffer);
+        [DllImport("pdh.dll")]
+        static extern uint PdhGetRawCounterValue(IntPtr counter, IntPtr type, out Raw value);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
+
+        // PDH_RAW_COUNTER: 40 bytes. In an array (PDH_RAW_COUNTER_ITEM_W, 48 bytes) the name's pointer comes before it.
+        [StructLayout(LayoutKind.Explicit, Size = 40)]
+        struct Raw
+        {
+            [FieldOffset(0)] public uint Status;
+            [FieldOffset(4)] public long Time;
+            [FieldOffset(16)] public long First;
+            [FieldOffset(24)] public long Second;
+            [FieldOffset(32)] public uint Multi;
+        }
+
+        // One program's engine: its running total at the last sample, and what came on top while it was measured (100 ns)
+        sealed class Engine
+        {
+            public int Pid, Index;
+            public string Type, Adapter;
+            public string Path;    // the program, once it was asked for
+            public long Last, Sum;
+        }
+
+        const uint MoreData = 0x800007D2u;
+        const int ItemSize = 48;
+        const uint MaxBuffer = 8u * 1024u * 1024u;
+        // Loaded, but the measurement never began: the counters aren't kept longer than this
+        const int IdleMs = 60000;
+
+        // What the callers and the thread tell each other
+        readonly object sync = new object();
+        Thread worker;
+        bool withGpu, ready, go, last, quit, done;
+        int everyMs;
+        long endAt;
+        ZhUsageResult result;
+        // Why Prepare gave false, for the log
+        public string Problem = "";
+
+        // From here on only the thread's
+        readonly Dictionary<string, Engine> engines = new Dictionary<string, Engine>(1024, StringComparer.Ordinal);
+        // What programs had used whose number Windows gave to another one meanwhile
+        readonly List<Engine> gone = new List<Engine>();
+        readonly Dictionary<int, string> names = new Dictionary<int, string>();
+        readonly List<double> limits = new List<double>();
+        // Each core's two running totals at the last sample ("% Processor Performance" is the change of the first over the
+        // change of the second), and what came on top of each since the first sample
+        readonly Dictionary<string, long[]> cores = new Dictionary<string, long[]>(StringComparer.Ordinal);
+        IntPtr query, gpuTime, speed, limit, flags, buffer;
+        uint bufferSize;
+        long firstQpc, lastQpc, gpuFirst, gpuLast;
+        int samples, limitFlags;
+        string gpuError = "";
+
+        // Loads the counters. That takes over 0.1 s of CPU time, so it runs before the measurement. False when they aren't
+        // there after waitMs, or not at all (Problem).
+        public bool Prepare(bool gpu, int waitMs)
+        {
+            lock (sync)
+            {
+                if (worker == null && !last && !quit)
+                {
+                    withGpu = gpu;
+                    Thread t = new Thread(Run);
+                    t.IsBackground = true;
+                    t.Name = "ZeroHook usage";
+                    t.Start();
+                    worker = t;
+                    long until = After(waitMs);
+                    while (!ready && !done && !last && !quit && WaitUntil(until)) { }
+                    if (!ready)
+                    {
+                        // Nobody asks for it any more: it closes what it has opened
+                        quit = true;
+                        if (Problem.Length == 0) Problem = "no answer in time";
+                    }
+                }
+                return ready && !last && !quit;
+            }
+        }
+
+        // The first sample now, then one every so many seconds until Stop or Dispose, at the latest until atMostSeconds from now
+        public bool Start(int everySeconds, int atMostSeconds)
+        {
+            lock (sync)
+            {
+                if (!ready || go || last || quit) return false;
+                everyMs = 1000 * Math.Max(1, everySeconds);
+                endAt = After(1000.0 * Math.Max(1, atMostSeconds));
+                go = true;
+                Monitor.PulseAll(sync);
+                return true;
+            }
+        }
+
+        // Takes the last sample and gives the result; a second call gives the same one
+        public ZhUsageResult Stop() { return End(false, 2000); }
+
+        public void Dispose() { End(true, 1000); }
+
+        ZhUsageResult End(bool drop, int waitMs)
+        {
+            lock (sync)
+            {
+                if (drop) quit = true; else last = true;
+                Monitor.PulseAll(sync);
+                if (worker != null)
+                {
+                    long until = After(waitMs);
+                    while (!done && WaitUntil(until)) { }
+                }
+                if (result != null) return result;
+                ZhUsageResult none = new ZhUsageResult();
+                // Not done: still inside one of Windows' calls. When that comes back, the thread closes everything itself.
+                if (worker != null && !done) { quit = true; none.GpuError = "timeout"; }
+                else none.GpuError = Problem;
+                return none;
+            }
+        }
+
+        static long After(double ms) { return Stopwatch.GetTimestamp() + (long)(ms * Stopwatch.Frequency / 1000.0); }
+
+        // Lets sync go until somebody pulses it, at most until then. False when that time has come.
+        bool WaitUntil(long until)
+        {
+            double left = 1000.0 * (until - Stopwatch.GetTimestamp()) / Stopwatch.Frequency;
+            if (left <= 0.0) return false;
+            Monitor.Wait(sync, (int)Math.Ceiling(Math.Min(60000.0, left)));
+            return true;
+        }
+
+        void Run()
+        {
+            try
+            {
+                bool ok = Open();
+                lock (sync)
+                {
+                    ready = ok;
+                    Monitor.PulseAll(sync);
+                    long until = After(IdleMs);
+                    while (ready && !go && !last && !quit && WaitUntil(until)) { }
+                    // After this, Start gives false
+                    if (!ready || !go || quit) { ready = false; return; }
+                }
+                bool more = true;
+                while (more)
+                {
+                    Sample();
+                    long next = Math.Min(After(everyMs), endAt);
+                    lock (sync)
+                    {
+                        while (!last && !quit && WaitUntil(next)) { }
+                        if (quit) return;
+                        more = !last && Stopwatch.GetTimestamp() < endAt;
+                    }
+                }
+                Sample();
+                ZhUsageResult sum = Sum();
+                lock (sync) result = sum;
+            }
+            // An exception that leaves a thread would end the process
+            catch (Exception ex) { if (Problem.Length == 0) Problem = ex.GetType().Name; }
+            finally
+            {
+                if (query != IntPtr.Zero) PdhCloseQuery(query);
+                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+                query = buffer = IntPtr.Zero;
+                lock (sync) { ready = false; done = true; Monitor.PulseAll(sync); }
+            }
+        }
+
+        bool Open()
+        {
+            uint rc = PdhOpenQueryW(IntPtr.Zero, IntPtr.Zero, out query);
+            if (rc != 0u) { query = IntPtr.Zero; Problem = "query 0x" + rc.ToString("X8"); return false; }
+            speed = Add("\\Processor Information(*)\\% Processor Performance");
+            limit = Add("\\Processor Information(_Total)\\% Performance Limit");
+            flags = Add("\\Processor Information(_Total)\\Performance Limit Flags");
+            if (withGpu)
+            {
+                gpuTime = Add("\\GPU Engine(*)\\Running Time");
+                if (gpuTime == IntPtr.Zero) gpuError = Problem;
+            }
+            if (speed == IntPtr.Zero && limit == IntPtr.Zero && gpuTime == IntPtr.Zero) return false;
+            bufferSize = withGpu ? 262144u : 32768u;
+            buffer = Marshal.AllocHGlobal((int)bufferSize);
+            // The first collection sets the counters up; their values are read from Start's first sample on
+            PdhCollectQueryData(query);
+            return true;
+        }
+
+        // The names are English on every Windows
+        IntPtr Add(string path)
+        {
+            IntPtr counter;
+            uint rc = PdhAddEnglishCounterW(query, path, IntPtr.Zero, out counter);
+            if (rc == 0u) return counter;
+            Problem = "counter 0x" + rc.ToString("X8");
+            return IntPtr.Zero;
+        }
+
+        void Sample()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (PdhCollectQueryData(query) != 0u) return;
+            if (speed != IntPtr.Zero) ReadCores();
+            Raw r;
+            if (limit != IntPtr.Zero && PdhGetRawCounterValue(limit, IntPtr.Zero, out r) == 0u && r.Status <= 1u && r.First > 0L)
+            {
+                limits.Add(r.First);
+                Raw f;
+                if (r.First < 100L && flags != IntPtr.Zero && PdhGetRawCounterValue(flags, IntPtr.Zero, out f) == 0u && f.Status <= 1u) limitFlags |= (int)f.First;
+            }
+            if (gpuTime != IntPtr.Zero) ReadGpu(now);
+            if (samples == 0) firstQpc = now;
+            lastQpc = now;
+            samples++;
+        }
+
+        // One counter's values for all its instances into buffer, which grows when it is too small
+        uint ReadArray(IntPtr counter, out uint count)
+        {
+            uint size = bufferSize;
+            uint rc = PdhGetRawCounterArrayW(counter, ref size, out count, buffer);
+            if (rc != MoreData) return rc;
+            // How much it needs is only reliable when asked for with 0 (PdhGetRawCounterArray's documentation). That can be less
+            // than a moment ago, when a program has closed since.
+            size = 0u;
+            if (PdhGetRawCounterArrayW(counter, ref size, out count, IntPtr.Zero) != MoreData || size == 0u || size > MaxBuffer) { count = 0u; return MoreData; }
+            if (size + 65536u > bufferSize)
+            {
+                IntPtr bigger = Marshal.AllocHGlobal((int)(size + 65536u));
+                Marshal.FreeHGlobal(buffer);
+                buffer = bigger;
+                bufferSize = size + 65536u;
+            }
+            size = bufferSize;
+            return PdhGetRawCounterArrayW(counter, ref size, out count, buffer);
+        }
+
+        void ReadCores()
+        {
+            uint count;
+            if (ReadArray(speed, out count) != 0u) return;
+            long p = buffer.ToInt64();
+            for (uint i = 0; i < count; i++, p += ItemSize)
+            {
+                if ((uint)Marshal.ReadInt32(new IntPtr(p + 8L)) > 1u) continue;
+                string name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(new IntPtr(p)));
+                // Windows' own total of all cores is the average of their numbers, also of those that began again (AddCore)
+                if (name.IndexOf("_Total", StringComparison.Ordinal) >= 0) continue;
+                long a = Marshal.ReadInt64(new IntPtr(p + 24L)), b = Marshal.ReadInt64(new IntPtr(p + 32L));
+                long[] c;
+                if (cores.TryGetValue(name, out c)) AddCore(c, a, b);
+                else cores[name] = new long[] { a, b, 0L, 0L };
+            }
+        }
+
+        // A core's next sample: a and b are its two running totals now. The second one, the time it worked in 100 ns, has only
+        // 32 bits: it begins again after 7 minutes of work, so what came on top is added up from sample to sample.
+        public static void AddCore(long[] core, long a, long b)
+        {
+            long up = a - core[0], work = b - core[1];
+            if (work < 0L && b <= 0xFFFFFFFFL && core[1] <= 0xFFFFFFFFL) work += 0x100000000L;
+            core[0] = a;
+            core[1] = b;
+            // Anything else that goes back, or minutes of work between two samples: not the same total any more
+            if (up < 0L || work <= 0L || work > 0x7FFFFFFFL) return;
+            core[2] += up;
+            core[3] += work;
+        }
+
+        // The totals go on when a sample can't be read, so the next one also has what came on top until then
+        void ReadGpu(long now)
+        {
+            uint count;
+            uint rc = ReadArray(gpuTime, out count);
+            if (rc != 0u) { gpuError = "read 0x" + rc.ToString("X8"); return; }
+            // 100 ns since the last sample that could be read, 0 for the first one
+            long spanned = gpuLast > 0L ? (long)((now - gpuLast) * 10000000.0 / Stopwatch.Frequency) : 0L;
+            if (gpuFirst == 0L) gpuFirst = now;
+            gpuLast = now;
+            long p = buffer.ToInt64();
+            for (uint i = 0; i < count; i++, p += ItemSize)
+            {
+                if ((uint)Marshal.ReadInt32(new IntPtr(p + 8L)) > 1u) continue;
+                long value = Marshal.ReadInt64(new IntPtr(p + 24L));
+                string name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(new IntPtr(p)));
+                Engine e;
+                if (!engines.TryGetValue(name, out e))
+                {
+                    e = Parse(name);
+                    engines[name] = e;
+                    // New since the last sample: its time so far belongs to the check, when it can be from after that sample
+                    if (e != null) e.Last = (spanned > 0L && value <= spanned) ? 0L : value;
+                }
+                if (e == null) continue;
+                long d = value - e.Last;
+                // Smaller than before: the number belongs to another program now (Windows gives them out again). What was counted
+                // until then stays the old one's.
+                if (d < 0L)
+                {
+                    d = value;
+                    names.Remove(e.Pid);
+                    if (e.Sum > 0L)
+                    {
+                        Engine was = new Engine();
+                        was.Pid = e.Pid; was.Index = e.Index; was.Type = e.Type; was.Adapter = e.Adapter; was.Path = e.Path ?? "*"; was.Sum = e.Sum;
+                        gone.Add(was);
+                    }
+                    e.Sum = 0L;
+                    e.Path = null;
+                }
+                e.Last = value;
+                if (spanned <= 0L || d <= 0L) continue;
+                if (d > spanned) d = spanned;
+                e.Sum += d;
+                // The name is asked for while the program runs, and only for the few that use the card
+                if (e.Path == null && d >= spanned / 200L) e.Path = PathOf(e.Pid);
+            }
+        }
+
+        string PathOf(int pid)
+        {
+            string path;
+            if (!names.TryGetValue(pid, out path)) { path = NameOf(pid); names[pid] = path; }
+            return path;
+        }
+
+        // pid_1234_luid_0x00000000_0x0000ABCD_phys_0_eng_3_engtype_3D, the same on every Windows
+        static Engine Parse(string name)
+        {
+            int a = name.IndexOf("_luid_", StringComparison.Ordinal), b = name.IndexOf("_eng_", StringComparison.Ordinal), c = name.IndexOf("_engtype_", StringComparison.Ordinal);
+            if (!name.StartsWith("pid_", StringComparison.Ordinal) || a < 5 || b < a + 6 || c < b + 5) return null;
+            Engine e = new Engine();
+            if (!int.TryParse(name.Substring(4, a - 4), out e.Pid) || !int.TryParse(name.Substring(b + 5, c - b - 5), out e.Index)) return null;
+            e.Adapter = name.Substring(a + 6, b - a - 6);
+            string t = name.Substring(c + 9);
+            int hash = t.IndexOf('#');
+            e.Type = hash > 0 ? t.Substring(0, hash) : t;
+            return e;
+        }
+
+        // "" when Windows doesn't give it, "*" for a program that has closed
+        static string NameOf(int pid)
+        {
+            if (pid == 4 || pid == 0) return "System";
+            // PROCESS_QUERY_LIMITED_INFORMATION
+            IntPtr h = OpenProcess(0x1000u, false, pid);
+            if (h == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? "*" : "";
+            try
+            {
+                StringBuilder sb = new StringBuilder(1024);
+                uint n = 1024u;
+                return QueryFullProcessImageNameW(h, 0u, sb, ref n) ? sb.ToString() : "";
+            }
+            finally { CloseHandle(h); }
+        }
+
+        ZhUsageResult Sum()
+        {
+            ZhUsageResult res = new ZhUsageResult();
+            res.Samples = samples;
+            res.Seconds = (samples > 1) ? (lastQpc - firstQpc) / (double)Stopwatch.Frequency : 0.0;
+            // All cores together: each one counts as much as it worked
+            double up = 0.0, work = 0.0;
+            long most = 0L;
+            foreach (long[] c in cores.Values) most = Math.Max(most, c[3]);
+            foreach (long[] c in cores.Values)
+            {
+                if (c[2] <= 0L || c[3] <= 0L) continue;
+                up += c[2];
+                work += c[3];
+                // One that only woke up now and then says nothing about how fast the ones ran that did the work
+                if (c[3] >= most / 20L) res.CpuFastestPct = Math.Max(res.CpuFastestPct, (double)c[2] / c[3]);
+            }
+            if (work > 0.0) res.CpuSpeedPct = up / work;
+            if (limits.Count > 0)
+            {
+                List<double> low = new List<double>();
+                foreach (double x in limits) if (x < 100.0) low.Add(x);
+                res.CpuOk = true;
+                res.CpuSamples = limits.Count;
+                res.CpuLimitedSamples = low.Count;
+                res.CpuLimitedShare = low.Count / (double)limits.Count;
+                if (low.Count > 0) { low.Sort(); res.CpuLimitPct = low[low.Count / 2]; }
+                res.CpuLimitFlags = limitFlags;
+            }
+            // Their times need two samples that could be read
+            double gpuSec = (gpuLast - gpuFirst) / (double)Stopwatch.Frequency;
+            if (gpuTime == IntPtr.Zero || gpuSec <= 0.0) { res.GpuError = gpuError; return res; }
+            res.GpuOk = true;
+            List<ZhGpuUse> list = new List<ZhGpuUse>();
+            List<Engine> all = new List<Engine>(engines.Values);
+            all.AddRange(gone);
+            foreach (Engine e in all)
+            {
+                double avg = (e != null) ? 100.0 * (e.Sum / 10000000.0) / gpuSec : 0.0;
+                if (avg < 0.05) continue;
+                if (e.Path == null) e.Path = PathOf(e.Pid);
+                ZhGpuUse u = new ZhGpuUse();
+                u.Pid = e.Pid; u.Path = e.Path; u.Adapter = e.Adapter; u.Engine = e.Index; u.EngineType = e.Type; u.AvgPct = Math.Min(100.0, avg);
+                list.Add(u);
+            }
+            list.Sort(delegate(ZhGpuUse x, ZhGpuUse y) { return y.AvgPct.CompareTo(x.AvgPct); });
+            res.Gpu = list.ToArray();
+            return res;
+        }
+    }
+
+    // One USB device or hub that arrived or left while a check measured. Link is Windows' interface path: it contains the
+    // serial number, so it stays inside ZhDeviceWatch and never gets into a report or a log.
+    public sealed class ZhUsbEvent
+    {
+        public long Qpc;
+        public bool Arrived;
+        public bool Hub;
+        public string Link = "";
+    }
+
+    // A device that left and came back, and how often. A hub counts with everything on it, and has no name.
+    public sealed class ZhUsbDrop
+    {
+        public string Name = "";
+        public bool Hub;
+        public int Count;
+    }
+
+    // One moment at which Windows' list of USB devices changed: "drop" for both halves of a drop-out, else "in" or "out"
+    public sealed class ZhUsbMove
+    {
+        public long Qpc;
+        public string Kind = "";
+    }
+
+    public sealed class ZhUsbFound
+    {
+        public ZhUsbDrop[] Drops = new ZhUsbDrop[0];
+        public ZhUsbMove[] Moves = new ZhUsbMove[0];
+        // Moves that belong together (within a quarter second) as one: a hub's drop-out moves all its devices at once
+        public int Moments;
+        public double Seconds;
+        // Events that no longer had room in the list
+        public int Lost;
+    }
+
+    // Notes USB devices that arrive or leave, without polling: Windows calls OnEvent on a thread of its own pool. Start and Stop
+    // can be called from any thread and more than once; after Stop nothing starts again, and Stop takes a second at most.
+    public sealed class ZhDeviceWatch : IDisposable
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        delegate uint NotifyCallback(IntPtr notify, IntPtr context, int action, IntPtr eventData, uint eventDataSize);
+
+        // CM_NOTIFY_FILTER: 16 bytes of header and a union as long as WCHAR InstanceId[200], 416 bytes on x86 and x64
+        [StructLayout(LayoutKind.Explicit, Size = 416)]
+        struct Filter
+        {
+            [FieldOffset(0)] public uint Size;
+            [FieldOffset(4)] public uint Flags;
+            [FieldOffset(8)] public int FilterType;
+            [FieldOffset(12)] public uint Reserved;
+            [FieldOffset(16)] public Guid ClassGuid;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PropertyKey { public Guid Set; public uint Id; }
+
+        [DllImport("cfgmgr32.dll")]
+        static extern uint CM_Register_Notification(ref Filter filter, IntPtr context, NotifyCallback callback, out IntPtr notify);
+        [DllImport("cfgmgr32.dll")]
+        static extern uint CM_Unregister_Notification(IntPtr notify);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        static extern uint CM_Locate_DevNodeW(out uint node, string id, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        static extern uint CM_Get_DevNode_PropertyW(uint node, ref PropertyKey key, out uint type, byte[] buffer, ref uint size, uint flags);
+
+        // GUID_DEVINTERFACE_USB_DEVICE and GUID_DEVINTERFACE_USB_HUB (usbiodef.h): exactly one per USB device or hub
+        static readonly Guid UsbDevice = new Guid("A5DCBF10-6530-11D2-901F-00C04FB951ED");
+        static readonly Guid UsbHub = new Guid("F18A0E88-C30C-11D0-8815-00A0C906BED8");
+        // Setting and number of a device's properties (devpkey.h)
+        const string Naming = "A45C254E-DF1C-4EFD-8020-67D146A850E0", Reported = "540B947E-8B40-45BC-A8A2-6A0B894CBDA2";
+        const string Relations = "4340A6C5-93FA-4706-972C-7B648008A5A7", Kept = "83DA6326-97A6-4088-9453-A1923F573B29";
+        const int MaxEvents = 512;
+
+        // A watch that Windows can still call must not be collected, whoever has forgotten it
+        static readonly List<ZhDeviceWatch> registered = new List<ZhDeviceWatch>();
+        // gate: Start and Stop, one after the other. sync: the events alone, because Stop waits for a call that is running.
+        readonly object gate = new object();
+        readonly object sync = new object();
+        readonly List<ZhUsbEvent> events = new List<ZhUsbEvent>();
+        NotifyCallback callback;
+        IntPtr deviceNotify, hubNotify;
+        volatile bool closed;
+        int lost;
+        // Windows' answer when Start gave false, for the log
+        public uint LastError;
+
+        public bool Start()
+        {
+            lock (gate)
+            {
+                if (closed) return false;
+                if (callback != null) return deviceNotify != IntPtr.Zero;
+                callback = OnEvent;
+                lock (registered) registered.Add(this);
+                LastError = Register(UsbDevice, out deviceNotify);
+                if (LastError != 0u) deviceNotify = IntPtr.Zero;
+                else if (Register(UsbHub, out hubNotify) != 0u) hubNotify = IntPtr.Zero;
+                // Stop came meanwhile and may not have waited for this
+                if (closed) End();
+                return deviceNotify != IntPtr.Zero;
+            }
+        }
+
+        uint Register(Guid cls, out IntPtr notify)
+        {
+            Filter f = new Filter();
+            f.Size = 416u;
+            f.ClassGuid = cls;
+            return CM_Register_Notification(ref f, IntPtr.Zero, callback, out notify);
+        }
+
+        uint OnEvent(IntPtr notify, IntPtr context, int action, IntPtr data, uint size)
+        {
+            // An exception that leaves this method would end the process
+            try
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (action != 0 && action != 1) return 0u;
+                ZhUsbEvent e = Read(data, size);
+                if (e == null) return 0u;
+                e.Qpc = now;
+                e.Arrived = (action == 0);
+                lock (sync) { if (events.Count < MaxEvents) events.Add(e); else lost++; }
+            }
+            catch { }
+            return 0u;
+        }
+
+        // CM_NOTIFY_EVENT_DATA: FilterType @0, Reserved @4, ClassGuid @8, SymbolicLink @24
+        public static ZhUsbEvent Read(IntPtr data, uint size)
+        {
+            if (data == IntPtr.Zero || size < 28u || Marshal.ReadInt32(data) != 0) return null;
+            byte[] g = new byte[16];
+            Marshal.Copy(new IntPtr(data.ToInt64() + 8L), g, 0, 16);
+            ZhUsbEvent e = new ZhUsbEvent();
+            e.Hub = (new Guid(g) == UsbHub);
+            string s = Marshal.PtrToStringUni(new IntPtr(data.ToInt64() + 24L), (int)((size - 24u) / 2u));
+            int end = s.IndexOf('\0');
+            e.Link = end >= 0 ? s.Substring(0, end) : s;
+            return e;
+        }
+
+        // The window's thread calls this too, so it doesn't wait for a Start that hangs inside one of Windows' calls: when that
+        // call comes back, Start ends what it has registered
+        public void Stop()
+        {
+            closed = true;
+            if (!Monitor.TryEnter(gate, 1000)) return;
+            try { End(); } finally { Monitor.Exit(gate); }
+        }
+
+        // With gate held. Unregistering waits for a call that is running, so never from OnEvent, nor with sync held.
+        void End()
+        {
+            if (deviceNotify != IntPtr.Zero) CM_Unregister_Notification(deviceNotify);
+            if (hubNotify != IntPtr.Zero) CM_Unregister_Notification(hubNotify);
+            deviceNotify = hubNotify = IntPtr.Zero;
+            lock (registered) registered.Remove(this);
+        }
+
+        public void Dispose() { Stop(); }
+
+        // What came and went between two moments (QPC). For after the check: the names are read from the registry.
+        public ZhUsbFound Find(long from, long to)
+        {
+            ZhUsbEvent[] all;
+            int over;
+            lock (sync) { all = events.ToArray(); over = lost; }
+            ZhUsbFound found = Find(all, from, to, NameOf, OnUsb);
+            found.Lost = over;
+            return found;
+        }
+
+        public static ZhUsbFound Find(ZhUsbEvent[] all, long from, long to, Func<string, string> nameOf, Func<string, bool> onUsb)
+        {
+            ZhUsbFound res = new ZhUsbFound();
+            long second = Stopwatch.Frequency;
+            if (to <= from) return res;
+            res.Seconds = (to - from) / (double)second;
+            List<ZhUsbEvent> seen = new List<ZhUsbEvent>();
+            Dictionary<string, bool> real = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (ZhUsbEvent e in all)
+            {
+                if (e == null || e.Qpc < from || e.Qpc > to || string.IsNullOrEmpty(e.Link)) continue;
+                bool ok;
+                if (!real.TryGetValue(e.Link, out ok)) { ok = onUsb(e.Link); real[e.Link] = ok; }
+                if (!ok) continue;
+                // By time; two of the same time stay in the order in which they came
+                int at = seen.Count;
+                while (at > 0 && seen[at - 1].Qpc > e.Qpc) at--;
+                seen.Insert(at, e);
+            }
+
+            // A drop-out: the same device leaves and comes back
+            string[] kinds = new string[seen.Count];
+            Dictionary<string, int> gone = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            List<ZhUsbEvent> left = new List<ZhUsbEvent>();
+            for (int i = 0; i < seen.Count; i++)
+            {
+                ZhUsbEvent e = seen[i];
+                int j;
+                kinds[i] = e.Arrived ? "in" : "out";
+                if (!e.Arrived) gone[e.Link] = i;
+                else if (gone.TryGetValue(e.Link, out j)) { kinds[i] = kinds[j] = "drop"; left.Add(seen[j]); gone.Remove(e.Link); }
+            }
+
+            // A hub takes its devices with it, and a USB 3 hub is two hubs for Windows: what left within 2 seconds of a hub is
+            // the same drop-out
+            List<long> hubs = new List<long>();
+            foreach (ZhUsbEvent e in left) if (e.Hub) hubs.Add(e.Qpc);
+            hubs.Sort();
+            List<ZhUsbDrop> drops = new List<ZhUsbDrop>();
+            ZhUsbDrop hub = null;
+            long before = 0L;
+            foreach (long q in hubs)
+            {
+                if (hub != null && q - before <= 2L * second) continue;
+                if (hub == null) { hub = new ZhUsbDrop(); hub.Hub = true; drops.Add(hub); }
+                hub.Count++;
+                before = q;
+            }
+            Dictionary<string, ZhUsbDrop> byLink = new Dictionary<string, ZhUsbDrop>(StringComparer.OrdinalIgnoreCase);
+            foreach (ZhUsbEvent e in left)
+            {
+                bool withHub = e.Hub;
+                foreach (long q in hubs) if (Math.Abs(e.Qpc - q) <= 2L * second) { withHub = true; break; }
+                if (withHub) continue;
+                ZhUsbDrop d;
+                if (!byLink.TryGetValue(e.Link, out d))
+                {
+                    d = new ZhUsbDrop();
+                    d.Name = nameOf(e.Link) ?? "";
+                    byLink[e.Link] = d;
+                    drops.Add(d);
+                }
+                d.Count++;
+            }
+            res.Drops = drops.ToArray();
+
+            res.Moves = new ZhUsbMove[seen.Count];
+            before = 0L;
+            for (int i = 0; i < seen.Count; i++)
+            {
+                ZhUsbMove m = new ZhUsbMove();
+                m.Qpc = seen[i].Qpc;
+                m.Kind = kinds[i];
+                res.Moves[i] = m;
+                if (res.Moments > 0 && m.Qpc - before <= second / 4L) continue;
+                res.Moments++;
+                before = m.Qpc;
+            }
+            return res;
+        }
+
+        // \\?\USB#VID_1234&PID_5678#serial#{class} -> USB\VID_1234&PID_5678\serial
+        static string InstanceId(string link)
+        {
+            if (link == null || !link.StartsWith("\\\\?\\", StringComparison.Ordinal)) return "";
+            string[] p = link.Substring(4).Split('#');
+            return p.Length < 4 ? "" : p[0] + "\\" + p[1] + "\\" + p[2];
+        }
+
+        // What the device calls itself, or else its driver's name for it ("" when neither is known). Also for one that is gone.
+        public static string NameOf(string link)
+        {
+            uint node;
+            string id = InstanceId(link);
+            // CM_LOCATE_DEVNODE_PHANTOM
+            if (id.Length == 0 || CM_Locate_DevNodeW(out node, id, 1u) != 0u) return "";
+            // DEVPKEY_Device_BusReportedDeviceDesc, _FriendlyName, _DeviceDesc
+            string s = Text(node, Reported, 4u);
+            if (s.Length == 0) s = Text(node, Naming, 14u);
+            if (s.Length == 0) s = Text(node, Naming, 2u);
+            return s;
+        }
+
+        static string Text(uint node, string set, uint number)
+        {
+            PropertyKey k = new PropertyKey();
+            k.Set = new Guid(set);
+            k.Id = number;
+            byte[] b = new byte[1024];
+            uint type, size = 1024u;
+            // DEVPROP_TYPE_STRING
+            if (CM_Get_DevNode_PropertyW(node, ref k, out type, b, ref size, 0u) != 0u || type != 18u || size < 2u) return "";
+            return Encoding.Unicode.GetString(b, 0, (int)size & ~1).TrimEnd('\0').Trim();
+        }
+
+        // False for a controller that a program made up: above it is a driver without hardware (ROOT\...) instead of a
+        // USB controller. True when that isn't known.
+        public static bool OnUsb(string link)
+        {
+            string id = InstanceId(link);
+            for (int up = 0; up < 10 && id.Length > 0; up++)
+            {
+                uint node;
+                if (CM_Locate_DevNodeW(out node, id, 1u) != 0u) return true;
+                // DEVPKEY_Device_Parent, or DEVPKEY_Device_LastKnownParent for one that is gone
+                id = Text(node, Relations, 8u);
+                if (id.Length == 0) id = Text(node, Kept, 10u);
+                if (id.StartsWith("ROOT\\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (!id.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return true;
+        }
+    }
+}
+
+// --- 19. GpuAdaptersNative (the graphics adapters with the numbers that Windows' GPU Engine counters name) ---
+namespace ZeroHook.GpuAdapters
+{
+    // One graphics adapter as Windows has it now. Luid: the number Windows gave it, which its GPU Engine counters name
+    // too. An adapter gets a new one when the PC or its driver restarts.
+    public sealed class ZhGpuAdapter
+    {
+        public long Luid;
+        public uint VendorId;
+        public uint DeviceId;
+        public string Name = "";
+    }
+
+    // The graphics adapters of this PC with their numbers, in under a millisecond. Read-only.
+    public static class ZhGpuAdapters
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct EnumArg
+        {
+            public uint Count;
+            public IntPtr Adapters;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct QueryArg
+        {
+            public uint Adapter;
+            public uint Type;
+            public IntPtr Data;
+            public uint Size;
+        }
+
+        [DllImport("gdi32.dll")]
+        static extern int D3DKMTEnumAdapters2(ref EnumArg arg);
+        [DllImport("gdi32.dll")]
+        static extern int D3DKMTQueryAdapterInfo(ref QueryArg arg);
+        [DllImport("gdi32.dll")]
+        static extern int D3DKMTCloseAdapter(ref uint adapter);
+
+        // D3DKMT_ADAPTERINFO, five numbers of 4 bytes: a handle, the LUID's lower and upper half, the outputs, a flag
+        const int InfoSize = 20;
+        // Four texts of 260 characters each, the adapter's name first
+        const uint NamesQuery = 8u;
+        const int NamesSize = 2080;
+        // Seven numbers of 4 bytes: which of a linked pair (0: the first), then the vendor and the device
+        const uint IdsQuery = 31u;
+        const int IdsSize = 28;
+
+        public static ZhGpuAdapter[] Read()
+        {
+            var list = new List<ZhGpuAdapter>();
+            var arg = new EnumArg();
+            // Without a buffer it only says how many there are
+            if (D3DKMTEnumAdapters2(ref arg) != 0 || arg.Count == 0u) return list.ToArray();
+            uint room = Math.Min(arg.Count + 4u, 128u);
+            IntPtr infos = IntPtr.Zero, data = IntPtr.Zero;
+            var open = new uint[0];
+            try
+            {
+                infos = Marshal.AllocHGlobal(InfoSize * (int)room);
+                data = Marshal.AllocHGlobal(NamesSize);
+                arg.Count = room;
+                arg.Adapters = infos;
+                if (D3DKMTEnumAdapters2(ref arg) != 0) return list.ToArray();
+                // Windows opened every one of them: noted first, so that all get closed again whatever happens
+                open = new uint[(int)Math.Min(arg.Count, room)];
+                for (int i = 0; i < open.Length; i++) open[i] = (uint)Marshal.ReadInt32(infos, InfoSize * i);
+                for (int i = 0; i < open.Length; i++)
+                {
+                    var a = new ZhGpuAdapter();
+                    a.Luid = ((long)Marshal.ReadInt32(infos, InfoSize * i + 8) << 32) | (uint)Marshal.ReadInt32(infos, InfoSize * i + 4);
+                    if (Ask(open[i], IdsQuery, data, IdsSize))
+                    {
+                        a.VendorId = (uint)Marshal.ReadInt32(data, 4);
+                        a.DeviceId = (uint)Marshal.ReadInt32(data, 8);
+                    }
+                    if (Ask(open[i], NamesQuery, data, NamesSize))
+                    {
+                        string name = Marshal.PtrToStringUni(data, 260);
+                        int end = name.IndexOf('\0');
+                        a.Name = (end < 0 ? name : name.Substring(0, end)).Trim();
+                    }
+                    list.Add(a);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < open.Length; i++) D3DKMTCloseAdapter(ref open[i]);
+                if (data != IntPtr.Zero) Marshal.FreeHGlobal(data);
+                if (infos != IntPtr.Zero) Marshal.FreeHGlobal(infos);
+            }
+            return list.ToArray();
+        }
+
+        static bool Ask(uint adapter, uint type, IntPtr data, int size)
+        {
+            for (int i = 0; i < size; i += 4) Marshal.WriteInt32(data, i, 0);
+            var q = new QueryArg();
+            q.Adapter = adapter;
+            q.Type = type;
+            q.Data = data;
+            q.Size = (uint)size;
+            return D3DKMTQueryAdapterInfo(ref q) == 0;
+        }
+    }
+}
+
+// --- 14. HealthFactsNative (what PC Health Check asks Windows about drives, memory, pointer and virus protection) ---
+namespace ZeroHook
+{
+    // A drive letter, and the disk that it is on
+    public sealed class HealthVolumeInfo
+    {
+        public string Letter = "";       // "C"
+        public string FileSystem = "";   // "NTFS"
+        public long TotalBytes;
+        public long FreeBytes;
+        public int BusType = -1;         // STORAGE_BUS_TYPE: 3 ATA, 7 USB, 8 RAID, 11 SATA, 16 Storage Spaces, 17 NVMe; -1 not known
+        public int SeekPenalty = -1;     // 1 it has to move a head (a hard disk), 0 it doesn't (an SSD), -1 not known
+        public int Trim = -1;            // 1 it takes TRIM, 0 it doesn't, -1 not known
+        public bool Removable;
+        public bool IsSystem;            // Windows is on it
+        public bool BypassAsked;         // the file system answered the question about BypassIO (only NTFS on NVMe, Windows 11)
+        public uint BypassStatus;        // 0 it works, otherwise an NTSTATUS
+        public string BypassDriver = ""; // the driver that says no
+    }
+
+    public sealed class HealthMemoryInfo
+    {
+        public bool Ok;
+        public double CommitMb, CommitLimitMb, CommitPeakMb, PhysicalMb, PagedMb, NonpagedMb;
+    }
+
+    public sealed class HealthFacts
+    {
+        public HealthVolumeInfo[] Volumes = new HealthVolumeInfo[0];
+        public HealthMemoryInfo Memory = new HealthMemoryInfo();
+        public int MouseSpeed;           // 1 to 20, Windows' default is 10; 0 not known
+        public int AntivirusHealth = -1; // 0 good, 1 nobody watches it, 2 poor, 3 paused, -1 not known, -2 Security Center doesn't run
+    }
+
+    // What PC Health Check asks Windows itself: the drives, the memory, the pointer's speed and the virus protection.
+    // Read-only, a few milliseconds, and it never throws: what can't be read stays "not known".
+    public static class HealthFactsNative
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr handle, uint code, byte[] input, int inputSize, byte[] output, int outputSize, out int got, IntPtr overlapped);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+        [DllImport("psapi.dll", SetLastError = true)]
+        static extern bool GetPerformanceInfo(byte[] info, int size);
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint winIni);
+        [DllImport("wscapi.dll")]
+        static extern int WscGetSecurityProviderHealth(uint providers, out int health);
+
+        public static HealthFacts Read()
+        {
+            HealthFacts facts = new HealthFacts();
+            try { facts.Volumes = ReadVolumes(); } catch { }
+            try { facts.Memory = ReadMemory(); } catch { }
+            try
+            {
+                int speed; // SPI_GETMOUSESPEED
+                if (SystemParametersInfoW(0x70, 0, out speed, 0) && speed >= 1 && speed <= 20) facts.MouseSpeed = speed;
+            }
+            catch { }
+            try
+            {
+                int health; // of every antivirus together (WSC_SECURITY_PROVIDER_ANTIVIRUS); S_FALSE without the service
+                int hr = WscGetSecurityProviderHealth(4, out health);
+                if (hr == 0) facts.AntivirusHealth = health;
+                else if (hr == 1) facts.AntivirusHealth = -2;
+            }
+            catch { }
+            return facts;
+        }
+
+        static HealthVolumeInfo[] ReadVolumes()
+        {
+            List<HealthVolumeInfo> list = new List<HealthVolumeInfo>();
+            string windows = Environment.SystemDirectory.Substring(0, 1).ToUpperInvariant();
+            bool windows11 = Environment.OSVersion.Version.Build >= 22000;
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (drive.DriveType != DriveType.Fixed) continue;
+                    HealthVolumeInfo v = new HealthVolumeInfo();
+                    v.Letter = drive.Name.Substring(0, 1).ToUpperInvariant();
+                    v.IsSystem = v.Letter == windows;
+                    // First what the disk is, which doesn't wake it up. The cards say nothing about USB drives (bus 7), and one
+                    // that sleeps would have to start up for the rest.
+                    ReadDisk(v);
+                    if (!v.IsSystem && (v.BusType == 7 || v.Removable)) continue;
+                    if (!drive.IsReady) continue;
+                    v.FileSystem = drive.DriveFormat;
+                    v.TotalBytes = drive.TotalSize;
+                    v.FreeBytes = drive.TotalFreeSpace;
+                    if (windows11 && v.BusType == 17 && string.Equals(v.FileSystem, "NTFS", StringComparison.OrdinalIgnoreCase)) ReadBypass(v);
+                    list.Add(v);
+                }
+                catch { }
+            }
+            return list.ToArray();
+        }
+
+        static void ReadDisk(HealthVolumeInfo v)
+        {
+            // Without the right to read or write: that is enough to ask for the disk's properties
+            IntPtr h = CreateFileW("\\\\.\\" + v.Letter + ":", 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return;
+            try
+            {
+                byte[] about = Ask(h, 0, 1024, 32); // StorageDeviceProperty: RemovableMedia at 10, BusType at 28
+                if (about != null) { v.Removable = about[10] != 0; v.BusType = BitConverter.ToInt32(about, 28); }
+                if (!v.IsSystem && (v.BusType == 7 || v.Removable)) return;   // left out by ReadVolumes: the rest can wake a drive up
+                byte[] seek = Ask(h, 7, 64, 9);     // StorageDeviceSeekPenaltyProperty
+                if (seek != null) v.SeekPenalty = seek[8] != 0 ? 1 : 0;
+                byte[] trim = Ask(h, 8, 64, 9);     // StorageDeviceTrimProperty
+                if (trim != null) v.Trim = trim[8] != 0 ? 1 : 0;
+            }
+            finally { CloseHandle(h); }
+        }
+
+        // IOCTL_STORAGE_QUERY_PROPERTY, null without an answer of that size
+        static byte[] Ask(IntPtr h, int property, int size, int atLeast)
+        {
+            byte[] query = new byte[12];
+            BitConverter.GetBytes(property).CopyTo(query, 0);
+            byte[] answer = new byte[size];
+            int got;
+            return DeviceIoControl(h, 0x002D1400, query, query.Length, answer, size, out got, IntPtr.Zero) && got >= atLeast ? answer : null;
+        }
+
+        static void ReadBypass(HealthVolumeInfo v)
+        {
+            // The drive's root, only its attributes, unbuffered (otherwise NTFS itself says no)
+            IntPtr h = CreateFileW(v.Letter + ":\\", 0x80, 7, IntPtr.Zero, 3, 0x22000000, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return;
+            try
+            {
+                byte[] question = new byte[24];
+                question[0] = 3; // FS_BPIO_OP_QUERY: only asks
+                byte[] answer = new byte[352];
+                int got;
+                if (!DeviceIoControl(h, 0x00090448, question, question.Length, answer, answer.Length, out got, IntPtr.Zero) || got < 28) return;
+                v.BypassAsked = true;
+                v.BypassStatus = BitConverter.ToUInt32(answer, 24);
+                v.BypassDriver = NameAt(answer, 28, 32);
+            }
+            finally { CloseHandle(h); }
+        }
+
+        // The number of characters, then the characters: not always with a zero at the end
+        static string NameAt(byte[] buffer, int at, int most)
+        {
+            int length = Math.Min((int)BitConverter.ToUInt16(buffer, at), most);
+            string name = System.Text.Encoding.Unicode.GetString(buffer, at + 2, length * 2);
+            int end = name.IndexOf('\0');
+            return (end >= 0 ? name.Substring(0, end) : name).Trim();
+        }
+
+        static HealthMemoryInfo ReadMemory()
+        {
+            HealthMemoryInfo m = new HealthMemoryInfo();
+            byte[] info = new byte[104]; // PERFORMANCE_INFORMATION, 64-bit: ten sizes from 8 on, in pages, the last one is a page's
+            if (IntPtr.Size != 8 || !GetPerformanceInfo(info, info.Length)) return m;
+            double page = BitConverter.ToInt64(info, 80) / 1048576.0;
+            m.CommitMb = BitConverter.ToInt64(info, 8) * page;
+            m.CommitLimitMb = BitConverter.ToInt64(info, 16) * page;
+            m.CommitPeakMb = BitConverter.ToInt64(info, 24) * page;
+            m.PhysicalMb = BitConverter.ToInt64(info, 32) * page;
+            m.PagedMb = BitConverter.ToInt64(info, 64) * page;
+            m.NonpagedMb = BitConverter.ToInt64(info, 72) * page;
+            m.Ok = m.CommitLimitMb > 0 && m.PhysicalMb > 0;
+            return m;
+        }
+    }
+}
+
+// --- 15. DisplaySignalNative (what each monitor gets: HDR, color format, overlay planes; and programs that look stuck) ---
+namespace ZeroHook
+{
+    // What Windows sends to one monitor that is switched on
+    public sealed class DisplaySignalInfo
+    {
+        public string DeviceName = "";  // \\.\DISPLAYn, as in DisplayModeInfo
+        public int Mode = -1;           // 0 SDR, 1 SDR with Windows' automatic color management, 2 HDR, -1 not known
+        public bool HdrSupported;       // Windows offers HDR for it (only known from Windows 11 24H2 on)
+        public int Encoding = -1;       // 0 RGB, 1 YCbCr 4:4:4, 2 YCbCr 4:2:2, 3 YCbCr 4:2:0, 4 intensity, -1 not known
+        public int Bits;                // bits per color, 0 not known
+        public int Planes = -1;         // overlay planes that a game could use here (Windows' own one counts), -1 not known
+        public bool Indirect;           // not on a graphics card: a virtual screen, or a monitor on a USB adapter
+    }
+
+    // A program with a thread at a very high priority that has kept a CPU core busy for most of its life
+    public sealed class BusyThreadInfo
+    {
+        public string Program = "";
+        public int Priority;
+        public int Percent;             // of one core, on average since the thread started
+        public int Minutes;             // how long the thread has been there
+    }
+
+    // HDR, color format, bits per color and overlay planes of each monitor, and threads that look stuck. Read-only.
+    public static class DisplaySignalNative
+    {
+        [StructLayout(LayoutKind.Sequential)] struct LUID { public uint Low; public int High; }
+        [StructLayout(LayoutKind.Sequential)] struct SOURCE { public LUID Adapter; public uint Id, ModeIdx, Status; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct TARGET { public LUID Adapter; public uint Id, ModeIdx, Technology, Rotation, Scaling, HzNum, HzDen, ScanLine; public int Available; public uint Status; }
+        [StructLayout(LayoutKind.Sequential)] struct PATH { public SOURCE Source; public TARGET Target; public uint Flags; } // 72 bytes
+        [StructLayout(LayoutKind.Sequential)] struct MODE { public uint Type, Id; public LUID Adapter; public ulong U0, U1, U2, U3, U4, U5; } // 64 bytes
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SOURCE_NAME { public uint Type, Size; public LUID Adapter; public uint Id; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Gdi; } // 84 bytes
+        // DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO (type 9, 32 bytes: without ActiveMode) and ..._INFO_2 (type 15, 36 bytes)
+        [StructLayout(LayoutKind.Sequential)] struct COLOR_INFO { public uint Type, Size; public LUID Adapter; public uint Id, Flags, Encoding, Bits, ActiveMode; }
+
+        [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+        [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] PATH[] paths, ref uint modeCount, [Out] MODE[] modes, IntPtr topology);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref SOURCE_NAME packet);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref COLOR_INFO packet);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct OPEN_ADAPTER { [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName; public uint Adapter; public LUID Luid; public uint Source; } // 80 bytes
+        [StructLayout(LayoutKind.Sequential)] struct ADAPTER_QUESTION { public uint Adapter, Type; public IntPtr Answer; public uint Size; } // 24 bytes
+        [StructLayout(LayoutKind.Sequential)] struct OVERLAY_CAPS { public uint Adapter, Source, MaxPlanes, MaxRgb, MaxYuv, Caps; public float Stretch, Shrink; } // 32 bytes
+        [StructLayout(LayoutKind.Sequential)] struct CLOSE_ADAPTER { public uint Adapter; }
+        [DllImport("gdi32.dll")] static extern int D3DKMTOpenAdapterFromGdiDisplayName(ref OPEN_ADAPTER arg);
+        [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref ADAPTER_QUESTION arg);
+        [DllImport("gdi32.dll")] static extern int D3DKMTGetMultiPlaneOverlayCaps(ref OVERLAY_CAPS arg);
+        [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref CLOSE_ADAPTER arg);
+
+        // One entry for each monitor that is switched on (two with the same name for a duplicated picture)
+        public static DisplaySignalInfo[] GetSignals()
+        {
+            var list = new List<DisplaySignalInfo>();
+            PATH[] paths = null;
+            uint pathCount = 0, modeCount = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (GetDisplayConfigBufferSizes(2, out pathCount, out modeCount) != 0 || pathCount == 0) return list.ToArray(); // QDC_ONLY_ACTIVE_PATHS
+                paths = new PATH[pathCount];
+                int rc = QueryDisplayConfig(2, ref pathCount, paths, ref modeCount, new MODE[modeCount], IntPtr.Zero);
+                if (rc == 0) break;
+                paths = null;
+                if (rc != 122) return list.ToArray(); // 122: a monitor came or went between the two calls
+            }
+            if (paths == null) return list.ToArray();
+            for (int i = 0; i < pathCount; i++)
+            {
+                var name = new SOURCE_NAME();
+                name.Type = 1; name.Size = (uint)Marshal.SizeOf(typeof(SOURCE_NAME));
+                name.Adapter = paths[i].Source.Adapter; name.Id = paths[i].Source.Id;
+                if (DisplayConfigGetDeviceInfo(ref name) != 0 || string.IsNullOrEmpty(name.Gdi)) continue;
+                var info = new DisplaySignalInfo();
+                info.DeviceName = name.Gdi;
+                COLOR_INFO c;
+                if (AskColor(15, 36, paths[i].Target, out c) || AskColor(9, 32, paths[i].Target, out c))
+                    ReadColor(info, c.Type, c.Flags, c.Encoding, c.Bits, c.ActiveMode);
+                try { AskAdapter(info); } catch (EntryPointNotFoundException) { }
+                list.Add(info);
+            }
+            return list.ToArray();
+        }
+
+        // What the answer means. Type 15 is the question of Windows 11 24H2 and newer, 9 the one of older versions.
+        public static void ReadColor(DisplaySignalInfo info, uint type, uint flags, uint encoding, uint bits, uint activeMode)
+        {
+            if (type == 15)
+            {
+                info.HdrSupported = (flags & 0x10) != 0;
+                info.Mode = activeMode <= 2 ? (int)activeMode : -1;
+            }
+            else
+            {
+                // Bit 2 stands for automatic color management. The bit for "supported" can mean that too, so it doesn't promise HDR.
+                info.Mode = (flags & 2) == 0 ? 0 : (flags & 4) != 0 ? 1 : 2;
+            }
+            info.Encoding = encoding <= 4 ? (int)encoding : -1;
+            info.Bits = bits >= 5 && bits <= 16 ? (int)bits : 0;
+        }
+
+        static bool AskColor(uint type, uint size, TARGET target, out COLOR_INFO c)
+        {
+            c = new COLOR_INFO();
+            c.Type = type; c.Size = size; c.Adapter = target.Adapter; c.Id = target.Id;
+            return DisplayConfigGetDeviceInfo(ref c) == 0;
+        }
+
+        // From the graphics kernel: what kind of adapter the monitor is on, and how many overlay planes there are right now
+        static void AskAdapter(DisplaySignalInfo info)
+        {
+            var open = new OPEN_ADAPTER();
+            open.DeviceName = info.DeviceName;
+            if (D3DKMTOpenAdapterFromGdiDisplayName(ref open) != 0) return;
+            IntPtr answer = Marshal.AllocHGlobal(4);
+            try
+            {
+                Marshal.WriteInt32(answer, 0);
+                var ask = new ADAPTER_QUESTION();
+                ask.Adapter = open.Adapter; ask.Type = 15; ask.Answer = answer; ask.Size = 4; // KMTQAITYPE_ADAPTERTYPE
+                if (D3DKMTQueryAdapterInfo(ref ask) == 0) info.Indirect = (Marshal.ReadInt32(answer) & 0x40) != 0; // IndirectDisplayDevice
+                var caps = new OVERLAY_CAPS();
+                caps.Adapter = open.Adapter; caps.Source = open.Source;
+                if (D3DKMTGetMultiPlaneOverlayCaps(ref caps) == 0) info.Planes = CountPlanes(caps.MaxPlanes, caps.MaxRgb);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(answer);
+                var close = new CLOSE_ADAPTER();
+                close.Adapter = open.Adapter;
+                D3DKMTCloseAdapter(ref close);
+            }
+        }
+
+        // A game's picture is RGB, and a driver can have planes that only take video. 0 RGB planes: the driver doesn't say.
+        public static int CountPlanes(uint all, uint rgb) { return all > 16 ? -1 : (int)(rgb > 0 && rgb < all ? rgb : all); }
+
+        static readonly HashSet<string> WindowsOwn = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "Idle", "System", "Registry", "Memory Compression", "Secure System", "smss", "csrss", "wininit", "winlogon", "services",
+            "lsass", "dwm", "audiodg", "fontdrvhost", "vmmem", "vmmemWSL", "MsMpEng", "MpDefenderCoreService" };
+
+        // One look, no waiting: a thread's CPU time against its age. The BASE priority counts (Windows lifts the current one of
+        // normal threads for a moment). Threads that can't be read are skipped, and so are Windows' own programs.
+        public static BusyThreadInfo[] FindBusyThreads() { return FindBusyThreads(15, 10, 50); }
+        public static BusyThreadInfo[] FindBusyThreads(int minPriority, int minMinutes, int minPercent)
+        {
+            var list = new List<BusyThreadInfo>();
+            DateTime now = DateTime.UtcNow;
+            int self;
+            using (var me = Process.GetCurrentProcess()) self = me.Id;
+            foreach (Process p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id <= 4 || p.Id == self || WindowsOwn.Contains(p.ProcessName)) continue;
+                    BusyThreadInfo worst = null;
+                    foreach (ProcessThread t in p.Threads)
+                    {
+                        try
+                        {
+                            if (t.BasePriority < minPriority) continue;
+                            double age = (now - t.StartTime.ToUniversalTime()).TotalMilliseconds;
+                            if (age <= 0 || age < minMinutes * 60000.0) continue;
+                            double percent = 100.0 * t.TotalProcessorTime.TotalMilliseconds / age;
+                            if (percent < minPercent || (worst != null && percent <= worst.Percent)) continue;
+                            worst = new BusyThreadInfo();
+                            worst.Program = p.ProcessName; worst.Priority = t.BasePriority;
+                            worst.Percent = (int)Math.Min(100, Math.Round(percent)); worst.Minutes = (int)(age / 60000);
+                        }
+                        catch { }
+                    }
+                    if (worst != null) list.Add(worst);
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            list.Sort(delegate(BusyThreadInfo a, BusyThreadInfo b) { return b.Percent.CompareTo(a.Percent); });
+            return list.ToArray();
+        }
+    }
+}
+
+// --- 21. ReadinessNative (what anti-cheats look at, the network link, and what old programs left behind) ---
+namespace ZeroHook
+{
+    using System.Net;
+    using System.Net.NetworkInformation;
+    using System.Text.RegularExpressions;
+
+    // What PC Health Check shows about anti-cheats, the PC's network link and what old programs left behind. It holds no name of
+    // a network, an adapter or a person, no address and no path, so all of it can be shown and copied.
+    public sealed class ReadinessFacts
+    {
+        public int Firmware;            // how Windows was started: 0 not known, 1 old BIOS mode, 2 UEFI
+        public bool? SecureBoot;        // null: not known
+        public int Tpm = -1;            // -1 not known, 0 none seen (also when it is off in the BIOS), 12 = 1.2, 20 = 2.0
+        public ReadinessLink Link;      // null: not online through a cable or Wi-Fi adapter
+        public ReadinessOldDriver[] OldDrivers = new ReadinessOldDriver[0];
+        public ReadinessPriority[] Priorities = new ReadinessPriority[0];
+        public string[] DeadDebuggers = new string[0];   // programs that Windows can't start: the one in their place is gone
+    }
+
+    // The adapter that the PC is online with
+    public sealed class ReadinessLink
+    {
+        public string Kind = "";        // Cable or Wi-Fi
+        public double Mbps;
+        public int MaxMbps;             // the most its driver offers, 0 when it doesn't say (Wi-Fi)
+        public bool Fixed;              // somebody set it to this speed
+        public int Channel;             // Wi-Fi only, 0 when not known
+        public int Rssi;                // Wi-Fi only: the signal in dBm, 0 when not known
+    }
+
+    public sealed class ReadinessOldDriver
+    {
+        public string Program = "";     // the program it came with, "" when not known
+        public bool FileThere;
+    }
+
+    // PerfOptions of one program, -1 for a value that isn't there
+    public sealed class ReadinessPriority
+    {
+        public string Exe = "";
+        public int Cpu = -1;
+        public int Io = -1;
+        public int Page = -1;
+    }
+
+    // Read-only
+    public static class ReadinessNative
+    {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetFirmwareType(out uint type);
+        [DllImport("tbs.dll")]
+        static extern uint Tbsi_GetDeviceInfo(uint size, [Out] uint[] info);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanOpenHandle(uint version, IntPtr reserved, out uint negotiated, out IntPtr handle);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanCloseHandle(IntPtr handle, IntPtr reserved);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanQueryInterface(IntPtr handle, ref Guid adapter, int opCode, IntPtr reserved, out uint size, out IntPtr data, IntPtr valueType);
+        [DllImport("wlanapi.dll")]
+        static extern void WlanFreeMemory(IntPtr memory);
+
+        // Everything at once, for the health check's background step. A part that can't be read stays "not known".
+        public static object ReadFacts()
+        {
+            ReadinessFacts f = new ReadinessFacts();
+            Try(delegate { uint t; if (GetFirmwareType(out t) && (t == 1 || t == 2)) f.Firmware = (int)t; });
+            Try(delegate { f.Tpm = TpmVersion(); });
+            Try(delegate
+            {
+                using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                {
+                    Try(delegate
+                    {
+                        using (RegistryKey k = machine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State"))
+                        {
+                            int on = k == null ? -1 : Number(k, "UEFISecureBootEnabled");
+                            if (on >= 0) f.SecureBoot = on != 0;
+                        }
+                    });
+                    Try(delegate { using (RegistryKey k = machine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services")) f.OldDrivers = FindOldDrivers(k); });
+                    Try(delegate { using (RegistryKey k = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options")) ReadProgramOptions(k, f); });
+                    Try(delegate { using (RegistryKey k = machine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}")) f.Link = ReadLink(k); });
+                }
+            });
+            return f;
+        }
+
+        static void Try(Action part)
+        {
+            try { part(); } catch (Exception) { }
+        }
+
+        // A number from the registry, also one that is stored as text (drivers do that), -1 when there is none
+        static int Number(RegistryKey k, string name)
+        {
+            object v = k.GetValue(name);
+            int n;
+            if (v is int) return (int)v;
+            return v is string && int.TryParse((string)v, NumberStyles.None, CultureInfo.InvariantCulture, out n) ? n : -1;
+        }
+
+        static int TpmVersion()
+        {
+            uint[] info = new uint[4];                              // TPM_DEVICE_INFO: the version is the second number
+            uint rc = Tbsi_GetDeviceInfo(16, info);
+            if (rc == 0) return info[1] == 2 ? 20 : info[1] == 1 ? 12 : -1;
+            return rc == 0x8028400F ? 0 : -1;                       // TBS_E_TPM_NOT_FOUND
+        }
+
+        // A full path on one of the PC's own drives, and no file there. False when that can't be told for sure.
+        static bool IsGone(string file)
+        {
+            if (!Regex.IsMatch(file, @"^[A-Za-z]:\\")) return false;
+            try
+            {
+                DriveInfo drive = new DriveInfo(file.Substring(0, 1));
+                if (drive.DriveType != DriveType.Fixed || !drive.IsReady) return false;
+                File.GetAttributes(file);
+                return false;
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception) { return false; }
+        }
+
+        // WinRing0, a driver that sensor and RGB programs bring along, under each name they give it. Some call it "R0" and
+        // their own name: that alone says little, so there the file has to say who made it.
+        public static ReadinessOldDriver[] FindOldDrivers(RegistryKey services)
+        {
+            List<ReadinessOldDriver> found = new List<ReadinessOldDriver>();
+            foreach (string name in services.GetSubKeyNames())
+            {
+                try
+                {
+                    using (RegistryKey k = services.OpenSubKey(name))
+                    {
+                        if (k == null || Number(k, "Type") != 1) continue;      // 1: a driver of the Windows kernel
+                        string path = k.GetValue("ImagePath") as string ?? "";
+                        string both = name + "|" + path;
+                        bool sure = Regex.IsMatch(both, "winring0|lhwm-wrapper", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                        if (!sure && !Regex.IsMatch(both, @"(^|\\)R0[A-Z]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+                        string file = DriverFile(name, path);
+                        bool gone = IsGone(file);
+                        if (!sure && (gone || (FileVersionInfo.GetVersionInfo(file).CompanyName ?? "").IndexOf("OpenLibSys", StringComparison.OrdinalIgnoreCase) < 0)) continue;
+                        ReadinessOldDriver d = new ReadinessOldDriver();
+                        d.FileThere = !gone;
+                        string low = both.Replace(" ", "").ToLowerInvariant();
+                        if (low.Contains("openrgb")) d.Program = "OpenRGB";
+                        else if (low.Contains("sk_winring0") || low.Contains("specialk")) d.Program = "Special K";
+                        else if (low.Contains("fancontrol")) d.Program = "FanControl";
+                        else if (low.Contains("librehardwaremonitor")) d.Program = "Libre Hardware Monitor";
+                        found.Add(d);
+                    }
+                }
+                catch (Exception) { }
+            }
+            return found.ToArray();
+        }
+
+        // A driver's file, from the ways to write it that Windows knows
+        static string DriverFile(string service, string path)
+        {
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string p = path.Trim().Trim('"');
+            if (p.StartsWith(@"\??\", StringComparison.Ordinal)) p = p.Substring(4);
+            if (p.Length == 0) return Path.Combine(windows, @"System32\drivers\" + service + ".sys");
+            if (p.StartsWith(@"\SystemRoot\", StringComparison.OrdinalIgnoreCase)) return Path.Combine(windows, p.Substring(12));
+            return p.StartsWith(@"System32\", StringComparison.OrdinalIgnoreCase) ? Path.Combine(windows, p) : p;
+        }
+
+        // What Windows is told to do with single programs when they start: a priority (PerfOptions), or another program that
+        // takes their place (Debugger). That one counts only when its file is gone: many are there on purpose.
+        public static void ReadProgramOptions(RegistryKey options, ReadinessFacts f)
+        {
+            List<ReadinessPriority> priorities = new List<ReadinessPriority>();
+            List<string> dead = new List<string>();
+            foreach (string name in options.GetSubKeyNames())
+            {
+                if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    using (RegistryKey k = options.OpenSubKey(name))
+                    {
+                        if (k == null) continue;
+                        string command = k.GetValue("Debugger") as string;
+                        if (command != null && k.GetValueKind("Debugger") == RegistryValueKind.String && IsGone(ProgramIn(command))) dead.Add(name);   // Windows uses no other type
+                        using (RegistryKey perf = k.OpenSubKey("PerfOptions"))
+                        {
+                            if (perf == null) continue;
+                            ReadinessPriority p = new ReadinessPriority();
+                            p.Exe = name;
+                            p.Cpu = perf.GetValue("CpuPriorityClass") as int? ?? -1;
+                            p.Io = perf.GetValue("IoPriority") as int? ?? -1;
+                            p.Page = perf.GetValue("PagePriority") as int? ?? -1;
+                            priorities.Add(p);
+                        }
+                    }
+                }
+                catch (Exception) { }
+            }
+            f.Priorities = priorities.ToArray();
+            f.DeadDebuggers = dead.ToArray();
+        }
+
+        // The program that a command starts, as a full path. "" when it can't be told for sure: a name without a folder, a
+        // variable that Windows doesn't know, a path on the network.
+        public static string ProgramIn(string command)
+        {
+            string c = Environment.ExpandEnvironmentVariables(command ?? "").Trim();
+            Match m = Regex.Match(c, @"^(?:""([A-Za-z]:\\[^""]+\.(?:exe|com|bat|cmd))""|([A-Za-z]:\\[^""]+?\.(?:exe|com|bat|cmd))(?=\s|\z))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+        }
+
+        // The adapters that are up and lead out of the PC's own network
+        static ReadinessLink ReadLink(RegistryKey adapters)
+        {
+            List<string> ids = new List<string>();
+            List<long> speeds = new List<long>();
+            foreach (NetworkInterface n in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                try
+                {
+                    if (n.OperationalStatus != OperationalStatus.Up) continue;
+                    bool leadsOut = false;
+                    foreach (GatewayIPAddressInformation g in n.GetIPProperties().GatewayAddresses)
+                        if (g.Address != null && !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.IPv6Any)) leadsOut = true;
+                    if (leadsOut) { ids.Add(n.Id); speeds.Add(n.Speed); }
+                }
+                catch (Exception) { }
+            }
+            string id;
+            ReadinessLink link = FindLink(adapters, ids.ToArray(), speeds.ToArray(), out id);
+            if (link != null && link.Kind == "Wi-Fi") Try(delegate { ReadWifi(new Guid(id), link); });
+            return link;
+        }
+
+        // The cable or Wi-Fi adapter among these, the cable first. By the driver's own key, because VPNs, virtual switches and
+        // Bluetooth call themselves network adapters too. A phone or a mobile modem on USB even says that it is a cable: those
+        // are known by their driver. ids and speeds (bits per second): the adapters to choose from.
+        public static ReadinessLink FindLink(RegistryKey adapters, string[] ids, long[] speeds, out string id)
+        {
+            ReadinessLink best = null;
+            id = "";
+            foreach (string name in adapters.GetSubKeyNames())
+            {
+                if (!Regex.IsMatch(name, @"^\d{4}\z")) continue;
+                try
+                {
+                    using (RegistryKey k = adapters.OpenSubKey(name))
+                    {
+                        if (k == null) continue;
+                        int about = Number(k, "Characteristics"), type = Number(k, "*IfType"), medium = Number(k, "*PhysicalMediaType");
+                        bool cable = type == 6 && medium == 14;             // Ethernet, 802.3
+                        bool wifi = type == 71 && medium == 9;              // 802.11
+                        if (about < 0 || (about & 4) == 0 || !(cable || wifi)) continue;    // 4: a real adapter
+                        if (best != null && !(cable && best.Kind != "Cable")) continue;
+                        string its = k.GetValue("NetCfgInstanceId") as string ?? "";
+                        int at = Array.FindIndex(ids, delegate(string s) { return string.Equals(s, its, StringComparison.OrdinalIgnoreCase); });
+                        if (at < 0 || speeds[at] <= 0) continue;
+                        using (RegistryKey ndi = k.OpenSubKey("Ndi"))
+                            if (ndi != null && Regex.IsMatch(ndi.GetValue("Service") as string ?? "", "rndis|netaapl", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+                        ReadinessLink link = new ReadinessLink();
+                        link.Kind = cable ? "Cable" : "Wi-Fi";
+                        link.Mbps = speeds[at] / 1e6;
+                        int set = SpeedOf(Number(k, "*SpeedDuplex"));
+                        link.Fixed = set > 0 && set <= link.Mbps;
+                        using (RegistryKey can = k.OpenSubKey(@"Ndi\Params\*SpeedDuplex\enum"))
+                        {
+                            int code;
+                            if (can != null)
+                                foreach (string v in can.GetValueNames())
+                                    if (int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out code)) link.MaxMbps = Math.Max(link.MaxMbps, SpeedOf(code));
+                        }
+                        best = link;
+                        id = its;
+                    }
+                }
+                catch (Exception) { }
+            }
+            return best;
+        }
+
+        // The numbers of the setting "Speed & Duplex" in Mbps: 0 is automatic, 1 to 10 have a meaning each, larger ones are Mbps
+        public static int SpeedOf(int code)
+        {
+            int[] known = { 0, 10, 10, 100, 100, 1000, 1000, 10000, 20000, 40000, 100000 };
+            return code >= 1000 ? code : code >= 0 && code < known.Length ? known[code] : 0;
+        }
+
+        // Only the channel (8) and the signal (0x10000102). Never the current connection: since Windows 11 24H2 that needs
+        // access to the PC's location, Windows may ask the user for it, and it holds the network's name and address.
+        static void ReadWifi(Guid adapter, ReadinessLink link)
+        {
+            uint version;
+            IntPtr handle;
+            if (WlanOpenHandle(2, IntPtr.Zero, out version, out handle) != 0) return;
+            try
+            {
+                int n = WifiNumber(handle, adapter, 8);
+                if (n > 0 && n < 256) link.Channel = n;
+                n = WifiNumber(handle, adapter, 0x10000102);
+                if (n < 0 && n >= -110) link.Rssi = n;
+            }
+            finally { WlanCloseHandle(handle, IntPtr.Zero); }
+        }
+
+        static int WifiNumber(IntPtr handle, Guid adapter, int opCode)
+        {
+            uint size;
+            IntPtr data;
+            if (WlanQueryInterface(handle, ref adapter, opCode, IntPtr.Zero, out size, out data, IntPtr.Zero) != 0 || data == IntPtr.Zero) return 0;
+            try { return size >= 4 ? Marshal.ReadInt32(data) : 0; }
+            finally { WlanFreeMemory(data); }
+        }
+    }
+}
+
+// --- 17. AccessKeysNative (the keyboard shortcuts of Sticky, Toggle and Filter Keys) ---
+namespace ZeroHook
+{
+    // The keyboard shortcuts of Sticky, Toggle and Filter Keys: read, and only the shortcut's bit set
+    public static class AccessKeysNative
+    {
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool AccessParametersInfo(uint action, uint param, [In, Out] uint[] values, uint winIni);
+
+        // Which: 0 = Sticky, 1 = Toggle, 2 = Filter Keys
+        static readonly uint[] _get = { 0x003Au, 0x0034u, 0x0032u };
+        static readonly uint[] _set = { 0x003Bu, 0x0035u, 0x0033u };
+        static readonly int[] _count = { 2, 2, 6 };   // UINTs: cbSize, dwFlags (and four times for Filter Keys)
+
+        static uint[] Read(int which)
+        {
+            uint[] v = new uint[_count[which]];
+            v[0] = (uint)(v.Length * 4);
+            return AccessParametersInfo(_get[which], v[0], v, 0) ? v : null;
+        }
+
+        // The flags Windows uses right now, -1 when they can't be read
+        public static long GetFlags(int which)
+        {
+            if (which < 0 || which > 2) return -1;
+            uint[] v = Read(which);
+            return v == null ? -1 : (long)v[1];
+        }
+
+        // Has Windows read the shortcuts that switch the keyboard layout again (SPI_SETLANGTOGGLE): from Keyboard Layout\Toggle
+        // of the account this program runs as. Returns 0, or the Windows error (1 when none is given).
+        public static int ReadLayoutKeysAgain()
+        {
+            if (AccessParametersInfo(0x005Bu, 0, null, 0)) return 0;
+            int e = Marshal.GetLastWin32Error();
+            return e == 0 ? 1 : e;
+        }
+
+        // Turns only the shortcut (bit 4) on or off for this session; every other flag and time stays as Windows has it.
+        // Writes nothing to the registry (winIni 0): the caller does. Returns 0, or the Windows error (1 when none is given).
+        public static int SetHotkey(int which, bool on)
+        {
+            if (which < 0 || which > 2) return 87;
+            uint[] v = Read(which);
+            if (v == null) { int e = Marshal.GetLastWin32Error(); return e == 0 ? 1 : e; }
+            uint want = on ? (v[1] | 4u) : (v[1] & ~4u);
+            if (want == v[1]) return 0;
+            // The upper half only reports which keys Sticky Keys holds down right now: no setting, so it isn't handed back
+            v[1] = want & 0xFFFFu;
+            if (AccessParametersInfo(_set[which], v[0], v, 0)) return 0;
+            int err = Marshal.GetLastWin32Error();
+            return err == 0 ? 1 : err;
+        }
+    }
+}
+
+// --- 16. IrqResourceNative (which interrupts Windows gave each running device) ---
+namespace ZeroHook
+{
+    // The interrupts Windows gave a running device (the same list as Device Manager's Resources tab)
+    public sealed class IrqDeviceInfo
+    {
+        public string PnpDeviceId = "";
+        public string Name = "";                // only for a device with a line interrupt
+        public string Service = "";
+        public int[] Lines = new int[0];        // line numbers, each once
+        public int Messages;                    // how many message-signaled interrupts (MSI and MSI-X)
+    }
+
+    // Reads them from Windows' configuration manager. Read-only. Works from a 64-bit process only.
+    public static class IrqResourceNative
+    {
+        const uint DIGCF_PRESENT_ALLCLASSES = 6, ALLOC_LOG_CONF = 2, ResType_IRQ = 4;
+        const uint DN_STARTED = 0x8, DN_HAS_PROBLEM = 0x400;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr SetupDiGetClassDevsW(IntPtr classGuid, string enumerator, IntPtr hwnd, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInfo(IntPtr set, uint index, ref SP_DEVINFO_DATA data);
+        [DllImport("setupapi.dll")]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        static extern int CM_Get_Device_IDW(uint devInst, StringBuilder buffer, int length, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        static extern int CM_Get_DevNode_Registry_PropertyW(uint devInst, uint property, out uint type, byte[] buffer, ref uint length, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Get_First_Log_Conf(out IntPtr logConf, uint devInst, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Free_Log_Conf_Handle(IntPtr logConf);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Get_Next_Res_Des(out IntPtr next, IntPtr current, uint resource, out uint resourceId, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Free_Res_Des_Handle(IntPtr resDes);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Get_Res_Des_Data_Size(out uint size, IntPtr resDes, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern int CM_Get_Res_Des_Data(IntPtr resDes, byte[] buffer, uint length, uint flags);
+
+        // One IRQ_DES_64: IRQD_Count +0, IRQD_Type +4, IRQD_Flags (16 bits) +8, IRQD_Group +10, IRQD_Alloc_Num +12,
+        // IRQD_Affinity +16. A negative number is a message-signaled interrupt; +10 then holds how many of them the
+        // device has in this one entry (MSI with several messages), not a processor group. False: can't be read.
+        public static bool Decode(byte[] d, out int line, out int messages)
+        {
+            line = -1; messages = 0;
+            if (d == null || d.Length < 24) return false;
+            int num = BitConverter.ToInt32(d, 12);
+            if (num >= 0) { line = num; return true; }
+            int n = BitConverter.ToUInt16(d, 10);
+            messages = (n >= 1 && n <= 32) ? n : 1;
+            return true;
+        }
+
+        public static IrqDeviceInfo[] Read()
+        {
+            List<IrqDeviceInfo> list = new List<IrqDeviceInfo>();
+            if (IntPtr.Size != 8) return list.ToArray();
+            ReadBus("PCI", list);
+            ReadBus("ACPI", list);
+            return list.ToArray();
+        }
+
+        static void ReadBus(string bus, List<IrqDeviceInfo> list)
+        {
+            IntPtr set = SetupDiGetClassDevsW(IntPtr.Zero, bus, IntPtr.Zero, DIGCF_PRESENT_ALLCLASSES);
+            if (set == IntPtr.Zero || set == new IntPtr(-1)) return;
+            try
+            {
+                SP_DEVINFO_DATA d = new SP_DEVINFO_DATA();
+                d.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+                for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref d); i++)
+                {
+                    uint st, prob;
+                    if (CM_Get_DevNode_Status(out st, out prob, d.DevInst, 0) != 0) continue;
+                    if ((st & DN_STARTED) == 0 || (st & DN_HAS_PROBLEM) != 0) continue;
+                    IrqDeviceInfo info = ReadDevice(d.DevInst);
+                    if (info != null) list.Add(info);
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+        }
+
+        static IrqDeviceInfo ReadDevice(uint devInst)
+        {
+            IntPtr conf;
+            if (CM_Get_First_Log_Conf(out conf, devInst, ALLOC_LOG_CONF) != 0) return null;
+            IntPtr cur = IntPtr.Zero;
+            List<int> lines = new List<int>();
+            int messages = 0;
+            try
+            {
+                for (int n = 0; n < 4096; n++)
+                {
+                    IntPtr next; uint id;
+                    if (CM_Get_Next_Res_Des(out next, cur == IntPtr.Zero ? conf : cur, ResType_IRQ, out id, 0) != 0) break;
+                    if (cur != IntPtr.Zero) CM_Free_Res_Des_Handle(cur);
+                    cur = next;
+                    uint size;
+                    if (CM_Get_Res_Des_Data_Size(out size, cur, 0) != 0 || size < 24 || size > 4096) continue;
+                    byte[] data = new byte[size];
+                    if (CM_Get_Res_Des_Data(cur, data, size, 0) != 0) continue;
+                    int line, msg;
+                    if (!Decode(data, out line, out msg)) continue;
+                    if (msg > 0) messages += msg;
+                    else if (!lines.Contains(line)) lines.Add(line);
+                }
+            }
+            finally
+            {
+                if (cur != IntPtr.Zero) CM_Free_Res_Des_Handle(cur);
+                CM_Free_Log_Conf_Handle(conf);
+            }
+            if (messages == 0 && lines.Count == 0) return null;
+            IrqDeviceInfo info = new IrqDeviceInfo();
+            StringBuilder sb = new StringBuilder(512);
+            if (CM_Get_Device_IDW(devInst, sb, sb.Capacity, 0) != 0) return null;
+            info.PnpDeviceId = sb.ToString();
+            info.Lines = lines.ToArray();
+            info.Messages = messages;
+            info.Service = Text(devInst, 0x05);                             // CM_DRP_SERVICE
+            if (lines.Count > 0)
+            {
+                info.Name = Text(devInst, 0x0D);                            // CM_DRP_FRIENDLYNAME
+                if (info.Name.Length == 0) info.Name = Text(devInst, 0x01); // CM_DRP_DEVICEDESC
+            }
+            return info;
+        }
+
+        static string Text(uint devInst, uint prop)
+        {
+            uint type, len = 1024;
+            byte[] b = new byte[1024];
+            if (CM_Get_DevNode_Registry_PropertyW(devInst, prop, out type, b, ref len, 0) != 0 || len < 2 || len > 1024) return "";
+            return Encoding.Unicode.GetString(b, 0, (int)len).TrimEnd('\0').Trim();
+        }
+    }
+}
+
+// --- 12. MouseRateNative (how often the mouse reports, for the Mouse Polling Check) ---
+namespace ZeroHook
+{
+    // What the movements of one mouse say about its report rate
+    public sealed class MouseRateResult
+    {
+        public int Reports;            // reports in the whole run
+        public double MovingSec;       // time the mouse was moving (tenths of a second with reports)
+        public bool Enough;            // two seconds of movement: the figures below count
+        public double RateHz;          // reached or passed in the best tenth of the moving time
+        public int StepHz;             // the usual setting it is close to (125 ... 8000), 0 for none
+        public double AverageHz;       // over the whole moving time
+        public double CountsPerReport; // distance in one report while it was at its fastest
+        public bool FastEnough;        // false: the hand was too slow to fill every report, so RateHz is a lower limit
+        public int FastSlices;         // tenths of a second with fast movement ...
+        public int FastSlicesLow;      // ... of them under 80% of RateHz
+        public int Pauses;             // 10-60 ms without a report in the middle of a fast movement
+        public double LongestPauseMs;
+        public int LatePauses;         // of them: the reports then came all at once (Windows or the PC was late)
+        public bool Absolute;          // positions instead of movements (remote desktop, virtual machine, tablet)
+    }
+
+    // Reads the mouse for some seconds with Raw Input: mouse only, only while ZeroHook is in front, nothing saved.
+    // It keeps when reports came in, how many and how far they moved, never where to.
+    public sealed class MouseRateCapture
+    {
+        public const int Waiting = 0, Measuring = 1, Done = 2, Stopped = 3, NoMovement = 4, Failed = 5;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTDEVICE { public ushort UsagePage; public ushort Usage; public uint Flags; public IntPtr Target; }   // 16 bytes
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSG { public IntPtr Hwnd; public uint Message; public IntPtr W; public IntPtr L; public uint Time; public int X; public int Y; public uint Private; }
+
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterRawInputDevices([In] RAWINPUTDEVICE[] d, uint n, uint size);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint GetRegisteredRawInputDevices([Out] RAWINPUTDEVICE[] d, ref uint n, uint size);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint GetRawInputBuffer(IntPtr data, ref uint size, uint headerSize);
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern uint GetRawInputDeviceInfoW(IntPtr dev, uint cmd, StringBuilder data, ref uint size);
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+        [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr h);
+        [DllImport("user32.dll")] private static extern bool PeekMessageW(out MSG m, IntPtr h, uint min, uint max, uint remove);
+        [DllImport("user32.dll")] private static extern IntPtr DispatchMessageW(ref MSG m);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint MsgWaitForMultipleObjectsEx(uint n, IntPtr[] h, uint ms, uint mask, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Locate_DevNodeW(out uint inst, string id, uint flags);
+        [DllImport("cfgmgr32.dll")] private static extern int CM_Get_Parent(out uint parent, uint inst, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Get_Device_IDW(uint inst, StringBuilder buf, int len, uint flags);
+
+        private const uint SinkFlag = 0;         // no RIDEV_INPUTSINK: Windows sends nothing while another program is in front
+        private const int MaxBatches = 200000;   // 8000 a second for 25 seconds
+        private const int MaxDevices = 16;
+
+        private readonly object gate = new object();
+        private readonly ManualResetEvent stop = new ManualResetEvent(false);
+        private Thread worker;
+        private readonly int seconds, waitSeconds;
+        private readonly bool clicks;
+        private readonly List<long[]> presses = new List<long[]>();   // time, button 0-4, 1 pressed or 0 let go, batch
+        private long[] t; private int[] packets; private int[] dist; private byte[] dev;
+        private int count;
+        private readonly IntPtr[] handles = new IntPtr[MaxDevices];
+        private readonly int[] perDevice = new int[MaxDevices];
+        private readonly bool[] absolute = new bool[MaxDevices];
+        private int devices;
+        private readonly int[] nowReports = new int[MaxDevices], nowMoved = new int[MaxDevices];   // of the batch in hand
+        private long batch;
+        private volatile int state;
+        private long tFirst;
+        private volatile string error = "";
+
+        // clicks: the button test, which starts with the first press; otherwise the rate test, which starts with the first movement
+        public MouseRateCapture(int seconds, int waitSeconds, bool clicks) { this.seconds = seconds; this.waitSeconds = waitSeconds; this.clicks = clicks; }
+        public int State { get { return state; } }
+        public string Error { get { return error; } }
+        public double Elapsed { get { long a = Interlocked.Read(ref tFirst); return a == 0 ? 0 : (Stopwatch.GetTimestamp() - a) / (double)Stopwatch.Frequency; } }
+
+        public void Start()
+        {
+            if (worker != null) throw new InvalidOperationException("Started already.");
+            t = new long[MaxBatches]; packets = new int[MaxBatches]; dist = new int[MaxBatches]; dev = new byte[MaxBatches];
+            worker = new Thread(Run);
+            worker.IsBackground = true;
+            worker.Name = "ZeroHook mouse check";
+            worker.Priority = ThreadPriority.Highest;
+            worker.Start();
+        }
+
+        // Ends the run and waits for the thread, two seconds at most
+        public void Stop()
+        {
+            stop.Set();
+            Thread w = worker;
+            if (w != null && w != Thread.CurrentThread) w.Join(2000);
+        }
+
+        // Reports in the last half second, for the live figure
+        public double LiveHz()
+        {
+            lock (gate)
+            {
+                if (count == 0) return 0;
+                long now = Stopwatch.GetTimestamp(), from = now - Stopwatch.Frequency / 2;
+                long n = 0; int i = count - 1;
+                while (i >= 0 && t[i] >= from) { n += packets[i]; i--; }
+                return n * 2.0;
+            }
+        }
+
+        private int DeviceIndex(IntPtr h)
+        {
+            for (int i = 0; i < devices; i++) if (handles[i] == h) return i;
+            if (devices >= MaxDevices) return -1;
+            handles[devices] = h;
+            return devices++;
+        }
+
+        private void Run()
+        {
+            IntPtr hwnd = IntPtr.Zero, buf = IntPtr.Zero;
+            bool registered = false;
+            const int BufBytes = 48 * 512;
+            uint header = (uint)(8 + 2 * IntPtr.Size);              // RAWINPUTHEADER: 24 bytes in a 64-bit process
+            uint devSize = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE));
+            int end = Failed;
+            try
+            {
+                if (IntPtr.Size != 8) throw new NotSupportedException("Needs a 64-bit process.");
+                uint have = 0;
+                GetRegisteredRawInputDevices(null, ref have, devSize);
+                if (have > 0)
+                {
+                    RAWINPUTDEVICE[] old = new RAWINPUTDEVICE[have];
+                    uint got = GetRegisteredRawInputDevices(old, ref have, devSize);
+                    if (got != uint.MaxValue)
+                        for (int i = 0; i < got && i < old.Length; i++)
+                            if (old[i].UsagePage == 1 && old[i].Usage == 2) throw new InvalidOperationException("Something in ZeroHook reads the mouse already.");
+                }
+                hwnd = CreateWindowExW(0, "Message", null, 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (hwnd == IntPtr.Zero) hwnd = CreateWindowExW(0, "Static", null, 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (hwnd == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                buf = Marshal.AllocHGlobal(BufBytes);
+                RAWINPUTDEVICE[] r = new RAWINPUTDEVICE[1];
+                r[0].UsagePage = 1; r[0].Usage = 2; r[0].Flags = SinkFlag; r[0].Target = hwnd;   // the mouse, nothing else
+                if (!RegisterRawInputDevices(r, 1, devSize)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                registered = true;
+
+                IntPtr[] waitOn = new IntPtr[] { stop.SafeWaitHandle.DangerousGetHandle() };
+                long freq = Stopwatch.Frequency, begin = Stopwatch.GetTimestamp();
+                int idle = 0;
+                end = Stopped;
+                while (true)
+                {
+                    uint w = MsgWaitForMultipleObjectsEx(1, waitOn, 100, 0x04FF, 4);   // QS_ALLINPUT, MWMO_INPUTAVAILABLE
+                    if (w == 0) break;
+                    if (w == uint.MaxValue) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                    long now = Stopwatch.GetTimestamp(), before = batch;
+                    while (true)
+                    {
+                        uint size = BufBytes;
+                        uint got = GetRawInputBuffer(buf, ref size, header);
+                        if (got == 0) break;
+                        if (got == uint.MaxValue) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                        batch++;
+                        bool go = Take(buf, BufBytes, got, now);
+                        if (go && Interlocked.Read(ref tFirst) == 0) { Interlocked.Exchange(ref tFirst, now); state = Measuring; }
+                        now = Stopwatch.GetTimestamp();
+                    }
+                    MSG msg;
+                    bool other = false;
+                    while (PeekMessageW(out msg, IntPtr.Zero, 0, 0x00FE, 1)) { DispatchMessageW(ref msg); other = true; }       // everything but WM_INPUT (0x00FF)
+                    while (PeekMessageW(out msg, IntPtr.Zero, 0x0100, 0xFFFF, 1)) { DispatchMessageW(ref msg); other = true; }
+                    // Woken again and again for nothing: something is stuck in the queue, and this thread must not take a CPU core
+                    if (w == 1 && batch == before && !other) { if (++idle >= 200) stop.WaitOne(1); } else idle = 0;
+                    long first = Interlocked.Read(ref tFirst);
+                    if (first != 0 && now - first >= seconds * freq) { end = Done; break; }
+                    if (first == 0 && now - begin >= waitSeconds * freq) { end = NoMovement; break; }
+                }
+            }
+            catch (Exception ex) { error = ex.Message; end = Failed; }
+            finally
+            {
+                if (registered)
+                {
+                    RAWINPUTDEVICE[] r = new RAWINPUTDEVICE[1];
+                    r[0].UsagePage = 1; r[0].Usage = 2; r[0].Flags = 1; r[0].Target = IntPtr.Zero;   // RIDEV_REMOVE
+                    RegisterRawInputDevices(r, 1, devSize);
+                }
+                if (hwnd != IntPtr.Zero) DestroyWindow(hwnd);
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                state = end;
+            }
+        }
+
+        // Counts what one GetRawInputBuffer gave: a RAWINPUTHEADER of 24 bytes and a RAWMOUSE of 24 bytes for each report, with
+        // usFlags at 24, usButtonFlags at 28, lLastX at 36 and lLastY at 40. True when the run starts with it.
+        private bool Take(IntPtr buf, int bytes, uint reports, long now)
+        {
+            Array.Clear(nowReports, 0, MaxDevices); Array.Clear(nowMoved, 0, MaxDevices);
+            int off = 0; bool go = false;
+            for (uint i = 0; i < reports && off + 24 <= bytes; i++)
+            {
+                int type = Marshal.ReadInt32(buf, off), len = Marshal.ReadInt32(buf, off + 4);
+                if (len < 24 || len > bytes - off) break;
+                int k = type == 0 && len >= 48 ? DeviceIndex(Marshal.ReadIntPtr(buf, off + 8)) : -1;
+                if (k >= 0)
+                {
+                    if ((Marshal.ReadInt16(buf, off + 24) & 1) != 0) absolute[k] = true;
+                    long m = Math.Abs((long)Marshal.ReadInt32(buf, off + 36)) + Math.Abs((long)Marshal.ReadInt32(buf, off + 40));
+                    int buttons = Marshal.ReadInt16(buf, off + 28) & 0xFFFF;
+                    // The rate test: a click or the wheel with the mouse at rest says nothing about how often movements come,
+                    // nor does an empty report before the first movement
+                    if (clicks || m > 0 || (buttons == 0 && (go || Interlocked.Read(ref tFirst) != 0))) { nowReports[k]++; nowMoved[k] = (int)Math.Min(int.MaxValue, nowMoved[k] + m); }
+                    int flags = buttons & 0x3FF;   // two bits for each button: pressed, let go
+                    if (clicks ? (flags & 0x155) != 0 : m > 0) go = true;
+                    if (clicks && flags != 0)
+                        lock (gate)
+                            for (int b = 0; b < 5; b++)
+                            {
+                                if ((flags & (1 << (2 * b))) != 0 && presses.Count < 5000) presses.Add(new long[] { now, b, 1, batch });
+                                if ((flags & (2 << (2 * b))) != 0 && presses.Count < 5000) presses.Add(new long[] { now, b, 0, batch });
+                            }
+                }
+                off += (len + 7) & ~7;
+            }
+            lock (gate)
+            {
+                for (int k = 0; k < devices; k++)
+                {
+                    if (nowReports[k] == 0 || count >= MaxBatches) continue;
+                    t[count] = now; packets[count] = nowReports[k]; dist[count] = nowMoved[k]; dev[count] = (byte)k; count++;
+                    perDevice[k] += nowReports[k];
+                }
+            }
+            return go;
+        }
+
+        private int BusiestDevice()
+        {
+            int best = -1;
+            for (int i = 0; i < devices; i++) if (best < 0 || perDevice[i] > perDevice[best]) best = i;
+            return best;
+        }
+
+        // Ten numbers: presses of the five buttons (left, right, middle, back, forward), then their double presses
+        public int[] Buttons()
+        {
+            lock (gate) { return CountPresses(presses.ToArray(), Stopwatch.Frequency); }
+        }
+
+        // Pure. A press less than 15 ms after the same button was let go is faster than a finger. Both in one batch: the
+        // time between them isn't known, so it doesn't count.
+        public static int[] CountPresses(long[][] p, long freq)
+        {
+            int[] r = new int[10];
+            long[] up = new long[5]; long[] upBatch = new long[5];
+            foreach (long[] e in p)
+            {
+                int b = (int)e[1];
+                if (e[2] == 0) { up[b] = e[0]; upBatch[b] = e[3]; continue; }
+                r[b]++;
+                if (up[b] != 0 && upBatch[b] != e[3] && e[0] - up[b] < freq * 15 / 1000) r[5 + b]++;
+            }
+            return r;
+        }
+
+        // The mouse that sent the most reports. Null while the run is still going or without a report.
+        public MouseRateResult Result()
+        {
+            if (state == Waiting || state == Measuring) return null;
+            lock (gate)
+            {
+                int k = BusiestDevice();
+                if (k < 0) return null;
+                int n = 0;
+                for (int i = 0; i < count; i++) if (dev[i] == k) n++;
+                long[] a = new long[n]; int[] p = new int[n]; int[] d = new int[n];
+                n = 0;
+                for (int i = 0; i < count; i++) if (dev[i] == k) { a[n] = t[i]; p[n] = packets[i]; d[n] = dist[i]; n++; }
+                MouseRateResult r = Analyze(a, p, d, Stopwatch.Frequency);
+                r.Absolute = absolute[k];
+                return r;
+            }
+        }
+
+        // The USB or Bluetooth device behind that mouse as Windows' instance ID, "" for a touchpad or software (handle 0),
+        // "OTHER" for a mouse that is neither, or that is gone meanwhile. Only for finding it in the USB Port Map: it can hold a serial number, so never show, log or save it.
+        public string DeviceInstance()
+        {
+            IntPtr h;
+            lock (gate) { int k = BusiestDevice(); if (k < 0) return ""; h = handles[k]; }
+            if (h == IntPtr.Zero) return "";
+            uint size = 0;
+            GetRawInputDeviceInfoW(h, 0x20000007, null, ref size);   // RIDI_DEVICENAME, size in characters
+            if (size == 0 || size > 4096) return "OTHER";
+            StringBuilder sb = new StringBuilder((int)size + 1);
+            uint got = GetRawInputDeviceInfoW(h, 0x20000007, sb, ref size);
+            if (got == uint.MaxValue || got == 0) return "OTHER";
+            string parent = ParentOf(sb.ToString());
+            return parent.Length > 0 ? parent : "OTHER";
+        }
+
+        // \\?\HID#VID_1234&PID_5678#7&1&0&0000#{guid} -> HID\VID_1234&PID_5678\7&1&0&0000
+        public static string InstanceFromPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.Length < 5) return "";
+            string s = path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\??\", StringComparison.Ordinal) ? path.Substring(4) : path;
+            int g = s.LastIndexOf("#{", StringComparison.Ordinal);
+            if (g > 0) s = s.Substring(0, g);
+            return s.Replace('#', '\\');
+        }
+
+        private static string ParentOf(string path)
+        {
+            uint inst;
+            if (CM_Locate_DevNodeW(out inst, InstanceFromPath(path), 0) != 0) return "";
+            for (int i = 0; i < 6; i++)
+            {
+                StringBuilder id = new StringBuilder(256);
+                if (CM_Get_Device_IDW(inst, id, 256, 0) != 0) return "";
+                string s = id.ToString();
+                if (s.StartsWith(@"BTH", StringComparison.OrdinalIgnoreCase)) return s;                         // BTHENUM, BTHLE, BTHLEDEVICE
+                if (s.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase) && s.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase) < 0) return s;
+                uint up;
+                if (CM_Get_Parent(out up, inst, 0) != 0) return "";
+                inst = up;
+            }
+            return "";
+        }
+
+        private static readonly int[] Steps = new int[] { 125, 250, 500, 1000, 2000, 4000, 8000 };
+
+        // Pure: t = when a batch of reports was read, packets = how many, dist = how far they moved together (|x| + |y|)
+        public static MouseRateResult Analyze(long[] t, int[] packets, int[] dist, long freq)
+        {
+            MouseRateResult r = new MouseRateResult();
+            int n = t.Length;
+            for (int i = 0; i < n; i++) r.Reports += packets[i];
+            if (n < 2 || freq <= 0) return r;
+            long slice = freq / 10;
+            List<double> rates = new List<double>(); List<double> cpr = new List<double>();
+            long movingTicks = 0, movingReports = 0;
+            int a = 0;
+            while (a < n)
+            {
+                long end = t[a] + slice;
+                int b = a; long reports = 0, moved = 0;
+                while (b + 1 < n && t[b + 1] < end) { b++; reports += packets[b]; moved += dist[b]; }
+                long span = t[b] - t[a];
+                // the first batch only starts the clock: its reports belong to the time before it
+                if (span >= slice * 7 / 10 && reports >= 5)
+                {
+                    rates.Add(reports * (double)freq / span);
+                    cpr.Add(moved / (double)reports);
+                    movingTicks += span; movingReports += reports;
+                }
+                a = b + 1;
+            }
+            r.MovingSec = rates.Count / 10.0;
+            if (rates.Count == 0) return r;
+            r.AverageHz = movingReports * (double)freq / movingTicks;
+            double[] sorted = rates.ToArray();
+            Array.Sort(sorted);
+            r.RateHz = sorted[Math.Max(0, sorted.Length - (int)Math.Ceiling(sorted.Length / 10.0))];
+            r.Enough = rates.Count >= 20;
+            foreach (int s in Steps) if (Math.Abs(r.RateHz - s) <= s * 0.08) r.StepHz = s;
+            List<double> top = new List<double>();
+            for (int i = 0; i < rates.Count; i++) if (rates[i] >= r.RateHz) top.Add(cpr[i]);
+            top.Sort();
+            r.CountsPerReport = top[top.Count / 2];
+            r.FastEnough = r.CountsPerReport >= 2.0;
+            for (int i = 0; i < rates.Count; i++)
+            {
+                if (cpr[i] < 4.0) continue;
+                r.FastSlices++;
+                if (rates[i] < r.RateHz * 0.8) r.FastSlicesLow++;
+            }
+            if (!r.Enough || r.RateHz < 100) return r;
+
+            // Pauses: a hand can't stop and start again at full speed that quickly, and a lifted mouse takes longer
+            double slot = freq / r.RateHz;
+            double min = Math.Max(freq * 0.010, slot * 5), max = freq * 0.060;
+            double near = Math.Max(freq * 0.010, slot * 4);
+            for (int i = 1; i < n; i++)
+            {
+                double gap = t[i] - t[i - 1];
+                if (gap < min || gap > max) continue;
+                long bd = 0; int bn = 0, j = i - 1;
+                while (j > 0 && t[i - 1] - t[j - 1] <= near) { bd += dist[j]; bn += packets[j]; j--; }
+                double bt = t[i - 1] - t[j];
+                long fd = 0; int fn = 0; j = i;
+                while (j + 1 < n && t[j + 1] - t[i] <= near) { j++; fd += dist[j]; fn += packets[j]; }
+                double ft = t[j] - t[i];
+                if (bn < 3 || fn < 3 || bt <= 0 || ft <= 0) continue;
+                // at least three counts for each report that was due, right before and right after
+                if (bd / (bt / slot) < 3.0 || fd / (ft / slot) < 3.0) continue;
+                r.Pauses++;
+                r.LongestPauseMs = Math.Max(r.LongestPauseMs, gap * 1000.0 / freq);
+                // The reports that were held up can be read one by one: all within 2 ms, less what is due in that time
+                long held = 0;
+                for (j = i; j < n && t[j] - t[i] <= freq * 0.002; j++) held += packets[j];
+                if (held - freq * 0.002 / slot >= gap / slot * 0.5) r.LatePauses++;
+            }
+            return r;
+        }
+    }
+}
+
+// --- 11. NetLagNative (router and internet answer times) ---
+namespace ZeroHook
+{
+    using System.Net;
+    using System.Net.NetworkInformation;
+    using System.Net.Sockets;
+    using System.Text.RegularExpressions;
+
+    // What one row of answers says. Values: one per half second, NaN = not asked, -1 = no answer, otherwise milliseconds
+    public sealed class NetLagStats
+    {
+        public int Sent, Lost, Late;
+        public double Median, Max, Jitter;
+        public double Usual;             // what "late" is measured from
+        public int Bad { get { return Lost + Late; } }
+        public int Answered { get { return Sent - Lost; } }
+    }
+
+    // Asks the router and two public addresses for an answer (ping) twice a second, side by side. Nothing is changed.
+    // Runs on threads of its own; the window only reads. No address leaves this class.
+    public sealed class NetLagCheck
+    {
+        public const double LateMs = 30;        // slower than the middle answer by this much = too late for a game (see Stats)
+        const int Every = 500, Timeout = 900;   // two threads per target take turns, so a lost ping doesn't delay the next
+        [DllImport("iphlpapi.dll")]
+        static extern uint GetBestRoute2(IntPtr luid, uint index, IntPtr source, byte[] destination, uint options, byte[] row, byte[] bestSource);
+        static readonly Regex VpnName = new Regex(@"vpn|\btap\b|tap-|wintun|wireguard|tunnel|zerotier|tailscale|hamachi|nordlynx|mullvad|proton|anyconnect|pangp", RegexOptions.IgnoreCase);
+
+        // Windows calls these Ethernet too: a virtual switch, a phone on USB or Bluetooth
+        static readonly Regex NoCable = new Regex(@"virtual|ndis\b|apple mobile|bluetooth", RegexOptions.IgnoreCase);
+
+        readonly int ticks;
+        readonly IPAddress[] address = new IPAddress[3];     // 0 router, 1 and 2 public
+        readonly float[][] values = new float[3][];
+        readonly double[] traffic;                           // Mbit/s in both directions, per second, -1 = not read
+        readonly double[] windows;                           // the part of it that Windows' own download service moved, -1 = not known
+        readonly ManualResetEvent stop = new ManualResetEvent(false);
+        readonly bool given;
+        NetworkInterface adapter;
+        long start;
+        int left;
+        volatile string state = "Ready";                     // Ready, Starting, Running, Done, NoNetwork, Failed
+        volatile string error = "";
+
+        public string State { get { return state; } }
+        public string Error { get { return error; } }
+        public string Medium = "";                           // Cable, Wi-Fi, Mobile, Other
+        public bool Vpn, V6;
+        public int Slow;                                     // answers this PC picked up late (its own delay, taken off)
+        public int Ticks { get { return ticks; } }
+        public bool HasRouter { get { return address[0] != null; } }
+
+        public NetLagCheck(int seconds) : this(seconds, null) { }
+        // Tests only: router, public 1, public 2 (null = none)
+        public NetLagCheck(int seconds, IPAddress[] targets)
+        {
+            ticks = Math.Max(1, seconds * 1000 / Every);
+            traffic = new double[seconds + 1];
+            for (int i = 0; i < traffic.Length; i++) traffic[i] = -1;
+            windows = (double[])traffic.Clone();
+            for (int t = 0; t < 3; t++) { values[t] = new float[ticks]; for (int i = 0; i < ticks; i++) values[t][i] = float.NaN; }
+            if (targets != null) { given = true; for (int t = 0; t < 3 && t < targets.Length; t++) address[t] = targets[t]; }
+        }
+
+        public void Start()
+        {
+            if (state != "Ready") return;
+            state = "Starting";
+            Go(Setup);
+        }
+        public void Stop() { stop.Set(); }
+        public float[] Values(int target) { return (float[])values[target].Clone(); }
+        public double[] Traffic() { return (double[])traffic.Clone(); }
+        public double[] WindowsTraffic() { return (double[])windows.Clone(); }
+        public double Elapsed { get { long s = Interlocked.Read(ref start); return s == 0 ? 0 : (Stopwatch.GetTimestamp() - s) / (double)Stopwatch.Frequency; } }
+
+        static void Go(ThreadStart work) { Thread t = new Thread(work, 262144); t.IsBackground = true; t.Start(); }
+
+        void Setup()
+        {
+            try
+            {
+                if (!given && !FindWay()) { state = "NoNetwork"; return; }
+                // The first answer is slower (address lookup, first use of the code), so it isn't counted
+                List<Thread> first = new List<Thread>();
+                for (int t = 0; t < 3; t++)
+                {
+                    if (address[t] == null) continue;
+                    IPAddress to = address[t];
+                    Thread w = new Thread(delegate() { try { using (Ping p = new Ping()) Once(p, to); } catch { } }, 262144);
+                    w.IsBackground = true; w.Start(); first.Add(w);
+                }
+                foreach (Thread w in first) w.Join(3000);
+                if (stop.WaitOne(0)) { state = "Done"; return; }
+                List<ThreadStart> jobs = new List<ThreadStart>();
+                for (int t = 0; t < 3; t++)
+                {
+                    if (address[t] == null) continue;
+                    int target = t;
+                    for (int half = 0; half < 2; half++) { int h = half; jobs.Add(delegate() { Ask(target, h); }); }
+                }
+                Slow = 0;
+                left = jobs.Count;
+                Interlocked.Exchange(ref start, Stopwatch.GetTimestamp());
+                state = "Running";
+                foreach (ThreadStart j in jobs) Go(j);
+                if (adapter != null) Go(Count);
+            }
+            catch (Exception e) { error = e.GetType().Name; state = "Failed"; }
+        }
+
+        float Once(Ping p, IPAddress to)
+        {
+            long a = Stopwatch.GetTimestamp();
+            PingReply r = p.Send(to, Timeout, Payload);
+            double ms = (Stopwatch.GetTimestamp() - a) * 1000.0 / Stopwatch.Frequency;
+            if (r.Status != IPStatus.Success) return -1;
+            // Windows' own value has whole milliseconds only, but it doesn't grow when a busy PC picks the answer up late
+            if (ms > r.RoundtripTime + 2) { ms = r.RoundtripTime + 0.5; Interlocked.Increment(ref Slow); }
+            return (float)ms;
+        }
+        static readonly byte[] Payload = new byte[32];
+
+        void Ask(int target, int half)
+        {
+            try
+            {
+                using (Ping p = new Ping())
+                    for (int i = half; i < ticks; i += 2)
+                    {
+                        double wait = i * (double)Every - Elapsed * 1000;
+                        if (wait < -Every) continue;     // the PC slept or stood still: not asked, so not lost either
+                        if (stop.WaitOne(wait > 0 ? (int)wait : 0)) break;
+                        float v;
+                        try { v = Once(p, address[target]); } catch { v = -1; }
+                        if (stop.WaitOne(0)) break;      // ended while waiting: this one doesn't count
+                        values[target][i] = v;
+                    }
+            }
+            catch (Exception e) { error = e.GetType().Name; }
+            if (Interlocked.Decrement(ref left) == 0) state = "Done";
+        }
+
+        // How much this PC itself sends and receives, once a second, and how much of it Windows' own download service
+        void Count()
+        {
+            DownloadService service = null;
+            try
+            {
+                try { service = new DownloadService(); } catch { }
+                long last = -1; double at = 0;
+                while (state == "Running" && !stop.WaitOne(1000))
+                {
+                    IPInterfaceStatistics s = adapter.GetIPStatistics();
+                    long now = s.BytesReceived + s.BytesSent; double t = Elapsed;
+                    long mine = -1;
+                    if (service != null) try { mine = service.Moved(); } catch { }
+                    if (last >= 0 && now >= last && t > at)
+                    {
+                        int i = (int)at;
+                        if (i < traffic.Length)
+                        {
+                            traffic[i] = (now - last) * 8 / 1e6 / (t - at);
+                            if (mine >= 0) windows[i] = mine * 8 / 1e6 / (t - at);
+                        }
+                    }
+                    last = now; at = t;
+                }
+            }
+            catch { }
+            finally { if (service != null) service.Dispose(); }
+        }
+
+        // Windows' own download service (Delivery Optimization: updates, the Store, the Xbox app). It is only looked at: which
+        // process it runs in, and how many bytes that one has moved. A question to the service itself could start it.
+        sealed class DownloadService : IDisposable
+        {
+            [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+            [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+            [DllImport("advapi32.dll")] static extern bool CloseServiceHandle(IntPtr handle);
+            [DllImport("advapi32.dll")] static extern bool QueryServiceStatusEx(IntPtr service, int level, [Out] byte[] status, int size, out int needed);
+            [DllImport("advapi32.dll", ExactSpelling = true)] static extern bool EnumServicesStatusExW(IntPtr manager, int level, uint type, uint state, [Out] byte[] list, int size, out int needed, out int count, ref int resume, IntPtr group);
+            [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+            [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr process, [Out] ulong[] counters);
+            [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+            const long Much = 125000;                                // bytes a second, 1 Mbit/s: less never decides anything
+            IntPtr manager, service, process;
+            int id;                                                  // of its process, 0 = it isn't running
+            int looks;                                               // with a lot of bytes, since it was last seen alone
+            ulong[] last;                                            // its counters at the last look, null = none yet
+            byte[] list;
+
+            public DownloadService()
+            {
+                manager = OpenSCManagerW(null, null, 5);                                            // connect, enumerate
+                if (manager != IntPtr.Zero) service = OpenServiceW(manager, "DoSvc", 4);            // query status
+            }
+            public void Dispose()
+            {
+                Leave();
+                if (service != IntPtr.Zero) CloseServiceHandle(service);
+                if (manager != IntPtr.Zero) CloseServiceHandle(manager);
+                service = manager = IntPtr.Zero;
+            }
+            void Leave() { if (process != IntPtr.Zero) CloseHandle(process); process = IntPtr.Zero; }
+
+            // Bytes since the last call. 0: it isn't running, or this is the first look at its process. -1: can't be told (no
+            // such service, no access, or other services share its process)
+            public long Moved()
+            {
+                byte[] status = new byte[36]; int needed;                                           // SERVICE_STATUS_PROCESS
+                if (service == IntPtr.Zero || !QueryServiceStatusEx(service, 0, status, status.Length, out needed)) { last = null; return -1; }
+                int now = BitConverter.ToInt32(status, 28);
+                if (now != id)
+                {
+                    // Held open for as long as it is looked at, so Windows can't give its number to another process meanwhile
+                    Leave();
+                    id = now; looks = 0; last = null;
+                    if (id != 0 && IsAlone()) process = OpenProcess(0x1000, false, id);             // query limited information
+                }
+                if (id == 0) return 0;
+                ulong[] c = new ulong[6];                                                           // IO_COUNTERS
+                if (process == IntPtr.Zero || !GetProcessIoCounters(process, c)) { last = null; return -1; }
+                // 4: written to files, 5: everything but files, so its sockets. A fast download misses a fifth of its bytes in 5,
+                // an upload or one that a program reads as it comes is not in 4: the larger one counts.
+                long moved = last == null ? 0 : (long)Math.Max(c[4] - last[4], c[5] - last[5]);
+                last = c;
+                // Another service can move in while it runs: from then on the bytes may be that one's. Windows needs 8 ms for this
+                // answer, so it is only asked at every tenth look that matters.
+                if (moved >= Much && ++looks >= 10) { looks = 0; if (!IsAlone()) { Leave(); return -1; } }
+                return moved;
+            }
+            // With little memory Windows puts several services into one process
+            bool IsAlone()
+            {
+                if (list == null) list = new byte[262144];                                          // the most that Windows fills
+                int needed, count, resume = 0, found = 0;
+                if (!EnumServicesStatusExW(manager, 0, 0x30, 1, list, list.Length, out needed, out count, ref resume, IntPtr.Zero)) return false;
+                int step = IntPtr.Size == 8 ? 56 : 44;                                              // ENUM_SERVICE_STATUS_PROCESSW
+                for (int i = 0; i < count; i++) if (BitConverter.ToInt32(list, i * step + 2 * IntPtr.Size + 28) == id) found++;
+                return found == 1;
+            }
+        }
+
+        // The adapter and the router that Windows uses for a public address. With a VPN: the router of the adapter under it.
+        bool FindWay()
+        {
+            uint index; IPAddress hop;
+            NetworkInterface[] all = NetworkInterface.GetAllNetworkInterfaces();
+            foreach (bool v6 in new bool[] { false, true })
+            {
+                IPAddress one = IPAddress.Parse(v6 ? "2606:4700:4700::1111" : "1.1.1.1");
+                if (!Way(one, out index, out hop)) continue;
+                V6 = v6;
+                address[1] = one;
+                address[2] = IPAddress.Parse(v6 ? "2001:4860:4860::8888" : "8.8.8.8");
+                foreach (NetworkInterface n in all) if (IndexOf(n, v6) == index) adapter = n;
+                Vpn = adapter == null ? hop == null : IsVpn(adapter) || (hop == null && !IsMobile(adapter));
+                NetworkInterface under = Vpn ? null : adapter;
+                if (Vpn)
+                {
+                    hop = null;
+                    List<NetworkInterface> real = new List<NetworkInterface>();
+                    List<IPAddress> routers = new List<IPAddress>();
+                    List<string> mediums = new List<string>();
+                    foreach (NetworkInterface n in all)
+                    {
+                        if (n.OperationalStatus != OperationalStatus.Up || IsVpn(n)) continue;
+                        string m = MediumOf(n);
+                        if (m == "Other" && n.NetworkInterfaceType != NetworkInterfaceType.Ethernet) continue;
+                        IPAddress g = GatewayOf(n);
+                        if (g != null) { real.Add(n); routers.Add(g); mediums.Add(m); }
+                    }
+                    int best = LikeliestOf(mediums);
+                    if (best >= 0) { hop = routers[best]; under = real[best]; }
+                    // A PC that dials in to its provider itself (PPPoE) looks like a VPN, but there is no router below it
+                    if (hop == null && adapter != null && (int)adapter.NetworkInterfaceType == 23 && !VpnName.IsMatch(adapter.Description) && !MobileIsUp(all)) Vpn = false;
+                }
+                address[0] = hop;
+                Medium = MediumOf(under);
+                return true;
+            }
+            return false;
+        }
+        static bool Way(IPAddress to, out uint index, out IPAddress hop)
+        {
+            byte[] sock = new byte[28], row = new byte[104], source = new byte[28], b = to.GetAddressBytes();
+            sock[0] = (byte)(b.Length == 4 ? 2 : 23);                       // SOCKADDR_INET: AF_INET, AF_INET6
+            Array.Copy(b, 0, sock, b.Length == 4 ? 4 : 8, b.Length);
+            hop = null; index = 0;
+            if (GetBestRoute2(IntPtr.Zero, 0, IntPtr.Zero, sock, 0, row, source) != 0) return false;
+            index = BitConverter.ToUInt32(row, 8);                          // MIB_IPFORWARD_ROW2.InterfaceIndex
+            byte[] h = new byte[b.Length];
+            Array.Copy(row, 44 + (b.Length == 4 ? 4 : 8), h, 0, h.Length);  // NextHop, all zero = on this link (a VPN)
+            foreach (byte x in h) if (x != 0) { hop = b.Length == 4 ? new IPAddress(h) : new IPAddress(h, h[0] == 0xFE && (h[1] & 0xC0) == 0x80 ? (long)index : 0L); break; }
+            return true;
+        }
+        static uint IndexOf(NetworkInterface n, bool v6)
+        {
+            try { IPInterfaceProperties p = n.GetIPProperties(); return v6 ? (uint)p.GetIPv6Properties().Index : (uint)p.GetIPv4Properties().Index; } catch { return 0; }
+        }
+        static IPAddress GatewayOf(NetworkInterface n)
+        {
+            try { foreach (GatewayIPAddressInformation g in n.GetIPProperties().GatewayAddresses) if (g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)) return g.Address; } catch { }
+            return null;
+        }
+        static bool IsVpn(NetworkInterface n)
+        {
+            int t = (int)n.NetworkInterfaceType;                            // 23 PPP, 53 virtual (Wintun), 131 tunnel
+            return t == 23 || t == 53 || t == 131 || VpnName.IsMatch(n.Description);
+        }
+        static bool IsMobile(NetworkInterface n) { int t = (int)n.NetworkInterfaceType; return t == 243 || t == 244; }
+        static bool MobileIsUp(NetworkInterface[] all)
+        {
+            foreach (NetworkInterface n in all) if (n.OperationalStatus == OperationalStatus.Up && IsMobile(n)) return true;
+            return false;
+        }
+        // Which of several adapters with a router carries a VPN: a cable goes before Wi-Fi, mobile data and anything else (the
+        // switch of a virtual PC, for one); of two that are alike the first. -1 for none.
+        static int LikeliestOf(List<string> mediums)
+        {
+            foreach (string m in new string[] { "Cable", "Wi-Fi", "Mobile", "Other" }) { int i = mediums.IndexOf(m); if (i >= 0) return i; }
+            return -1;
+        }
+        static string MediumOf(NetworkInterface n)
+        {
+            if (n == null) return "Other";
+            int t = (int)n.NetworkInterfaceType;
+            if (t == 71) return "Wi-Fi";
+            if (IsMobile(n)) return "Mobile";
+            return t == 6 && !NoCable.IsMatch(n.Description) ? "Cable" : "Other";
+        }
+
+        public static NetLagStats Stats(float[] v)
+        {
+            NetLagStats s = new NetLagStats();
+            List<float> ok = new List<float>();
+            double moves = 0; int moved = 0; float before = -1;
+            foreach (float x in v)
+            {
+                if (float.IsNaN(x)) continue;
+                s.Sent++;
+                if (x < 0) { s.Lost++; before = -1; continue; }
+                if (before >= 0) { moves += Math.Abs(x - before); moved++; }
+                before = x; ok.Add(x);
+            }
+            if (ok.Count == 0) return s;
+            ok.Sort();
+            s.Median = ok[ok.Count / 2]; s.Max = ok[ok.Count - 1];
+            s.Jitter = moved > 0 ? moves / moved : 0;
+            // Slow for half of the time or longer: the middle answer is a slow one itself, so the faster quarter is the measure
+            double usual = ok[ok.Count / 4];
+            if (s.Median - usual < LateMs) usual = s.Median;
+            s.Usual = usual;
+            foreach (float x in ok) if (x >= usual + LateMs) s.Late++;
+            return s;
+        }
+        // How many of the internet's lost and late answers came while the router had one too: at the same time, or half a second
+        // before or after
+        public static int Together(float[] router, float[] net)
+        {
+            NetLagStats a = Stats(router), b = Stats(net); int both = 0;
+            for (int i = 0; i < net.Length; i++)
+            {
+                if (!IsBad(net[i], b)) continue;
+                for (int k = Math.Max(0, i - 1); k <= i + 1 && k < router.Length; k++) if (IsBad(router[k], a)) { both++; break; }
+            }
+            return both;
+        }
+        static bool IsBad(float x, NetLagStats s) { return !float.IsNaN(x) && (x < 0 || (s.Answered > 0 && x >= s.Usual + LateMs)); }
+        // The middle answer in the seconds when this PC moved a lot of data (busy) or nearly none, -1 with under 20 answers.
+        // Third: how many answers were lost while it moved nearly none, also in the second before and after.
+        public static double[] ByTraffic(float[] v, double[] perSecond)
+        {
+            List<float> busy = new List<float>(), calm = new List<float>(); int lost = 0;
+            for (int i = 0; i < v.Length; i++)
+            {
+                int sec = i * Every / 1000;
+                if (float.IsNaN(v[i]) || sec >= perSecond.Length || perSecond[sec] < 0) continue;
+                if (v[i] < 0) { if (IsQuiet(perSecond, sec - 1) && IsQuiet(perSecond, sec) && IsQuiet(perSecond, sec + 1)) lost++; continue; }
+                if (perSecond[sec] >= 5) busy.Add(v[i]); else if (perSecond[sec] < 1) calm.Add(v[i]);
+            }
+            busy.Sort(); calm.Sort();
+            return new double[] { calm.Count < 20 ? -1 : calm[calm.Count / 2], busy.Count < 20 ? -1 : busy[busy.Count / 2], lost };
+        }
+        // How much of a lot of traffic was Windows' own download service: its part of the data or of the seconds, whichever is
+        // smaller, 0 to 1. A second that isn't known counts as not its own. -1: under 10 such seconds, or none of them known.
+        public static double WindowsPart(double[] all, double[] windows)
+        {
+            double sum = 0, mine = 0; int seconds = 0, known = 0, most = 0;
+            for (int i = 0; i < all.Length && i < windows.Length; i++)
+            {
+                if (all[i] < 5) continue;
+                double w = Math.Max(0, Math.Min(all[i], windows[i]));
+                seconds++; sum += all[i]; mine += w;
+                if (windows[i] >= 0) known++;
+                if (w * 2 >= all[i]) most++;
+            }
+            return seconds < 10 || known == 0 ? -1 : Math.Min(mine / sum, (double)most / seconds);
+        }
+        static bool IsQuiet(double[] perSecond, int sec) { return sec < 0 || sec >= perSecond.Length || (perSecond[sec] >= 0 && perSecond[sec] < 1); }
+    }
+}
+
+// --- 13. DriverListNative (the drivers of some of Windows' device classes, for the Drivers & Firmware window) ---
+namespace ZeroHook
+{
+    // One device that is there now, with what Windows knows about its driver
+    public sealed class DriverListItem
+    {
+        public string ClassId = "";     // setup class, lower case with braces
+        public string Id = "";          // device instance path: for matching only, never shown or saved
+        public string HardwareId = "";  // first hardware ID ("PCI\VEN_xxxx&DEV_xxxx&..."), holds no serial number
+        public string Name = "";        // friendly name, else the device description
+        public string Provider = "";    // who made the driver ("Microsoft" for Windows' own)
+        public string Version = "";
+        public DateTime Date = DateTime.MinValue; // the driver's date (UTC, a day without a time), MinValue when there is none
+        public string Inf = "";
+        public string Service = "";
+        public int Problem = -1;        // Device Manager's problem code, 0 none, -1 unknown
+    }
+
+    // The devices of some setup classes that are there now, with the version, date and maker of their drivers. Read-only:
+    // Windows' own list (SetupAPI), no device is opened or woken.
+    public static class DriverListNative
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct DevInfo { public int Size; public Guid Class; public uint Inst; public IntPtr Reserved; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PropKey { public Guid Fmt; public uint Pid; public PropKey(string f, uint p) { Fmt = new Guid(f); Pid = p; } }
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr SetupDiGetClassDevsW(ref Guid cls, string enumerator, IntPtr parent, int flags);
+        [DllImport("setupapi.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool SetupDiEnumDeviceInfo(IntPtr set, int index, ref DevInfo info);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool SetupDiGetDeviceInstanceIdW(IntPtr set, ref DevInfo info, StringBuilder id, int size, out int need);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool SetupDiGetDevicePropertyW(IntPtr set, ref DevInfo info, ref PropKey key, out uint type, byte[] buf, int size, out int need, int flags);
+        [DllImport("setupapi.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+        const string Dev = "a45c254e-df1c-4efd-8020-67d146a850e0", Drv = "a8b865dd-2e3d-4094-ad97-e593a70c75d6";
+        static PropKey KDesc = new PropKey(Dev, 2), KHw = new PropKey(Dev, 3), KService = new PropKey(Dev, 6), KFriendly = new PropKey(Dev, 14),
+            KDate = new PropKey(Drv, 2), KVersion = new PropKey(Drv, 3), KInf = new PropKey(Drv, 5), KProvider = new PropKey(Drv, 9),
+            KProblem = new PropKey("4340a6c5-93fa-4706-972c-7b648008a5a7", 3);
+
+        static byte[] Read(IntPtr set, ref DevInfo d, PropKey key, uint wanted, byte[] buf, out int len)
+        {
+            uint type;
+            len = 0;
+            int need;
+            if (!SetupDiGetDevicePropertyW(set, ref d, ref key, out type, buf, buf.Length, out need, 0))
+            {
+                if (Marshal.GetLastWin32Error() != 122 || need <= 0 || need > 1048576) return null; // 122: buffer too small
+                buf = new byte[need];
+                if (!SetupDiGetDevicePropertyW(set, ref d, ref key, out type, buf, buf.Length, out need, 0)) return null;
+            }
+            if (type != wanted || need > buf.Length) return null;
+            len = need;
+            return buf;
+        }
+
+        // A text, or the first one of a list (DEVPROP_TYPE_STRING 0x12, DEVPROP_TYPE_STRING_LIST 0x2012)
+        static string Text(IntPtr set, ref DevInfo d, PropKey key, uint type, byte[] buf)
+        {
+            int len;
+            byte[] b = Read(set, ref d, key, type, buf, out len);
+            if (b == null || len < 2) return "";
+            string s = Encoding.Unicode.GetString(b, 0, len & ~1);
+            int end = s.IndexOf('\0');
+            return (end < 0 ? s : s.Substring(0, end)).Trim();
+        }
+
+        // classes: setup class GUIDs. Throws nothing for a class that can't be read, it is left out then.
+        public static DriverListItem[] Get(string[] classes)
+        {
+            var list = new List<DriverListItem>();
+            var buf = new byte[2048];
+            foreach (string c in classes ?? new string[0])
+            {
+                Guid g;
+                if (!Guid.TryParse(c, out g)) continue;
+                IntPtr set = SetupDiGetClassDevsW(ref g, null, IntPtr.Zero, 2); // DIGCF_PRESENT
+                if (set == new IntPtr(-1)) continue;
+                try
+                {
+                    var d = new DevInfo();
+                    d.Size = Marshal.SizeOf(typeof(DevInfo)); // 32 bytes in a 64-bit process
+                    for (int i = 0; i < 4096 && SetupDiEnumDeviceInfo(set, i, ref d); i++)
+                    {
+                        var it = new DriverListItem();
+                        it.ClassId = g.ToString("B");
+                        int need, len;
+                        var id = new StringBuilder(512);
+                        if (SetupDiGetDeviceInstanceIdW(set, ref d, id, id.Capacity, out need)) it.Id = id.ToString();
+                        it.HardwareId = Text(set, ref d, KHw, 0x2012, buf);
+                        it.Name = Text(set, ref d, KFriendly, 0x12, buf);
+                        if (it.Name.Length == 0) it.Name = Text(set, ref d, KDesc, 0x12, buf);
+                        it.Provider = Text(set, ref d, KProvider, 0x12, buf);
+                        it.Version = Text(set, ref d, KVersion, 0x12, buf);
+                        it.Inf = Text(set, ref d, KInf, 0x12, buf);
+                        it.Service = Text(set, ref d, KService, 0x12, buf);
+                        byte[] b = Read(set, ref d, KDate, 0x10, buf, out len); // DEVPROP_TYPE_FILETIME
+                        if (b != null && len == 8)
+                        {
+                            long t = BitConverter.ToInt64(b, 0);
+                            if (t > 0 && t < 2650467743999999999L) it.Date = DateTime.FromFileTimeUtc(t);
+                        }
+                        b = Read(set, ref d, KProblem, 0x07, buf, out len); // DEVPROP_TYPE_UINT32
+                        if (b != null && len == 4) it.Problem = BitConverter.ToInt32(b, 0);
+                        list.Add(it);
+                    }
+                }
+                finally { SetupDiDestroyDeviceInfoList(set); }
+            }
+            return list.ToArray();
+        }
+    }
+}
+
+// --- 22. VideoMemoryNative (how much video memory there is, may be used and is in use) ---
+namespace ZeroHook
+{
+    // One graphics adapter's own memory, as Windows shares it out right now. All in bytes, -1 where Windows doesn't say.
+    public sealed class ZhVideoMemory
+    {
+        public long Luid;
+        public bool Software;
+        public long Dedicated;             // the memory on the graphics card (0: it uses the PC's RAM)
+        public long Budget = -1;           // how much of it a program may use now
+        public long Reservable = -1;       // half of what Windows leaves to all programs together
+        public long SharedBudget = -1;     // the PC's RAM that a program may use beside it; 0 for graphics built into the CPU
+        public long Used = -1;             // what all programs together use of it (only when asked for)
+    }
+
+    // How much video memory there is, how much a program may use and how much is in use. Read-only.
+    public static class VideoMemoryNative
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct AdapterDesc
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string Description;
+            public uint VendorId;
+            public uint DeviceId;
+            public uint SubSysId;
+            public uint Revision;
+            public UIntPtr DedicatedVideo;
+            public UIntPtr DedicatedSystem;
+            public UIntPtr SharedSystem;
+            public uint LuidLow;
+            public int LuidHigh;
+            public uint Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MemoryInfo
+        {
+            public ulong Budget;
+            public ulong Usage;
+            public ulong Reservable;
+            public ulong Reserved;
+        }
+
+        [DllImport("dxgi.dll")]
+        static extern int CreateDXGIFactory1(ref Guid id, out IntPtr factory);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        static extern uint PdhOpenQueryW(IntPtr source, IntPtr user, out IntPtr query);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr user, out IntPtr counter);
+        [DllImport("pdh.dll")]
+        static extern uint PdhCollectQueryData(IntPtr query);
+        [DllImport("pdh.dll")]
+        static extern uint PdhCloseQuery(IntPtr query);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        static extern uint PdhGetRawCounterArrayW(IntPtr counter, ref uint size, out uint count, IntPtr buffer);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int QueryInterfaceCall(IntPtr self, ref Guid id, out IntPtr other);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate uint ReleaseCall(IntPtr self);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int EnumAdapters1Call(IntPtr self, uint index, out IntPtr adapter);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int GetDesc1Call(IntPtr self, out AdapterDesc desc);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int QueryMemoryCall(IntPtr self, uint node, int group, out MemoryInfo info);
+
+        // A function of a COM object by its place in the interface
+        static T Call<T>(IntPtr self, int slot)
+        {
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(self), slot * IntPtr.Size), typeof(T));
+        }
+
+        static void Release(IntPtr self)
+        {
+            if (self != IntPtr.Zero) Call<ReleaseCall>(self, 2)(self);
+        }
+
+        // Without the memory in use: no counters, a few milliseconds
+        public static ZhVideoMemory[] Read()
+        {
+            var list = new List<ZhVideoMemory>();
+            var factoryId = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");   // IDXGIFactory1
+            var adapter3Id = new Guid("645967a4-1392-4310-a798-8053ce3e93fd");  // IDXGIAdapter3
+            IntPtr factory;
+            if (CreateDXGIFactory1(ref factoryId, out factory) != 0) return list.ToArray();
+            try
+            {
+                var next = Call<EnumAdapters1Call>(factory, 12);
+                for (uint i = 0u; i < 32u; i++)
+                {
+                    IntPtr adapter;
+                    if (next(factory, i, out adapter) != 0) break;
+                    IntPtr adapter3 = IntPtr.Zero;
+                    try
+                    {
+                        AdapterDesc d;
+                        if (Call<GetDesc1Call>(adapter, 10)(adapter, out d) != 0) continue;
+                        var m = new ZhVideoMemory();
+                        m.Luid = ((long)d.LuidHigh << 32) | d.LuidLow;
+                        m.Software = (d.Flags & 2u) != 0u;
+                        m.Dedicated = (long)d.DedicatedVideo.ToUInt64();
+                        if (Call<QueryInterfaceCall>(adapter, 0)(adapter, ref adapter3Id, out adapter3) == 0)
+                        {
+                            var ask = Call<QueryMemoryCall>(adapter3, 14);
+                            MemoryInfo info;
+                            if (ask(adapter3, 0u, 0, out info) == 0) { m.Budget = (long)info.Budget; m.Reservable = (long)info.Reservable; }
+                            if (ask(adapter3, 0u, 1, out info) == 0) m.SharedBudget = (long)info.Budget;
+                        }
+                        else adapter3 = IntPtr.Zero;
+                        list.Add(m);
+                    }
+                    finally { Release(adapter3); Release(adapter); }
+                }
+            }
+            finally { Release(factory); }
+            return list.ToArray();
+        }
+
+        // The same with the memory in use, from Windows' own counter
+        public static ZhVideoMemory[] ReadWithUse()
+        {
+            ZhVideoMemory[] list = Read();
+            if (list.Length == 0) return list;
+            IntPtr query = IntPtr.Zero, buffer = IntPtr.Zero;
+            try
+            {
+                IntPtr counter;
+                uint count, size = 0u;
+                if (PdhOpenQueryW(IntPtr.Zero, IntPtr.Zero, out query) != 0u) { query = IntPtr.Zero; return list; }
+                if (PdhAddEnglishCounterW(query, "\\GPU Adapter Memory(*)\\Dedicated Usage", IntPtr.Zero, out counter) != 0u) return list;
+                if (PdhCollectQueryData(query) != 0u) return list;
+                // Asked for with 0 it says how much room it needs
+                PdhGetRawCounterArrayW(counter, ref size, out count, IntPtr.Zero);
+                if (size == 0u || size > 4194304u) return list;
+                buffer = Marshal.AllocHGlobal((int)size);
+                if (PdhGetRawCounterArrayW(counter, ref size, out count, buffer) != 0u) return list;
+                for (int i = 0; i < (int)count; i++)
+                {
+                    // PDH_RAW_COUNTER_ITEM: the name, then status (8), time (12) and the value (24); 48 bytes in all
+                    IntPtr row = IntPtr.Add(buffer, i * 48);
+                    if ((uint)Marshal.ReadInt32(row, 8) > 1u) continue;
+                    AddUse(list, Marshal.PtrToStringUni(Marshal.ReadIntPtr(row)), Marshal.ReadInt64(row, 24));
+                }
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+                if (query != IntPtr.Zero) PdhCloseQuery(query);
+            }
+            return list;
+        }
+
+        // One row of the counter to its adapter. The name is like luid_0x00000000_0x0000D1C2_phys_0
+        public static void AddUse(ZhVideoMemory[] list, string name, long bytes)
+        {
+            if (name == null || bytes < 0L) return;
+            foreach (ZhVideoMemory m in list)
+            {
+                string mine = "luid_0x" + ((uint)(m.Luid >> 32)).ToString("X8") + "_0x" + ((uint)m.Luid).ToString("X8") + "_";
+                if (name.StartsWith(mine, StringComparison.OrdinalIgnoreCase)) m.Used = Math.Max(0L, m.Used) + bytes;
+            }
+        }
+    }
+}
+
+// --- 23. SessionAccountNative (who is signed in to a Windows session) ---
+namespace ZeroHook
+{
+    // Who is signed in to a Windows session, from Windows' own list of sessions (needs no WMI)
+    public static class SessionAccountNative
+    {
+        [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool QuerySession(IntPtr server, int session, int what, out IntPtr text, out uint bytes);
+
+        [DllImport("wtsapi32.dll", EntryPoint = "WTSFreeMemory")]
+        static extern void FreeText(IntPtr text);
+
+        static string Read(int session, int what)
+        {
+            IntPtr text;
+            uint bytes;
+            if (!QuerySession(IntPtr.Zero, session, what, out text, out bytes) || text == IntPtr.Zero) return "";
+            try { return Marshal.PtrToStringUni(text) ?? ""; }
+            finally { FreeText(text); }
+        }
+
+        // DOMAIN\name (the PC's name for a local account), "" when nobody is signed in there or Windows doesn't say
+        public static string GetAccount(int session)
+        {
+            string name = Read(session, 5);     // WTSUserName
+            if (name.Length == 0) return "";
+            string domain = Read(session, 7);   // WTSDomainName
+            return domain.Length == 0 ? name : domain + "\\" + name;
+        }
+    }
+}
+
+// --- 24. GameIconNative (a game's icon for its tile) ---
+namespace ZeroHook
+{
+    // A program's icon in the size that a tile needs: Windows' usual way (ExtractAssociatedIcon) only knows 32 x 32
+    public static class GameIconNative
+    {
+        [DllImport("user32.dll", EntryPoint = "PrivateExtractIconsW", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint ExtractIcons(string file, int index, int width, int height, [Out] IntPtr[] icons, [Out] uint[] ids, uint count, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool DestroyIcon(IntPtr icon);
+
+        // IntPtr.Zero when the file has no icon there. What it returns has to go to Free.
+        public static IntPtr Get(string file, int index, int size)
+        {
+            IntPtr[] icons = new IntPtr[1];
+            uint found = ExtractIcons(file, index, size, size, icons, new uint[1], 1, 0);
+            return (found == 0 || found == 0xFFFFFFFF) ? IntPtr.Zero : icons[0];
+        }
+
+        static uint At(System.IO.BinaryReader r, long place, int bytes)
+        {
+            r.BaseStream.Position = place;
+            return bytes == 1 ? r.ReadByte() : bytes == 2 ? r.ReadUInt16() : r.ReadUInt32();
+        }
+
+        // Where an entry of a resource folder leads to: the one of that kind, or the first one (-1). -1 when there is none.
+        static long Entry(System.IO.BinaryReader r, long root, long folder, long kind)
+        {
+            uint count = Math.Min(256, At(r, folder + 12, 2) + At(r, folder + 14, 2));
+            for (uint i = 0; i < count; i++)
+                if (kind < 0 || At(r, folder + 16 + 8 * i, 4) == kind) return root + (At(r, folder + 20 + 8 * i, 4) & 0x7FFFFFFF);
+            return -1;
+        }
+
+        // How wide the biggest picture in a program's first icon is, 0 without one. Windows makes a small one bigger without
+        // saying so. Only read from the file, never loaded: a broken file then ends in an error here, not in a crash.
+        public static int Biggest(string file)
+        {
+            using (System.IO.FileStream s = new System.IO.FileStream(file, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+            using (System.IO.BinaryReader r = new System.IO.BinaryReader(s))
+            {
+                long head = At(r, 0x3C, 4);
+                if (At(r, 0, 2) != 0x5A4D || At(r, head, 4) != 0x4550) return 0;
+                long address = At(r, head + 24 + (At(r, head + 24, 2) == 0x20B ? 112 : 96) + 16, 4);
+                long parts = head + 24 + At(r, head + 20, 2), root = -1;
+                uint count = Math.Min(96, At(r, head + 6, 2));
+                for (uint i = 0; i < count && address != 0 && root < 0; i++)
+                {
+                    long start = At(r, parts + 40 * i + 12, 4);
+                    if (address >= start && address < start + At(r, parts + 40 * i + 16, 4)) root = address - start + At(r, parts + 40 * i + 20, 4);
+                }
+                // The kind (14: a group of icons), then its first one, then its first language
+                long place = root < 0 ? -1 : Entry(r, root, root, 14);
+                for (int i = 0; i < 2 && place >= 0; i++) place = Entry(r, root, place, -1);
+                if (place < 0) return 0;
+                long group = At(r, place, 4) - address + root;
+                uint pictures = Math.Min(64, At(r, group + 4, 2)), most = 0;
+                for (uint i = 0; i < pictures; i++)
+                {
+                    uint wide = At(r, group + 6 + 14 * i, 1);
+                    most = Math.Max(most, wide == 0 ? 256 : wide);
+                }
+                return (int)most;
+            }
+        }
+
+        public static void Free(IntPtr icon)
+        {
+            if (icon != IntPtr.Zero) DestroyIcon(icon);
+        }
+    }
+}
+
+// --- 25. WindowsRepairNative (Windows' own repair programs: progress, stop, and what its log says) ---
+namespace ZeroHook
+{
+    // What Windows' servicing log (CBS.log) got while a repair ran. Its lines are in English on every PC.
+    public sealed class RepairLog
+    {
+        public bool Readable;           // everything written since the start could be read
+        public int Found = -1, Fixed = -1;   // DISM's own count of damaged and of repaired parts, -1: it gave none
+        public bool Verified;           // sfc finished at least one group of files
+        public bool InUse;              // a damaged file is in use or needed for the start: Windows replaces it when it restarts
+        public bool Committed;          // Windows says that everything it began to repair is repaired
+        public int Unrepaired;          // files sfc couldn't repair, each counted once
+        public int Repaired;            // files sfc did repair
+        public bool OnlyBluetooth;      // ... and they are all among the three that Windows finds damaged on healthy PCs too
+        static readonly string[] Bluetooth = new string[] { "bthmodem.sys", "BthA2dp.sys", "BthHfEnum.sys" };
+        public string Problem = "";
+
+        // Files that couldn't be repaired and are named by their path. Mostly a line with their component says the same.
+        readonly Dictionary<string, string> paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // Where the log stood before the start: its first bytes, to know it again after Windows gave it another name
+        public sealed class Place { public long Length; public byte[] Head = new byte[0]; public DateTime At; }
+
+        const FileShare All = FileShare.ReadWrite | FileShare.Delete;
+
+        static byte[] Head(FileStream s, long length)
+        {
+            byte[] b = new byte[(int)Math.Min(512L, length)];
+            int at = 0, n;
+            s.Position = 0;
+            while (at < b.Length && (n = s.Read(b, at, b.Length - at)) > 0) at += n;
+            return b;
+        }
+
+        public static Place Mark(string folder)
+        {
+            Place p = new Place();
+            p.At = DateTime.Now;
+            try
+            {
+                using (FileStream s = new FileStream(Path.Combine(folder, "CBS.log"), FileMode.Open, FileAccess.Read, All))
+                {
+                    p.Length = s.Length;
+                    p.Head = Head(s, p.Length);
+                }
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            catch { return null; }
+            return p;
+        }
+
+        static bool Same(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        // Whether this file is the log from the start, whatever its name is now
+        static bool Began(string file, Place from)
+        {
+            try
+            {
+                using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, All))
+                    return from.Length > 0 && s.Length >= from.Length && Same(Head(s, from.Length), from.Head);
+            }
+            catch { return false; }
+        }
+
+        // Only what is new: the log can be hundreds of MB. When it gets too long, Windows calls it CbsPersist_<time>.log and
+        // starts a new one; a while later it packs the old one into a .cab, and then this part can't be read any more.
+        public static RepairLog Read(string folder, Place from)
+        {
+            RepairLog r = new RepairLog();
+            if (from == null) { r.Problem = "the log couldn't be read before the start"; return r; }
+            Dictionary<string, string> bad = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), good = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                List<string> files = new List<string>();
+                string log = Path.Combine(folder, "CBS.log");
+                // Still the log from the start: then what was put away is from before the repair
+                if (!Began(log, from))
+                {
+                    string[] away = Directory.GetFiles(folder, "CbsPersist_*.log");
+                    Array.Sort(away, StringComparer.OrdinalIgnoreCase);
+                    // Windows puts it away when its service starts, which a repair does. Its own time can be hours old then.
+                    int first = Array.FindLastIndex(away, delegate(string f) { return Began(f, from); });
+                    for (int i = Math.Max(first, 0); i < away.Length; i++)
+                        if (first >= 0 || File.GetLastWriteTime(away[i]) >= from.At.AddMinutes(-1)) files.Add(away[i]);
+                }
+                files.Add(log);
+                bool begun = from.Length == 0, later = false;
+                foreach (string f in files)
+                {
+                    // One that is packed at this very moment doesn't keep the others from being read
+                    try
+                    {
+                        using (FileStream s = new FileStream(f, FileMode.Open, FileAccess.Read, All))
+                        {
+                            bool old = from.Length > 0 && s.Length >= from.Length && Same(Head(s, from.Length), from.Head);
+                            if (old) begun = later = true;
+                            s.Position = old ? from.Length : 0;
+                            // From the log of the start on everything is new. Without it the time of a line decides, with some
+                            // seconds of play for a clock that Windows puts right meanwhile.
+                            r.Take(s, later ? DateTime.MinValue : from.At.AddSeconds(-10), bad, good);
+                        }
+                    }
+                    catch (Exception e) { begun = false; r.Problem = e.Message; }
+                }
+                r.Readable = begun;
+                if (!begun && r.Problem.Length == 0) r.Problem = "the part of the log from the start of the repair is gone";
+            }
+            catch (Exception e) { r.Problem = e.Message; }
+            r.Unrepaired = bad.Count;
+            // A file can be in both lists (sfc goes over them twice). Then the careful answer counts.
+            HashSet<string> left = new HashSet<string>(bad.Values, StringComparer.OrdinalIgnoreCase);
+            foreach (string f in r.paths.Values) if (!left.Contains(f)) r.Unrepaired++;
+            left.UnionWith(r.paths.Values);
+            r.OnlyBluetooth = true;
+            foreach (string f in good.Values)
+            {
+                if (left.Contains(f)) continue;
+                r.Repaired++;
+                if (!Array.Exists(Bluetooth, delegate(string b) { return b.Equals(f, StringComparison.OrdinalIgnoreCase); })) r.OnlyBluetooth = false;
+            }
+            if (r.Repaired == 0 || r.Unrepaired > 0) r.OnlyBluetooth = false;
+            return r;
+        }
+
+        void Take(FileStream s, DateTime since, Dictionary<string, string> bad, Dictionary<string, string> good)
+        {
+            StreamReader t = new StreamReader(s, Encoding.UTF8, true, 65536);
+            string line;
+            bool counts = since == DateTime.MinValue;
+            while ((line = t.ReadLine()) != null)
+            {
+                if (!counts)
+                {
+                    // Lines from before the start in a file that wasn't seen then
+                    DateTime at;
+                    if (line.Length < 19 || !DateTime.TryParseExact(line.Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out at) || at < since) continue;
+                    counts = true;
+                }
+                int sr = line.IndexOf("[SR] ", StringComparison.Ordinal);
+                if (sr >= 0) { Sfc(line.Substring(sr + 5), bad, good); continue; }
+                // sfc checks the files of Windows' own drivers too, and its lines for them have another tag
+                sr = line.IndexOf("[Pnp] ", StringComparison.Ordinal);
+                if (sr >= 0) { Sfc(line.Substring(sr + 6), bad, good); continue; }
+                int n = Number(line, "Total Detected Corruption:");
+                if (n >= 0) { Found = n; continue; }
+                n = Number(line, "Total Repaired Corruption:");
+                if (n >= 0) Fixed = n;
+            }
+        }
+
+        static string Leaf(string path) { return path.Substring(path.LastIndexOf('\\') + 1); }
+
+        static int Number(string line, string name)
+        {
+            int at = line.IndexOf(name, StringComparison.Ordinal), n;
+            if (at < 0) return -1;
+            return int.TryParse(line.Substring(at + name.Length).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out n) ? n : -1;
+        }
+
+        // What a sentence with this start names, up to these words; null for any other sentence. Windows writes a path in one
+        // piece, or its folder and name each with the length in front, in double quotes (older) or single ones:
+        // [l:21]'\??\C:\Windows\inf'\[l:9]'netnb.inf'. A file has the same name here in every sentence.
+        static string Named(string say, string start, string until)
+        {
+            if (!say.StartsWith(start, StringComparison.Ordinal)) return null;
+            int end = until == null ? -1 : say.LastIndexOf(until, StringComparison.Ordinal), at;
+            string s = end > start.Length ? say.Substring(start.Length, end - start.Length) : say.Substring(start.Length);
+            while ((at = s.IndexOf("[l:", StringComparison.Ordinal)) >= 0 || (at = s.IndexOf("[ml:", StringComparison.Ordinal)) >= 0)
+            {
+                int close = s.IndexOf(']', at);
+                if (close < 0) break;
+                s = s.Remove(at, close - at + 1);
+            }
+            return s.Replace("\"", "").Replace("'", "").Replace("\\\\", "\\").Replace("\\??\\", "").Trim();
+        }
+
+        void Sfc(string say, Dictionary<string, string> bad, Dictionary<string, string> good)
+        {
+            if (say.StartsWith("Verify complete", StringComparison.Ordinal)) { Verified = true; return; }
+            if (say.StartsWith("Verify and Repair Transaction completed", StringComparison.Ordinal)) { Committed = true; return; }
+            if (say.StartsWith("Unable to complete Verify and Repair transaction", StringComparison.Ordinal) || say.StartsWith("Cannot commit interactively", StringComparison.Ordinal)) { InUse = true; return; }
+            string name = Named(say, "Cannot repair member file ", " in the store");
+            if (name != null)
+            {
+                // The file, " of " and its component
+                int of = name.LastIndexOf(" of ", StringComparison.Ordinal);
+                bad[name] = Leaf(of > 0 ? name.Substring(0, of) : name);
+                return;
+            }
+            // The list of a component's files is damaged itself or gone, so nobody knows whether they are in order
+            name = Named(say, "Cannot verify component files for ", ", manifest is damaged") ?? Named(say, "Component not found: ", null);
+            if (name != null) { bad[name] = name; return; }
+            name = Named(say, "Could not reproject corrupted file ", "; source file") ?? Named(say, "Unable to repair ", null);
+            if (name != null) { paths[name] = Leaf(name); return; }
+            // A driver's file: the first sentence for each damaged one, the second only when it is repaired
+            name = Named(say, "Corrupt file: ", null);
+            if (name != null) { paths[name] = Leaf(name); return; }
+            name = Named(say, "Repaired file: ", null);
+            if (name != null) { paths.Remove(name); good[name] = Leaf(name); return; }
+            name = Named(say, "Repairing corrupted file ", " from ") ?? Named(say, "Repairing file ", " from ") ?? Named(say, "Repaired file ", " by copying ") ?? Named(say, "Recovered manifest from backup for ", null);
+            if (name != null) good[name] = Leaf(name);
+        }
+    }
+
+    // One of Windows' own repair programs, without a window: how far it is, its exit code and what its log got. The PC stays
+    // awake while it runs. It is in a job object, so Windows ends it as well when ZeroHook ends in any way.
+    public sealed class RepairRun
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Limits
+        {
+            public long ProcessTime, JobTime;
+            public uint Flags;
+            public UIntPtr MinSet, MaxSet;
+            public uint Active;
+            public UIntPtr Affinity;
+            public uint Priority, Scheduling;
+            public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+            public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob;
+        }
+        delegate bool KeyHandler(uint what);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObjectW(IntPtr security, string name);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int what, ref Limits limits, int size);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job, uint code);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+        [DllImport("kernel32.dll")] static extern uint GetOEMCP();
+        [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool AttachConsole(int process);
+        [DllImport("kernel32.dll")] static extern bool FreeConsole();
+        [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(KeyHandler handler, bool add);
+        [DllImport("kernel32.dll")] static extern bool GenerateConsoleCtrlEvent(uint what, uint group);
+        [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);
+        [DllImport("kernel32.dll")] static extern bool SetStdHandle(int which, IntPtr handle);
+
+        // Kept for good: Windows can still call it after the console is gone
+        static readonly KeyHandler Swallow = delegate(uint what) { return true; };
+
+        readonly string program, arguments, folder;
+        readonly bool wide;
+        readonly object gate = new object();
+        readonly ManualResetEvent gone = new ManualResetEvent(false);
+        Process process;
+        IntPtr job = IntPtr.Zero;
+        string tail = "", said = "";
+        volatile int tenths = -1;
+        volatile bool ended, stopAsked, killed;
+
+        public int Percent { get { int t = tenths; return t < 0 ? -1 : t / 10; } }    // -1: it gave none
+        public bool Ended { get { return ended; } }
+        public bool StopAsked { get { return stopAsked; } }
+        public bool Killed { get { return killed; } }       // it didn't end by itself after the stop
+        public bool Started;
+        public int ExitCode;
+        public string Error = "";
+        public string Said { get { return said; } }         // its last lines, in Windows' language
+        public RepairLog Log = new RepairLog();
+
+        // unicode: sfc writes its output as UTF-16, DISM in the console's code page
+        public RepairRun(string file, string args, bool unicode, string logFolder)
+        {
+            program = file; arguments = args; wide = unicode; folder = logFolder;
+        }
+
+        public void Start()
+        {
+            Thread t = new Thread(Work);
+            t.IsBackground = true;
+            t.Name = "ZeroHook Windows repair";
+            t.Start();
+        }
+
+        void Work()
+        {
+            // ES_CONTINUOUS | ES_SYSTEM_REQUIRED: the PC stays awake, the screen may go off. Windows ends it with this thread.
+            SetThreadExecutionState(0x80000001u);
+            try
+            {
+                RepairLog.Place from = RepairLog.Mark(folder);
+                Run();
+                if (Started)
+                {
+                    // The last lines can reach the log a moment later, and another program can hold it for a moment: read twice
+                    // at least, because a line that is missing here would turn "couldn't repair" into "nothing damaged"
+                    for (int i = 0; i < 4; i++)
+                    {
+                        Log = RepairLog.Read(folder, from);
+                        if (stopAsked || (i > 0 && Log.Readable && (Log.Verified || Log.Found >= 0))) break;
+                        Thread.Sleep(700);
+                    }
+                }
+            }
+            catch (Exception e) { Error = e.Message; }
+            finally
+            {
+                lock (gate)
+                {
+                    if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
+                    if (process != null) { process.Dispose(); process = null; }
+                }
+                SetThreadExecutionState(0x80000000u);
+                ended = true;
+                gone.Set();
+            }
+        }
+
+        void Run()
+        {
+            ProcessStartInfo i = new ProcessStartInfo(program, arguments);
+            i.UseShellExecute = false;
+            i.CreateNoWindow = true;
+            i.RedirectStandardOutput = true;
+            i.WorkingDirectory = Environment.SystemDirectory;
+            i.StandardOutputEncoding = wide ? Encoding.Unicode : ConsoleText();
+            Process p;
+            lock (gate)
+            {
+                if (stopAsked) return;
+                job = CreateJobObjectW(IntPtr.Zero, null);
+                Limits l = new Limits();
+                l.Flags = 0x2000;   // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref l, Marshal.SizeOf(typeof(Limits)))) throw new Win32Exception();
+                p = process = Process.Start(i);
+                if (!AssignProcessToJobObject(job, p.Handle))
+                {
+                    int why = Marshal.GetLastWin32Error();
+                    // It can have ended already, and then there is nothing to hold
+                    if (!p.HasExited) { try { p.Kill(); } catch { } throw new Win32Exception(why); }
+                }
+                Started = true;
+            }
+            Thread reader = new Thread(delegate() { try { ReadOutput(p.StandardOutput); } catch { } });
+            reader.IsBackground = true;
+            reader.Start();
+            p.WaitForExit();
+            // A helper of DISM can hold the other end of the output a little longer
+            reader.Join(3000);
+            ExitCode = p.ExitCode;
+        }
+
+        // The code page of the console, which is the PC's own and not the signed-in account's language
+        static Encoding ConsoleText()
+        {
+            try { return Encoding.GetEncoding((int)GetOEMCP()); } catch { return Encoding.Default; }
+        }
+
+        void ReadOutput(StreamReader from)
+        {
+            char[] b = new char[256];
+            int n;
+            while ((n = from.Read(b, 0, b.Length)) > 0) Hear(new string(b, 0, n));
+        }
+
+        // The number at a percent sign: before it, or behind it in Turkish and some other languages
+        void Hear(string text)
+        {
+            string t = tail + text;
+            for (int at = t.IndexOf('%'); at >= 0; at = t.IndexOf('%', at + 1))
+            {
+                int e = at - 1;
+                while (e >= 0 && (t[e] == ' ' || t[e] == '\u00A0' || t[e] == '\u202F')) e--;
+                int s = e;
+                while (s >= 0 && e - s < 5 && (Digit(t[s]) || t[s] == '.' || t[s] == ',')) s--;
+                string number = t.Substring(s + 1, e - s);
+                if (number.Length == 0)
+                {
+                    s = e = at + 1;
+                    while (s < t.Length && (t[s] == ' ' || t[s] == '\u00A0' || t[s] == '\u202F')) e = ++s;
+                    while (e < t.Length && e - s < 5 && (Digit(t[e]) || t[e] == '.' || t[e] == ',')) e++;
+                    // Its end may still be on the way
+                    if (e == t.Length) continue;
+                    number = t.Substring(s, e - s);
+                }
+                double v;
+                if (double.TryParse(number.Trim('.', ',').Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out v) && v <= 100.0)
+                    tenths = Math.Max(tenths, (int)Math.Round(v * 10.0));
+            }
+            tail = t.Length > 40 ? t.Substring(t.Length - 40) : t;
+            string all = said + text;
+            said = all.Length > 1500 ? all.Substring(all.Length - 1500) : all;
+        }
+
+        static bool Digit(char c) { return c >= '0' && c <= '9'; }
+
+        // Ctrl+C first, as in a console window: DISM and sfc then end by themselves. After patience they are ended.
+        public void Stop(int patience)
+        {
+            if (stopAsked) return;
+            stopAsked = true;
+            Thread t = new Thread(delegate() { try { StopNow(patience); } catch { } });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        // ZeroHook or Windows closes: comes back once it has ended
+        public void End(int patience)
+        {
+            // After Stop it has its Ctrl+C already: a second one would only get in the way of the first
+            if (stopAsked) { gone.WaitOne(patience); patience = 0; }
+            stopAsked = true;
+            StopNow(patience);
+            gone.WaitOne(2000);
+        }
+
+        void StopNow(int patience)
+        {
+            int id = 0;
+            lock (gate) { try { if (process != null && !process.HasExited) id = process.Id; } catch { } }
+            if (id != 0 && patience > 0 && PressCtrlC(id, patience)) return;
+            lock (gate)
+            {
+                if (job == IntPtr.Zero || ended) return;
+                killed = true;
+                TerminateJobObject(job, 1223);   // ERROR_CANCELLED
+            }
+        }
+
+        // True when the program has ended after it
+        bool PressCtrlC(int id, int patience)
+        {
+            // Started from a console: a process has only one, and ZeroHook's own must stay
+            if (GetConsoleWindow() != IntPtr.Zero) return false;
+            IntPtr a = GetStdHandle(-10), b = GetStdHandle(-11), c = GetStdHandle(-12);
+            bool over = false;
+            try
+            {
+                if (!AttachConsole(id)) return false;
+                try
+                {
+                    // ZeroHook is at the same console now and gets this Ctrl+C as well, which would end it without an answer of
+                    // its own. Only from here on: joining a console forgets the answers from before.
+                    if (SetConsoleCtrlHandler(Swallow, true) && GenerateConsoleCtrlEvent(0, 0)) over = gone.WaitOne(patience);
+                }
+                finally { FreeConsole(); }
+            }
+            finally
+            {
+                SetStdHandle(-10, a); SetStdHandle(-11, b); SetStdHandle(-12, c);
+            }
+            return over;
+        }
+    }
+}
+
+// --- End ---
