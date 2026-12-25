@@ -7,7 +7,7 @@
 **Stop overlays and background bloat from hooking into your games.**<br>
 No background app, no tray icon, 100% reversible.
 
-[![Release](https://img.shields.io/github/v/release/GS-ZeroHook/ZeroHook?style=for-the-badge&color=16a34a)](https://github.com/GS-ZeroHook/ZeroHook/releases/latest)
+[![Release](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fgithub.com%2FGS-ZeroHook%2FZeroHook%2Freleases.atom&search=releases%2Ftag%2Fv(%5B0-9.%5D%2B)%22&replace=%E1%B4%A0%241&label=release&style=for-the-badge&color=16a34a)](https://github.com/GS-ZeroHook/ZeroHook/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/GS-ZeroHook/ZeroHook/total?style=for-the-badge&color=16a34a)](https://github.com/GS-ZeroHook/ZeroHook/releases)
 [![Stars](https://img.shields.io/github/stars/GS-ZeroHook/ZeroHook?style=for-the-badge&color=16a34a)](https://github.com/GS-ZeroHook/ZeroHook/stargazers)
 [![License](https://img.shields.io/github/license/GS-ZeroHook/ZeroHook?style=for-the-badge&color=16a34a)](LICENSE)
