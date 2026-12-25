@@ -20,7 +20,7 @@ No background app, no tray icon, 100% reversible.
 ![A tour through ZeroHook's eight tabs: Bloat & Overlay Blocker, Tools, FPS & Latency Check, Live DLL Hooks, Interrupt Affinity, PC Health Check, Defender Exclusions and Windows Errors](assets/preview-tour.gif)
 
 <details>
-<summary><h3>More screenshots — all 8 tabs &amp; 25+ windows (click to expand)</h3></summary>
+<summary><b>More screenshots</b>: all 8 tabs and 25+ windows (click to show them)</summary>
 
 <blockquote>
 
