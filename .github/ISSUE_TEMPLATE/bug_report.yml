@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in ZeroHook doesn't work, or something on your PC changed after you used it.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything you write or attach here is public. ZeroHook's report hides your Windows account's name and your PC's name, but it shows your PC's parts, Windows version, installed overlays and the names of games you checked. Look through it before you attach it.
+
+        If the download was stopped by your browser, your antivirus or Smart App Control: ZeroHook isn't signed, so this can happen. The SHA-256 on the release page shows whether your file is the original one. Smart App Control can't be told to allow a single app. Write below which message you got, word for word.
+  - type: input
+    id: version
+    attributes:
+      label: ZeroHook version
+      description: It is at the top of the window, beside the name ZeroHook.
+      placeholder: "1.4.7"
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How do you start it?
+      options:
+        - ZeroHook.exe
+        - The script (ZeroHook.ps1 or Quick Start)
+        - It doesn't start
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you click, and what did you want?
+      description: The names on the buttons are enough, in the order you used them.
+      placeholder: |
+        1. Block Everything
+        2. Restarted the PC
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: Messages word for word, and when it happened (date and time), so it can be found in the report.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: |
+        In ZeroHook, click Help & logs > Save Report and drag the file (zerohook-report-....txt) into this box.
+        If ZeroHook doesn't open: press Win+R, click Browse and pick ZeroHook.exe, add a space and -Report at the end, and press Enter. It saves the same report without the window.
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Since when, after which update, and what you have tried already. A screenshot helps when something looks wrong.
+    validations:
+      required: false

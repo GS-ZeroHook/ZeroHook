@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and answers in the README
+    url: https://github.com/GS-ZeroHook/ZeroHook#readme
+    about: What ZeroHook blocks, how to undo everything, and what to do when an antivirus stops the file.
