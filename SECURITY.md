@@ -21,10 +21,10 @@ I will review the report, work on a fix privately, and credit you in the advisor
 ## In Scope
 
 Examples of issues that belong in a private security report:
-- Privilege escalation, symlink/junction/reparse-point attacks, or ACL weaknesses involving `C:\ProgramData\ZeroHook` (including `StartupBackup`, `Temp`, and `Profiles`), Auto-Run (`ZeroHook_AutoBlock`), or `ZeroHook_LauncherReapply`.
-- Bypassing update download verification (SHA-256, file validation, or version checks).
+- Privilege escalation, symlink/junction/reparse-point attacks, or ACL weaknesses involving `C:\ProgramData\ZeroHook` (including `StartupBackup`, `Temp`, `Profiles`, `Tools`, and `InterruptBackup`), Auto-Run (`ZeroHook_AutoBlock`), or `ZeroHook_LauncherReapply`.
+- Bypassing the checks of a downloaded update (SHA-256, file validation, or version checks) or of the PresentMon download (size, SHA-256, and Intel's signature).
 - Command injection or unsafe argument handling across user-controlled paths, registry values, or profile imports.
-- Privacy or redaction leaks in **Save Report**, **Share System Scan**, or log files (user name, account email, display name, or PC name).
+- Privacy or redaction leaks in **Save Report**, **Share System Scan**, the FPS & Latency Check's **Share picture**, exported checks, or log files (user name, account email, display name, or PC name).
 
 ## Out of Scope
 

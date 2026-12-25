@@ -1,6 +1,6 @@
 # Contributing
 
-Bugs, false-positive reports, and new bloat/overlay requests go in [Issues](../../issues) (attach **Diagnostics → Save Report** for bugs, or a **Share System Scan** zip for new bloat/hooks). Security vulnerabilities go through [SECURITY.md](SECURITY.md) privately — never a public issue or pull request.
+Bugs, false-positive reports, and new bloat/overlay requests go in [Issues](../../issues) (attach **Help & logs → Save Report** for bugs, or a **Share System Scan** zip for new bloat/hooks). Security vulnerabilities go through [SECURITY.md](SECURITY.md) privately — never a public issue or pull request.
 
 ## Design Rules
 
@@ -15,8 +15,9 @@ Changes must follow ZeroHook's core principles:
 
 - **Windows PowerShell 5.1 compatible:** do not use PowerShell 7-only syntax (`??`, `&&`, `||`, ternary `? :`, or .NET Core-only APIs without a .NET Framework 4.8 path).
 - **Encoding and line endings:** keep `ZeroHook.ps1` and files under `launcher/` **ASCII-only** with **CRLF** line endings.
+- **C# in two places:** the C# helpers exist in both `ZeroHook.ps1` and `launcher/ZeroHookNative.cs` and have to be identical. Change both, then run `.\launcher\Test-NativeParity.ps1`: the release build stops when they differ.
 - **Headless branch ordering:** any function called by `-AutoBlock`, `-RgbTest`, or `-ReapplyLaunchers` must be defined **above** those top-level branches in `ZeroHook.ps1`.
-- **Windows Defender (AMSI) safety:** keep diagnostic logging on standard PowerShell cmdlets and avoid patterns previously flagged by Defender AMSI (`[IO.File]::AppendAllText` in diagnostic log writers, `$ProgressPreference = 'SilentlyContinue'`, `Schedule.Service` COM, or `[IO.File]::GetAccessControl`).
+- **Windows Defender (AMSI) safety:** keep diagnostic logging on standard PowerShell cmdlets and avoid patterns previously flagged by Defender AMSI (`[IO.File]::AppendAllText` in diagnostic log writers, `$ProgressPreference = 'SilentlyContinue'`, `Schedule.Service` COM, `[IO.File]::GetAccessControl`, or the short form `[IO.File]::Delete(`; write `[System.IO.File]::Delete(` instead).
 - **Keep scope tight:** one clear fix or feature per pull request, tested on a real Windows 10/11 machine.
 
 ## How Pull Requests Are Handled
