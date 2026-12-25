@@ -44,6 +44,29 @@ jobs:
           "version=$version.0" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Host "Building ZeroHook $expected"
 
+      - name: Check that ZeroHookNative.cs matches ZeroHook.ps1
+        shell: powershell
+        run: |
+          .\launcher\Test-NativeParity.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'ZeroHookNative.cs and ZeroHook.ps1 do not hold the same C#. Commit both files.' }
+
+      # Tools > Drivers & Firmware reads this list from the main branch, so it can be renewed at any time, also after the
+      # release: an old one is a warning on the run's page and doesn't stop anything.
+      - name: Look at the age of the driver list
+        shell: powershell
+        run: |
+          try {
+            $list = [System.IO.File]::ReadAllText((Join-Path $PWD 'data\driver-versions.json')) | ConvertFrom-Json
+            $checked = [DateTime]::ParseExact([string]$list.checked, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+            $days = [int]([DateTime]::UtcNow.Date - $checked).TotalDays
+            $text = "data/driver-versions.json was checked $days day(s) ago."
+            $old = $days -gt 14
+          } catch {
+            $text = "data/driver-versions.json can't be read: $($_.Exception.Message -replace '\s+', ' ')"
+            $old = $true
+          }
+          if ($old) { Write-Host "::warning title=Driver list::$text Look up the newest driver versions and put the file on main." } else { Write-Host $text }
+
       - name: Build ZeroHook.exe
         shell: powershell
         run: |
