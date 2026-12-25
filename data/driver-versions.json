@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "checked": "2026-12-24",
+  "entries": {
+    "nvidia": { "version": "621.47", "released": "2026-12-01", "win11only": true },
+    "nvidia-legacy": { "version": "582.78", "released": "2026-09-30" },
+    "amd": { "version": "26.12.1", "released": "2026-12-16" },
+    "amd-polaris-vega": { "version": "26.12.1", "released": "2026-12-02" },
+    "amd-chipset": { "version": "8.11.26.148", "released": "2026-12-03" }
+  }
+}
