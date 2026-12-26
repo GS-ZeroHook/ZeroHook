@@ -13,7 +13,7 @@ body:
     attributes:
       label: ZeroHook version
       description: It is at the top of the window, beside the name ZeroHook.
-      placeholder: "1.4.7"
+      placeholder: "1.4.8"
     validations:
       required: true
   - type: dropdown
