@@ -957,6 +957,8 @@ namespace ZeroHook
         public bool ActiveOnPrimary;
         public int NvVrrMode;
         public bool IsTrueGsync;
+        public string DeviceName = "";  // the main screen, which these facts are about: \\.\DISPLAY1
+        public int MinHz;               // the lowest refresh rate that variable refresh reaches there, while it's on; 0: not clear
     }
 
     public sealed class ProblemDeviceInfo
@@ -4043,6 +4045,7 @@ namespace ZeroHook
             if (IntPtr.Size != 8) return info;
 
             string priDevId = "";
+            string priName = "";
             int priW = 0, priH = 0, priHz = 0;
             for (uint i = 0; i < 32; i++)
             {
@@ -4054,6 +4057,7 @@ namespace ZeroHook
                 if (isPri || priDevId.Length == 0)
                 {
                     priDevId = dd.DeviceID ?? "";
+                    priName = dd.DeviceName ?? "";
                     priW = 0; priH = 0; priHz = 0;
                     DEVMODE cur = new DEVMODE();
                     cur.dmSize = (short)Marshal.SizeOf(cur);
@@ -4081,7 +4085,125 @@ namespace ZeroHook
                         QueryAmdVrr(info, priW, priH, priHz);
                 }
             }
+            info.DeviceName = priName;
+            // A monitor with NVIDIA's G-SYNC module has a way of its own to go below its range
+            if (info.ActiveOnPrimary && !info.IsTrueGsync) info.MinHz = ReadVrrFloor(priName, info.Vendor == "AMD", priHz);
             return info;
+        }
+
+        // The lowest refresh rate of a screen's variable refresh, from what its monitor told Windows about itself (EDID). 0 when it
+        // isn't clear, also for two monitors that show the same picture.
+        static int ReadVrrFloor(string device, bool amd, int hz)
+        {
+            try
+            {
+                Dictionary<string, string> plugs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                GetPreferredModesByDevice(plugs);
+                string plug, path = null;
+                if (!plugs.TryGetValue(device, out plug)) return 0;
+                if (plug != "HDMI" && plug != "DisplayPort" && plug != "USB-C" && plug != "Built-in") return 0;
+                for (uint j = 0; j < 16; j++)
+                {
+                    DISPLAY_DEVICE mon = new DISPLAY_DEVICE();
+                    mon.cb = Marshal.SizeOf(mon);
+                    if (!EnumDisplayDevices(device, j, ref mon, 1)) break; // EDD_GET_DEVICE_INTERFACE_NAME
+                    if ((mon.StateFlags & 0x1) == 0) continue;
+                    if (path != null) return 0;
+                    path = mon.DeviceID ?? "";
+                }
+                string[] part = (path ?? "").Split('#'); // \\?\DISPLAY#ABC1234#5&1a2b3c&0&UID256#{...}
+                if (part.Length != 4) return 0;
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\" + part[1] + "\\" + part[2] + "\\Device Parameters", false))
+                {
+                    byte[] edid = k == null ? null : k.GetValue("EDID") as byte[];
+                    if (edid == null) return 0;
+                    // Blocks that the monitor's driver or a tool has put in the place of the monitor's own
+                    using (Microsoft.Win32.RegistryKey own = k.OpenSubKey("EDID_OVERRIDE", false))
+                    {
+                        for (int b = 0; own != null && b < 8; b++)
+                        {
+                            byte[] block = own.GetValue(b.ToString()) as byte[];
+                            if (block == null || block.Length != 128) continue;
+                            if (edid.Length < 128 * (b + 1)) Array.Resize(ref edid, 128 * (b + 1));
+                            block.CopyTo(edid, 128 * b);
+                        }
+                    }
+                    return VrrFloorOf(edid, plug == "HDMI", amd, hz);
+                }
+            }
+            catch { return 0; }
+        }
+
+        // The same from the monitor's data alone, with the numbers that the graphics drivers go by: over HDMI the block of the HDMI
+        // Forum (for AMD's driver also AMD's own), over DisplayPort the DisplayID block for the refresh rate in use, or without one
+        // the range in the first block. 0 when the data are damaged, when they contradict each other, or when a number can't be right.
+        public static int VrrFloorOf(byte[] edid, bool hdmi, bool amd, int hz)
+        {
+            if (edid == null || edid.Length < 128 || edid.Length % 128 != 0) return 0;
+            for (int i = 0; i < 8; i++) { if (edid[i] != (i == 0 || i == 7 ? 0 : 0xFF)) return 0; }
+            // The first block says how many follow. Monitors with HDMI 2.1 can name more at the start of the second one (HF-EEODB). What
+            // stands behind them is left over, for example after a tool has put shorter data in their place.
+            int blocks = 1 + edid[126];
+            if (blocks > 1 && edid.Length >= 256 && edid[128] == 0x02 && edid[129] >= 3 && edid[130] >= 7 && edid[132] == 0xE2 && edid[133] == 0x78)
+                blocks = Math.Max(blocks, 1 + edid[134]);
+            List<int[]> said = new List<int[]>(), now = new List<int[]>(); // lowest and highest refresh rate; now: for the one in use
+            for (int at = 0; at < edid.Length && at < 128 * blocks; at += 128)
+            {
+                int sum = 0;
+                for (int i = 0; i < 128; i++) sum += edid[at + i];
+                if ((sum & 0xFF) != 0) return 0;
+                if (at == 0)
+                {
+                    for (int i = 54; !hdmi && i <= 108; i += 18)
+                    {
+                        if (edid[i] != 0 || edid[i + 1] != 0 || edid[i + 2] != 0 || edid[i + 3] != 0xFD) continue;
+                        int more = edid[i + 4] & 3; // 2: the highest is 255 more than its byte says, 3: both are
+                        said.Add(new int[] { edid[i + 5] + (more == 3 ? 255 : 0), edid[i + 6] + (more >= 2 ? 255 : 0) });
+                    }
+                }
+                else if (edid[at] == 0x02) // CTA-861: blocks with a tag and a length in their first byte
+                {
+                    int end = at + Math.Min((int)edid[at + 2], 127);
+                    for (int i = at + 4; i < end; )
+                    {
+                        int len = edid[i] & 0x1F, tag = edid[i] >> 5;
+                        if (i + len >= end) return 0;
+                        if (hdmi && len >= 10 && ((tag == 3 && edid[i + 1] == 0xD8 && edid[i + 2] == 0x5D && edid[i + 3] == 0xC4) || (tag == 7 && edid[i + 1] == 0x79)))
+                            said.Add(new int[] { edid[i + 9] & 0x3F, ((edid[i + 9] & 0xC0) << 2) | edid[i + 10] });
+                        else if (hdmi && amd && len >= 8 && tag == 3 && edid[i + 1] == 0x1A && edid[i + 2] == 0 && edid[i + 3] == 0)
+                            said.Add(new int[] { edid[i + 6], edid[i + 4] >= 3 && len >= 15 ? edid[i + 14] | ((edid[i + 15] & 3) << 8) : edid[i + 7] });
+                        i += len + 1;
+                    }
+                }
+                else if (edid[at] == 0x70 && !hdmi && edid[at + 1] >= 0x20) // DisplayID 2: blocks with a tag, a revision and a length
+                {
+                    if (edid[at + 2] > 121) return 0; // two bytes with sums come behind it
+                    int end = at + 5 + edid[at + 2];
+                    for (int i = at + 5; i + 3 <= end && (edid[i] != 0 || edid[i + 2] != 0); )
+                    {
+                        int len = edid[i + 2], size = 6 + ((edid[i + 1] >> 4) & 7);
+                        if (i + 3 + len > end) return 0;
+                        for (int p = i + 3; edid[i] == 0x2B && p + size <= i + 3 + len; p += size) // Adaptive-Sync, one range each
+                        {
+                            int top = 1 + edid[p + 3] + ((edid[p + 4] & 3) << 8);
+                            if (Math.Abs(top - hz) <= 1 && edid[p + 2] > 0) now.Add(new int[] { edid[p + 2], top });
+                        }
+                        i += 3 + len;
+                    }
+                }
+            }
+            if (now.Count > 0) said = now;
+            int floor = 0;
+            foreach (int[] r in said)
+            {
+                if (r[0] == 0) continue;
+                if (floor != 0 && r[0] != floor) return 0;
+                // The refresh rate in use lies above the range (255 can stand for more: the byte ends there)
+                if (r[1] > 0 && r[1] != 255 && r[1] < hz - 1) return 0;
+                floor = r[0];
+            }
+            // Under 1.1 times its lowest rate, the drivers don't use variable refresh
+            return floor >= 20 && floor <= 100 && 10 * hz >= 11 * floor ? floor : 0;
         }
     }
 }
@@ -7642,6 +7764,25 @@ namespace ZeroHook.DpcBench
         public double[] RangeOf(double from, double to) { return RangeSeries(LineAt, LineMs, from, to); }
         public double[] FrameRangeOf(double from, double to) { return RangeSeries(FrameAt, FrameMs, from, to); }
         public double[] DispRangeOf(double from, double to) { return RangeSeries(DispAt, DispMs, from, to); }
+
+        // The share of the time in percent in which each picture stayed on the screen for longer than this. Only from three in a row
+        // on: a single stutter isn't a low frame rate. A pause of more than a quarter of a second (loading) counts neither way.
+        public double BelowPct(double limitMs)
+        {
+            double all = 0.0, below = 0.0;
+            for (int i = 0; i < DispMs.Length; )
+            {
+                if (DispMs[i] > 250.0) { i++; continue; }
+                int j = i;
+                double sum = 0.0;
+                while (j < DispMs.Length && DispMs[j] > limitMs && DispMs[j] <= 250.0) sum += DispMs[j++];
+                if (j - i >= 3) below += sum;
+                if (j == i) sum = DispMs[j++];
+                all += sum;
+                i = j;
+            }
+            return all > 0.0 ? 100.0 * below / all : 0.0;
+        }
 
         static double[] RangeSeries(double[] at, double[] ms, double from, double to)
         {
@@ -14969,6 +15110,7 @@ namespace ZeroHook
         public string Provider = "";    // who made the driver ("Microsoft" for Windows' own)
         public string Version = "";
         public DateTime Date = DateTime.MinValue; // the driver's date (UTC, a day without a time), MinValue when there is none
+        public DateTime Installed = DateTime.MinValue; // when Windows last put a driver on it (UTC), MinValue when it doesn't say
         public string Inf = "";
         public string Service = "";
         public int Problem = -1;        // Device Manager's problem code, 0 none, -1 unknown
@@ -14998,6 +15140,7 @@ namespace ZeroHook
         const string Dev = "a45c254e-df1c-4efd-8020-67d146a850e0", Drv = "a8b865dd-2e3d-4094-ad97-e593a70c75d6";
         static PropKey KDesc = new PropKey(Dev, 2), KHw = new PropKey(Dev, 3), KService = new PropKey(Dev, 6), KFriendly = new PropKey(Dev, 14),
             KDate = new PropKey(Drv, 2), KVersion = new PropKey(Drv, 3), KInf = new PropKey(Drv, 5), KProvider = new PropKey(Drv, 9),
+            KInstalled = new PropKey("83da6326-97a6-4088-9453-a1923f573b29", 100),
             KProblem = new PropKey("4340a6c5-93fa-4706-972c-7b648008a5a7", 3);
 
         static byte[] Read(IntPtr set, ref DevInfo d, PropKey key, uint wanted, byte[] buf, out int len)
@@ -15061,6 +15204,12 @@ namespace ZeroHook
                         {
                             long t = BitConverter.ToInt64(b, 0);
                             if (t > 0 && t < 2650467743999999999L) it.Date = DateTime.FromFileTimeUtc(t);
+                        }
+                        b = Read(set, ref d, KInstalled, 0x10, buf, out len);
+                        if (b != null && len == 8)
+                        {
+                            long t = BitConverter.ToInt64(b, 0);
+                            if (t > 0 && t < 2650467743999999999L) it.Installed = DateTime.FromFileTimeUtc(t);
                         }
                         b = Read(set, ref d, KProblem, 0x07, buf, out len); // DEVPROP_TYPE_UINT32
                         if (b != null && len == 4) it.Problem = BitConverter.ToInt32(b, 0);
