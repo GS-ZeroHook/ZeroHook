@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "checked": "2026-12-24",
+  "checked": "2026-12-26",
   "entries": {
     "nvidia": { "version": "621.47", "released": "2026-12-01", "win11only": true },
     "nvidia-legacy": { "version": "582.78", "released": "2026-09-30" },
