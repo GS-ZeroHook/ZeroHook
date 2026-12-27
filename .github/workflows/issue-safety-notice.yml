@@ -1,0 +1,48 @@
+# Posts a short safety warning as the first comment on new issues opened by non-owners,
+# warning reporters against malware "fix" commands/downloads posted by scammers or hijacked accounts.
+name: Issue safety notice
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: issue-safety-notice-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  post-notice:
+    if: github.event.issue.user.login != github.repository_owner && github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Post safety notice on new issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Invalid issue number" >&2
+            exit 1
+          fi
+          existing="$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')"
+          if [[ "$existing" == *"<!-- zh-issue-safety-notice -->"* ]]; then
+            echo "Safety notice already present on #${ISSUE_NUMBER}."
+            exit 0
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file - <<'EOF'
+          <!-- zh-issue-safety-notice -->
+          > [!WARNING]
+          > **Security reminder - DO NOT run random PowerShell commands or download "fixes" from comments.**
+          > Scammers monitor public GitHub issues and reply with malware (sometimes from hijacked accounts).
+          >
+          > - **DO NOT** run random PowerShell/CMD commands posted by other users (especially `irm`, `iwr`, `iex`, `curl`, `mshta`, or encoded/base64 commands).
+          > - **DO NOT** download `.exe`, `.zip`, or password-protected archives linked in comments.
+          > - Official ZeroHook builds only come from the [Releases](https://github.com/GS-ZeroHook/ZeroHook/releases) page (verify the SHA-256 listed there), and official replies only come from **@GS-ZeroHook** (look for the **Owner** badge).
+          EOF

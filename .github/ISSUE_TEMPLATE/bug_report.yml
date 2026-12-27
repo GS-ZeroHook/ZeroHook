@@ -5,6 +5,12 @@ body:
   - type: markdown
     attributes:
       value: |
+        > **WARNING - DO NOT run random PowerShell commands or download "fixes" from comments.**
+        > Scammers monitor public GitHub issues and reply with malware (sometimes from hijacked accounts).
+        > - Never run random PowerShell/CMD commands posted by other users (especially `irm`, `iwr`, `iex`, `curl`, `mshta`, or encoded/base64 commands).
+        > - Never download `.exe`, `.zip`, or password-protected archives linked in comments.
+        > - Official builds only come from the [Releases](https://github.com/GS-ZeroHook/ZeroHook/releases) page, and official replies only come from **@GS-ZeroHook** (**Owner** badge).
+
         Everything you write or attach here is public. ZeroHook's report hides your Windows account's name and your PC's name, but it shows your PC's parts, Windows version, installed overlays and the names of games you checked. Look through it before you attach it.
 
         If the download was stopped by your browser, your antivirus or Smart App Control: ZeroHook isn't signed, so this can happen. The SHA-256 on the release page shows whether your file is the original one. Smart App Control can't be told to allow a single app. Write below which message you got, word for word.
