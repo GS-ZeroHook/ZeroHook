@@ -11,7 +11,7 @@ No background app, no tray icon, 100% reversible.
 [![Downloads](https://img.shields.io/github/downloads/GS-ZeroHook/ZeroHook/total?style=for-the-badge&color=16a34a)](https://github.com/GS-ZeroHook/ZeroHook/releases)
 [![Stars](https://img.shields.io/github/stars/GS-ZeroHook/ZeroHook?style=for-the-badge&color=16a34a)](https://github.com/GS-ZeroHook/ZeroHook/stargazers)
 [![License](https://img.shields.io/github/license/GS-ZeroHook/ZeroHook?style=for-the-badge&color=16a34a)](LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-Ultraplace-16a34a?style=for-the-badge)](https://discord.gg/ultraplace)
+[![Discord](https://img.shields.io/discord/1296187754979528747?label=Ultraplace&logo=discord&logoColor=white&style=for-the-badge&color=16a34a)](https://discord.gg/ultraplace)
 
 [Download](https://github.com/GS-ZeroHook/ZeroHook/releases/latest) · [Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [Features](#features) · [What It Blocks](#what-zerohook-blocks) · [Undo Everything](#undo-everything) · [Notes](#important-notes) · [Documentation](docs/ZeroHook-Documentation.pdf)
 
