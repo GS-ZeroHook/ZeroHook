@@ -2511,8 +2511,8 @@ $DefaultBlockGameBarBackground = $false
 # Microsoft Office's Office Background Push Maintenance task (opushutil.exe, Daily + Logon). Off by default so
 # Office/Outlook desktop push notifications keep working unless the user ticks 'Office push'.
 $DefaultBlockOfficePush = $false
-# Steam client's Chromium web helper (steamwebhelper.exe): GPU accelerated rendering, hardware video decoding and
-# smooth scrolling in web views (HKCU\Software\Valve\Steam). Shown only on PCs with Steam; on by default.
+# Steam client's Chromium web helper (steamwebhelper.exe): GPU accelerated rendering and hardware video decoding
+# in web views (HKCU\Software\Valve\Steam). Shown only on PCs with Steam; on by default.
 $DefaultBlockSteamWebHelper = $true
 # Opt-in GPU OC/UV auto-close at sign-in (passive: leaves the app's own startup untouched and closes it once during
 # Auto-Run after it has applied clocks/undervolt; never closes on manual opens or Block Everything).
@@ -2537,35 +2537,36 @@ $DefaultRgbProtector = $false
 # HelperServices: extra blocked services started best-effort before the app's own services (and stopped in reverse
 #            order afterwards), without making the app count as installed on their own (standalone ASUS Aura's
 #            LightingService needs asComSvc / AsusCertService when Armoury Crate isn't installed to start them itself).
-# Tested:    confirmed working on real PCs (shown as TESTED in the RGB protector window; the others as SHOULD WORK)
 # LoadsPlugins: the program loads plug-ins from its settings folder in the account's %APPDATA% (see New-OpenRgbConfigCopy)
 # NeedsAdmin: the program only starts with admin rights. When ZeroHook works for an account without them (see
 #            WHOSE ACCOUNT), the RGB protector window and the activity log say upfront that the app is skipped.
 #            Whether an app is skipped is decided when Windows refuses to start its program (Invoke-RgbProtectorApply).
 $RgbProtectorProfiles = [ordered]@{
     "SIGNALRGB" = @{ Name = "SignalRGB"; Match = "signalrgb|vortxengine"; Processes = @("SignalRgb", "SignalRgbLauncher");
-                     Exes = @("$UserLocalAppData\VortxEngine\SignalRgbLauncher.exe"); Args = ""; Wait = 45; NoLaunch = $false; Tested = $true }
+                     Exes = @("$UserLocalAppData\VortxEngine\SignalRgbLauncher.exe"); Args = ""; Wait = 45; NoLaunch = $false }
     "ARMOURY"   = @{ Name = "ASUS Armoury Crate / Aura"; Match = "armourycrate|armoury crate|lightingservice|aac3572|(?<![a-z])aura(?![a-z])";
                      HelperServices = @("asComSvc", "AsusCertService", "SONiXDDRService");
                      Processes = @("ArmouryCrate");
                      PostStopProcesses = @("Aac3572MbHal_x86", "Aac3572MbHal_x64", "Aac3572DramHal_x86", "Aac3572DramHal_x64", "AacKingstonDramHal_x86", "AacKingstonDramHal_x64", "AacAmbientLighting", "extensionCardHal_x86", "extensionCardHal_x64");
                      PostStopAsusAuraHal = $true;
-                     Exes = @(); Args = ""; Wait = 30; NoLaunch = $true; Tested = $true }
+                     Exes = @(); Args = ""; Wait = 30; NoLaunch = $true }
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
                      Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$UserLocalAppData\Programs\OpenRGB\OpenRGB.exe");
-                     Args = "--startminimized"; Wait = 20; NoLaunch = $false; LoadsPlugins = $true; Tested = $true }
+                     Args = "--startminimized"; Wait = 20; NoLaunch = $false; LoadsPlugins = $true }
     # MSI's LEDKeeper2 is started at sign-in by MSI's own task ("MSI Task Host - LEDKeeper2_Host") and stays running.
     # Block Everything turns that task off like any other startup item. AdoptRunning: if it is already running
     # (the first sign-in before the task was blocked), it is closed instead of being skipped.
     # NeedsAdmin: LEDKeeper2 only starts with admin rights (without them Windows answers "requires elevation").
     "MSI"       = @{ Name = "MSI Mystic Light"; Match = "ledkeeper2"; Processes = @("LEDKeeper2");
                      Exes = @("${env:ProgramFiles(x86)}\MSI\MSI Center\Mystic Light\LEDKeeper2.exe", "$env:ProgramFiles\MSI\MSI Center\Mystic Light\LEDKeeper2.exe");
-                     Args = ""; Wait = 30; NoLaunch = $false; AdoptRunning = $true; NeedsAdmin = $true; Tested = $true }
+                     Args = ""; Wait = 30; NoLaunch = $false; AdoptRunning = $true; NeedsAdmin = $true }
     # Gigabyte: RGB Fusion 2 (RGBFusion.exe, GvLedServices) or the RGB part of GIGABYTE Control Center (GCC.exe).
     # Gigabyte boards keep the lighting in the board's own controller after the app is ended, which is how
     # ZeroHook closes it (closing RGB Fusion the normal way can turn the lights off instead).
     "GIGABYTE"  = @{ Name = "Gigabyte RGB Fusion / Control Center"; Match = "rgbfusion|rgb fusion|rgb_fusion|gvledservice|easytuneengineservice|\\gigabyte\\control center\\gcc\.exe|\\controlcenter\\gcc\.exe";
                      Processes = @("RGBFusion", "RGB_Fusion", "GvLedServices", "Check_Kill", "Check_Live", "GCC");
+                     # A compiler has the same name (gcc.exe): it only counts from the app's own folder
+                     NameNeedsPath = @{ GCC = '(?i)\\(?:gigabyte|control ?center)\\' };
                      Exes = @("${env:ProgramFiles(x86)}\GIGABYTE\RGBFusion\RGBFusion.exe", "$env:ProgramFiles\GIGABYTE\RGBFusion\RGBFusion.exe",
                               "$env:ProgramFiles\GIGABYTE\Control Center\GCC.exe", "$env:ProgramFiles\ControlCenter\GCC.exe");
                      Args = ""; Wait = 30; NoLaunch = $false }
@@ -3047,9 +3048,6 @@ $WindowsPolicyItems = @(
     [PSCustomObject]@{ Id = "SteamWebHwDecode"; Name = "Steam web views: hardware video decoding"; Category = "STEAMWEBHELPER"; App = "STEAM"; DefaultValue = 1
         RequireAnyKey = @("$UserRegRoot\Software\Valve\Steam")
         Path = "$UserRegRoot\Software\Valve\Steam"; ValueName = "H264HWAccel"; Type = "DWord"; Value = 0 }
-    [PSCustomObject]@{ Id = "SteamWebSmoothScroll"; Name = "Steam web views: smooth scrolling"; Category = "STEAMWEBHELPER"; App = "STEAM"; DefaultValue = 1
-        RequireAnyKey = @("$UserRegRoot\Software\Valve\Steam")
-        Path = "$UserRegRoot\Software\Valve\Steam"; ValueName = "SmoothScrollWebViews"; Type = "DWord"; Value = 0 }
 )
 
 # A Windows tweak that is no longer offered keeps its setting here, so the launch can take back what ZeroHook switched
@@ -3065,6 +3063,12 @@ $RetiredWindowsPolicyItems = @(
     [PSCustomObject]@{ Id = "PhoneLinkPolicy"; Name = "Phone Link (phone-PC linking)"; Category = "WINDOWS"; App = "WINDOWS"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"; ValueName = "EnableMmx"; Type = "DWord"; Value = 0
         Message = "Windows extras no longer stops this PC from being linked to a phone: that Windows setting can also unlink a phone that is linked already, and ZeroHook can't link it again. ZeroHook took the setting back. If Phone Link doesn't show your phone any more, link it again in the Phone Link app. While Windows extras is ticked, Phone Link still doesn't start with Windows or run in the background." }
+    # Part of Steam web helper up to 1.4.8. Smooth scrolling in Chromium web views only animates scrolling inside Steam's
+    # UI and has no in-game FPS or background GPU cost, so ZeroHook leaves it alone and puts it back once where ZeroHook turned it off.
+    [PSCustomObject]@{ Id = "SteamWebSmoothScroll"; Name = "Steam web views: smooth scrolling"; Category = "STEAMWEBHELPER"; App = "STEAM"; DefaultValue = 1; NoLegacyUndo = $true
+        RequireAnyKey = @("$UserRegRoot\Software\Valve\Steam")
+        Path = "$UserRegRoot\Software\Valve\Steam"; ValueName = "SmoothScrollWebViews"; Type = "DWord"; Value = 0
+        Message = "Steam web helper no longer turns off smooth scrolling in Steam's web views: it has no in-game FPS impact and only affects how Steam's own menus scroll. ZeroHook restored your smooth scrolling setting (restart Steam if it is open). GPU accelerated rendering and hardware video decoding stay off while Steam web helper is ticked." }
 )
 
 # Items that are only blocked while their checkbox is ticked. Patterns use -like:
@@ -3284,7 +3288,7 @@ $OptionalBlockCategories = [ordered]@{
     }
     STEAMWEBHELPER = @{
         Label    = "Block Steam web helper GPU acceleration"
-        # Only the 3 Steam web-view settings in $WindowsPolicyItems (Category STEAMWEBHELPER)
+        # Only the 2 Steam web-view settings in $WindowsPolicyItems (Category STEAMWEBHELPER)
         Services = @()
         Run      = @()
         Tasks    = @()
@@ -3436,7 +3440,7 @@ $WindowsTweakProfiles = [ordered]@{
     "STARTUPDELAY" = @{
         Name        = "Startup app delay off (Explorer Serialize)"
         ShortNote   = "Best on SSDs; sign-in speed only, no FPS effect"
-        Description = "Removes Windows Explorer's post-sign-in startup throttle (WaitForIdleState = 0 and StartupDelayInMSec = 0 under HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize). By default, Windows waits until the CPU and disk are idle before launching user startup apps, and with only that wait turned off it still waits 10 s. Setting both to 0 starts kept apps (like Steam, Discord or GPU tools) right after the desktop appears and helps them finish before ZeroHook's 60 s Auto-Run pass. Sign-in convenience only (no in-game FPS effect). Best on SSDs and modern CPUs: leave off on HDDs or slower PCs where launching everything at once can briefly lag the desktop. Undocumented Explorer setting; takes effect after sign-out or restart. Restore puts your own values back, or removes them where there were none."
+        Description = "Removes Windows Explorer's post-sign-in startup throttle (WaitForIdleState = 0 and StartupDelayInMSec = 0 under HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize). By default, Windows waits until the CPU and disk are idle before launching user startup apps, and with only that wait turned off it still waits 10 s. Setting both to 0 starts kept apps (like Steam, Discord or GPU tools) right after the desktop appears and helps them finish before ZeroHook's 60 s Auto-Run pass. Individual app launch times can still vary by a few seconds from boot to boot (Defender scans, network wait, or an app's own startup delay). Sign-in convenience only (no in-game FPS effect). Best on SSDs and modern CPUs: leave off on HDDs or slower PCs where launching everything at once can briefly lag the desktop. Undocumented Explorer setting; takes effect after sign-out or restart. Restore puts your own values back, or removes them where there were none."
         Services    = @()
         Tasks       = @()
     }
@@ -3722,7 +3726,7 @@ $DpcHistoryDir          = Join-Path $UserConfigDir "DpcHistory"
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.4.8"
+$AppVersion             = "1.4.9"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -3754,6 +3758,49 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.4.9"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Windows Errors - RHI: when RHI crashes, freezes or has a .NET error, its card also shows what RHI's own logs say, under App log. Copy and Save Report take only the type of the error, RHI's version, the name of the log and how many there were: its messages stay on your PC.",
+                "NVIDIA App DLSS - it says when it needs you: its tile on the Tools tab now shows Partial, Unlocked, Limits are back or Driver updated, not only that the limits are off. Drivers & Firmware has a button to unlock the file before you update your NVIDIA driver.",
+                "Auto-Run - what to know for your next sign-in: its page on the first tab now says when something won't go the way you set it, and what to do. For example when MSI Afterburner stays open because it controls your fans, or when Auto-Run's drive isn't connected. Without a problem you don't see it.",
+                "PC Health Check - Bluetooth headsets: when your Bluetooth headset is also your microphone, the Audio output card says so, and which setting to change. As soon as a voice chat opens that microphone, Windows plays your game in phone quality.",
+                "OC / UV & GPU tools - more than one RGB app: it says when two or more RGB or vendor apps run at the same time, because they can get in each other's way.",
+                "FPS cost - now also beside What to block on the first tab: what overlays and background apps typically cost in FPS. You still find it on the Tools tab, too."
+            )
+            "Improved" = @(
+                "MSI Afterburner: its card and the question before you turn on closing it now say clearly when it stays open after sign-in: while it controls your fans, or while ZeroHook can't tell whether it does. That is so since 1.4.7, so that your fans don't get stuck at one speed, but the app only said it in some places.",
+                "Steam web helper leaves Steam's smooth scrolling alone now. It only changes how Steam's own pages scroll and costs no FPS in games. If ZeroHook turned it off, it's put back once.",
+                "Save Report, Share System Scan and everything you copy now also hide IPv6 addresses, private addresses that begin with 10, and Steam ID numbers.",
+                "FPS & Latency Check, checks with several runs: when you compare two of them, the apps in the background are now those of all runs, not only of the last one.",
+                "PC Health Check: a laptop or handheld whose own screen runs at 60 Hz on battery gets a calm note instead of a warning. An external monitor below its best refresh rate still gets the warning.",
+                "PC Health Check - G-SYNC and FreeSync: with more than one monitor, or when your graphics driver doesn't answer, the card says what it really knows. It also understands the newest version of AMD's interface.",
+                "Drivers & Firmware no longer marks the graphics part of your processor as Older on a desktop where only the graphics card is used.",
+                "Live DLL Hooks no longer asks again every few seconds in a game whose anti-cheat doesn't let ZeroHook see its DLLs.",
+                "Defender Exclusions: when Windows Defender's registration in Windows is damaged, the tab says so instead of only Invalid class.",
+                "Network Lag Check: the labels of the chart have more room. The window about Steam Fossilize shows everything without scrolling, and the picker for a single app on the first tab shows long names in full.",
+                "RGB protector no longer marks apps as Tested or Should work.",
+                "Windows Errors no longer shows the note about ReLimiter when a game crashes while closing: that is fixed in ReLimiter."
+            )
+            "Fixed" = @(
+                "PC Health Check could close ZeroHook on a few PCs with AMD graphics, because of a crash inside AMD's own driver file. ZeroHook now survives that and goes on without FreeSync's state. The same goes for NVIDIA's driver.",
+                "Restore Everything, Restore Selected and unticking an option: when Windows didn't let ZeroHook read or change a setting, it could count as restored, and the note for undoing it was gone. The note stays now, the end says what isn't back yet, and the next Restore finishes it.",
+                "Block Everything left out one step in that case, too: it blocked settings it couldn't read before, so Restore couldn't know how they had been. It leaves them alone now and says so.",
+                "Exclusions List: when only one of the two settings behind Windows game capture (Game DVR) was on again, adding it to the list left the other one off.",
+                "MSI Afterburner: ZeroHook could go by the settings of an old copy that wasn't in use any more, or close an Afterburner that you had just started again yourself.",
+                "RGB protector with Gigabyte's RGB app ticked: at sign-in, ZeroHook could also close a compiler called gcc.exe, because Gigabyte's program has the same name.",
+                "Auto-Run could go by older options when ZeroHook's shared file was in use at the moment you changed one.",
+                "Disk Writes: the warning of an NVMe drive was lost when the drive reported no running hours and no written data.",
+                "PC Health Check - Drive health: a drive counted as healthy although Windows gave no status for it.",
+                "PC Health Check - G-SYNC and FreeSync: when the graphics driver didn't answer, the card could still say On or Off.",
+                "PC Health Check: an SSD could be called full speed although Windows didn't say which PCIe generation it runs at.",
+                "FPS & Latency Check, several checks on each side: another FPS cap, or some checks on battery and the others plugged in, could look like a gain in FPS. ZeroHook now says that they aren't like for like.",
+                "FPS & Latency Check: drivers with a space in their name were missing from the figures, two places could show a different PC latency for the same checks, and Share's picture could have a table without rows when PC latency was measured too."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.4.8"
         Date     = "December 2026"
@@ -5220,8 +5267,13 @@ function Get-HideUsernameRegexes {
         RxBluetooth     = [regex]::new('(?<=Bluetooth(?:LE)?)(?:[0-9A-F]{2}:){5}[0-9A-F]{2}-(?:[0-9A-F]{2}:){5}[0-9A-F]{2}(?![0-9A-F])|(?<=\bBLUETOOTHDEVICE_)[0-9A-F]{12}(?![0-9A-F])|(?<=&)[0-9A-F]{12}(?=_C[0-9A-F]{8}\b)|(?<=\bBTHLE(?:DEVICE)?[\\#]{1,2}[^\\#\s"|,;]{1,200}_)[0-9A-F]{12}(?![0-9A-F])|(?<=\{[0-9A-F]{8}-0000-1000-8000-00805F9B34FB\}[^\\#\s"|,;]{0,200}[_&])[0-9A-F]{12}(?![0-9A-F])', $opts)
         # Six pairs with : or - between them. One with digits only is a time when it is written with - and its last three pairs are one.
         RxMac           = [regex]::new('(?<![0-9A-F][:-]?)(?!(?:\d\d-){3}(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d(?![0-9A-F]))[0-9A-F]{2}([:-])(?:[0-9A-F]{2}\1){4}[0-9A-F]{2}(?![:-]?[0-9A-F])|(?<=\bDEV_)[0-9A-F]{12}(?![0-9A-F])', $opts)
-        # Addresses of a home network, and any address in a link. Other numbers with dots are versions.
+        # Addresses of a home network, and any address in a link. Other numbers with dots are versions, and so is 10.x behind a word for
+        # a version or the name of a DLL or a driver, or with a 0 at its end.
         RxIp            = [regex]::new('(?<![\d.])(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2}(?!\.?\d)|(?<=://)(?!127\.)(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)', $opts)
+        RxIp10          = [regex]::new('(?<!(?:^|[^A-Za-z0-9])(?:(?:file|product|app|driver|os|build|api|sdk|fw|firmware|bios|sw|software|pkg|package|client|engine|core|win|windows)?[_-]?ver(?:sion)?|v|windows(?:\s+(?:nt|10|11))?|os|build|driver|realtek|intel|nvidia|amd|sdk|bios|firmware)[\s:=_-]{0,3})(?<!\.(?:dll|sys|ocx|drv)["\x27)]?\s{1,2})(?<![\d.])(?!10(?:\.\d{1,3}){2}\.0(?![\d.]))10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}(?!\.?\d)', $opts)
+        # IPv6 addresses (mapped/embedded/translated/NAT64 IPv4 first incl. unbracketed :port, full 8-group, compressed 1+6 / 2+6); skips ::1, C++/PS namespaces, times, BDF, GUIDs and PCI IDs.
+        RxIpv6          = [regex]::new('(?:(?<![A-Za-z0-9_:]|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.|\bS-1-\d+(?:-\d+){1,8}-)|(?<=(?:[A-Za-z]|IPv6|\b\d{1,3}(?:\.\d{1,3}){3}|\bS-1-\d+(?:-\d+){1,8}):))(?:(?:::ffff:(?:0:)?(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|(?:0{1,4}:){5}ffff:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|::(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|(?:[0-9A-Fa-f]{1,4}:){1,4}::(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?:%[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?(?![A-Za-z0-9_]|\.\d)|(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?::\d{1,5})?|::(?:[0-9A-Fa-f]{1,4}:){1,5}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){1,5}|(?:[0-9A-Fa-f]{1,4}:){2,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){2,7}:|(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}|[23][0-9a-f]{3}|ff[0-9a-f]{2})::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}%[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?:%[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?(?![A-Za-z0-9_:]|\.[0-9A-Fa-f]))', $opts)
+        RxSteamId       = [regex]::new('(?<![A-Za-z0-9])76561(?:19|20)\d{10}(?![A-Za-z0-9])', $compOpts)
         RxExtraNames    = $extraNameRx
         RxSiExtraNames  = $siExtraNameRx
         RxExtraEmails   = $extraEmailRx
@@ -5315,8 +5367,12 @@ function Hide-Username {
     if ($out.IndexOf('.ovpn', $ic) -ge 0 -or $out.IndexOf('.conf.dpapi', $ic) -ge 0) { $out = $rx.RxTunnelFile.Replace($out, '%TUNNEL%') }
     if ($out.IndexOf('Bluetooth', $ic) -ge 0 -or $out.IndexOf('BTH', $ic) -ge 0 -or $out.IndexOf('-00805F9B34FB}', $ic) -ge 0) { $out = $rx.RxBluetooth.Replace($out, '%MAC%') }
     if ($out.Length -ge 16) { $out = $rx.RxMac.Replace($out, '%MAC%') }
+    # Every IPv6 address has :: or six colons at least. Most log lines have one or two, and this runs for each of them
+    if ($out.IndexOf('::', [System.StringComparison]::Ordinal) -ge 0 -or ($out.Length -ge 15 -and ($out.Length -gt 5000 -or $out.Split(':').Length -gt 6))) { $out = $rx.RxIpv6.Replace($out, '%IP%') }
     if ($out.IndexOf('192.168.', [System.StringComparison]::Ordinal) -ge 0 -or $out.IndexOf('172.', [System.StringComparison]::Ordinal) -ge 0 -or
         $out.IndexOf('169.254.', [System.StringComparison]::Ordinal) -ge 0 -or $out.IndexOf('://', [System.StringComparison]::Ordinal) -ge 0) { $out = $rx.RxIp.Replace($out, '%IP%') }
+    if ($out.IndexOf('10.', [System.StringComparison]::Ordinal) -ge 0) { $out = $rx.RxIp10.Replace($out, '%IP%') }
+    if ($out.IndexOf('76561', [System.StringComparison]::Ordinal) -ge 0) { $out = $rx.RxSteamId.Replace($out, '%STEAMID%') }
     # Known apps/tasks that always embed a Windows account or display name (catches renamed, short or other-user names)
     if ($out.IndexOf('CCleanerSkipUAC', $ic) -ge 0) {
         $out = $rx.RxAppUserTask.Replace($out, '$1%USERNAME%')
@@ -6093,6 +6149,7 @@ function Set-ItemOutcome {
     try {
         $why = ""
         if ($State -eq "protected") { $why = "blocked by something else or a policy" }
+        elseif ("$($ErrorRecord.FullyQualifiedErrorId)" -like "ZhStateUnread*") { $why = "how it is set couldn't be read" }
         elseif ($ErrorRecord) {
             $ex = $ErrorRecord.Exception.GetBaseException()
             $code = [int]($ex.HResult -band 0xFFFF)
@@ -6125,7 +6182,7 @@ function Get-ItemNameForLog {
 # each with its reason: "option off", "on the Exclusions List", "kept for CapFrameX's overlay", "not selected" (Auto-Run
 # re-applies only some items),
 # "Windows refused: ...", "program running", "switched on again by its own program (or by Windows or by hand)",
-# "blocked by something else or a policy",
+# "blocked by something else or a policy", "how it is set couldn't be read",
 # "no undo note" (it was off before ZeroHook, or ZeroHook doesn't know how it was) and "not blocked yet".
 # -Targets: from Get-BlockTargets with the Exclusions List; read here when it isn't given. -After: what was done to them,
 # Restore means that they should be on; without it, ZeroHook's own notes decide. -ReadBefore: the targets were read before
@@ -9004,6 +9061,35 @@ namespace ZeroHook
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+        // Returns the full executable path of pid via PROCESS_QUERY_LIMITED_INFORMATION (works across WoW64 from Session 0).
+        public static string GetProcessImagePath(int pid)
+        {
+            if (pid <= 0) return "";
+            IntPtr h = OpenProcess(0x1000u, false, (uint)pid);
+            if (h == IntPtr.Zero) return "";
+            try
+            {
+                uint size = 1024u;
+                StringBuilder sb = new StringBuilder((int)size);
+                if (QueryFullProcessImageNameW(h, 0u, sb, ref size)) return sb.ToString();
+                if (Marshal.GetLastWin32Error() == 122)
+                {
+                    size = 32768u;
+                    sb = new StringBuilder((int)size);
+                    if (QueryFullProcessImageNameW(h, 0u, sb, ref size)) return sb.ToString();
+                }
+                return "";
+            }
+            catch { return ""; }
+            finally { CloseHandle(h); }
+        }
+
         [DllImport("advapi32.dll", SetLastError = true)]
         static extern bool ImpersonateSelf(int ImpersonationLevel);
 
@@ -10618,8 +10704,10 @@ function ConvertTo-DotNetRegistryPath {
 }
 
 # Fast .NET registry value read: returns $null when the key or value is missing without throwing PowerShell exceptions
+# Sets $Script:LastRegistryReadFailed = $true only on unexpected read errors (access denied, I/O), never for missing keys/values.
 function Get-RegistryValueFast {
     param([string]$Path, [string]$Name = "")
+    $Script:LastRegistryReadFailed = $false
     if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
     $netPath = ConvertTo-DotNetRegistryPath $Path
     if ($netPath.StartsWith("HKEY_", [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -10628,18 +10716,27 @@ function Get-RegistryValueFast {
             $val = [Microsoft.Win32.Registry]::GetValue($netPath, $valName, $null)
             if ($null -eq $val) { return $null }
             return ,$val
-        } catch { return $null }
+        } catch {
+            $Script:LastRegistryReadFailed = $true
+            return $null
+        }
     }
     try {
         $val = (Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop).$Name
         if ($null -eq $val) { return $null }
         return ,$val
-    } catch { return $null }
+    } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+        return $null
+    } catch {
+        $Script:LastRegistryReadFailed = $true
+        return $null
+    }
 }
 
 # Fast .NET registry key existence check without PowerShell provider overhead
 function Test-RegistryKeyExistsFast {
     param([string]$Path)
+    $Script:LastRegistryKeyCheckFailed = $false
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     $netPath = ConvertTo-DotNetRegistryPath $Path
     $slash = $netPath.IndexOf('\')
@@ -10658,11 +10755,21 @@ function Test-RegistryKeyExistsFast {
             try {
                 $sub = $hive.OpenSubKey($subPath, $false)
                 return ($null -ne $sub)
-            } catch { return $false }
+            } catch {
+                $Script:LastRegistryKeyCheckFailed = $true
+                return $false
+            }
             finally { if ($sub) { $sub.Close() } }
         }
     }
-    return (Test-Path -LiteralPath $Path)
+    try {
+        return [bool](Test-Path -LiteralPath $Path -ErrorAction Stop)
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        return $false
+    } catch {
+        $Script:LastRegistryKeyCheckFailed = $true
+        return $false
+    }
 }
 
 # Fast .NET registry subkey name enumeration without PowerShell provider overhead
@@ -15316,10 +15423,11 @@ function Get-OwnOptionsCopy {
 }
 
 # A copy that couldn't be written is noted where only an admin can write, and written again at the next launch
-# (Update-AdminProfileMirrors). One value for each account and file: 1 = still to do.
+# (Update-AdminProfileMirrors). One value for each account and file: 1 = still to do. -StillBehind: written by a scheduled run that
+# goes by the older copy itself (Save-ZeroHookSettings), so it stays to do.
 $Script:AdminMirrorNoteKey = "HKEY_LOCAL_MACHINE\SOFTWARE\ZeroHook"
 function Save-AdminProfileStateMirror {
-    param([string]$FileName, [string]$JsonContent, [System.Text.Encoding]$Encoding)
+    param([string]$FileName, [string]$JsonContent, [System.Text.Encoding]$Encoding, [switch]$StillBehind)
     $noteName = ""
     try {
         $profPath = Get-AdminProfileStatePath -FileName $FileName
@@ -15327,14 +15435,26 @@ function Save-AdminProfileStateMirror {
         $profDir = Split-Path -Parent $profPath
         $profilesRoot = Split-Path -Parent $profDir
         $noteName = "OptionsCopyMissed_$(Split-Path -Leaf $profDir)_$FileName"
-        if (Test-PathHasReparsePoint -Path $LocalInstallDir) { return $false }
+        if (Test-PathHasReparsePoint -Path $LocalInstallDir) {
+            if ($Script:AdminMirrorNoteKey -and $noteName) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $noteName, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
+            Write-DiagnosticLog -Level "WARN" -Source "SETTINGS" -Message "Auto-Run's copy of $FileName wasn't written because $(Hide-Username $LocalInstallDir) contains a link. ZeroHook tries again at its next start."
+            return $false
+        }
         Protect-AdminDirectory -Path $LocalInstallDir -Recurse
-        if ([System.IO.Directory]::Exists($profilesRoot) -and (Test-IsReparsePoint -Path $profilesRoot)) { return $false }
-        if ([System.IO.Directory]::Exists($profDir) -and (Test-IsReparsePoint -Path $profDir)) { return $false }
+        if ([System.IO.Directory]::Exists($profilesRoot) -and (Test-IsReparsePoint -Path $profilesRoot)) {
+            if ($Script:AdminMirrorNoteKey -and $noteName) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $noteName, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
+            Write-DiagnosticLog -Level "WARN" -Source "SETTINGS" -Message "Auto-Run's copy of $FileName wasn't written because the Profiles folder is a link. ZeroHook tries again at its next start."
+            return $false
+        }
+        if ([System.IO.Directory]::Exists($profDir) -and (Test-IsReparsePoint -Path $profDir)) {
+            if ($Script:AdminMirrorNoteKey -and $noteName) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $noteName, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
+            Write-DiagnosticLog -Level "WARN" -Source "SETTINGS" -Message "Auto-Run's copy of $FileName wasn't written because this account's Profiles folder is a link. ZeroHook tries again at its next start."
+            return $false
+        }
         if (-not (Test-AdminOwnedFileOrDir -Path $profDir)) { Protect-AdminDirectory -Path $profDir -Recurse }
         if ([System.IO.File]::Exists($profPath) -and (Test-IsReparsePoint -Path $profPath)) { [System.IO.File]::Delete($profPath) }
         Write-ZeroHookFileAtomic -Path $profPath -Content $JsonContent -Encoding $Encoding
-        if ($Script:AdminMirrorNoteKey) {
+        if ($Script:AdminMirrorNoteKey -and -not $StillBehind) {
             try { if ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, $noteName, 0) -eq 1) { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $noteName, 0, [Microsoft.Win32.RegistryValueKind]::DWord) } } catch { }
         }
         return $true
@@ -15354,21 +15474,109 @@ function Update-AdminProfileMirrors {
     if (-not $probe) { return }
     $ownDir = Split-Path -Parent $probe
     $root = Split-Path -Parent $ownDir
-    $alone = (-not [System.IO.Directory]::Exists($root) -or @([System.IO.Directory]::GetDirectories($root) | Where-Object { $_ -ine $ownDir }).Count -eq 0)
-    foreach ($pair in @(@("settings.json", $SettingsFile), @("exclusions.json", $ExclusionsFile))) {
-        $missed = $false
-        if ($Script:AdminMirrorNoteKey) { try { $missed = ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, "OptionsCopyMissed_$(Split-Path -Leaf $ownDir)_$($pair[0])", 0) -eq 1) } catch { } }
-        if ($alone -and -not $missed) { continue }
-        $mirror = Get-AdminProfileStatePath -FileName $pair[0]
-        $own = New-Object System.IO.FileInfo($pair[1])
-        if (-not $own.Exists -or $own.Length -gt 2MB -or (Test-IsReparsePoint -Path $own.FullName)) { continue }
-        if ([System.IO.File]::Exists($mirror) -and [System.IO.File]::GetLastWriteTimeUtc($mirror) -ge $own.LastWriteTimeUtc) { continue }
-        $json = [System.IO.File]::ReadAllText($own.FullName)
-        # A file that a power cut left empty or damaged isn't passed on
-        if ([string]::IsNullOrWhiteSpace($json)) { continue }
-        try { [void](ConvertFrom-Json -InputObject $json -ErrorAction Stop) } catch { continue }
-        if (Save-AdminProfileStateMirror -FileName $pair[0] -JsonContent $json -Encoding (New-Object System.Text.UTF8Encoding($false))) {
-            Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Auto-Run's copy of $($pair[0]) was older than the one in this window and is up to date again."
+    $alone = $true
+    try {
+        $alone = (-not [System.IO.Directory]::Exists($root) -or @([System.IO.Directory]::GetDirectories($root) | Where-Object { $_ -ine $ownDir }).Count -eq 0)
+    } catch { $alone = $true }
+    $ownSidTag = Split-Path -Leaf $ownDir
+    $testJsonShape = {
+        param([string]$FileName, [string]$Text)
+        if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+        if ($FileName -eq "exclusions.json" -and $Text -notmatch '^\s*[\["]') { return $false }
+        try {
+            $parsed = ConvertFrom-Json -InputObject $Text -ErrorAction Stop
+            if ($FileName -eq "exclusions.json") { return (($parsed -is [System.Array]) -or ($parsed -is [string])) }
+            return ($parsed -is [System.Management.Automation.PSCustomObject])
+        } catch { return $false }
+    }
+    foreach ($pair in @(@("settings.json", $SettingsFile, $SharedSettingsFile), @("exclusions.json", $ExclusionsFile, $SharedExclusionsFile))) {
+        try {
+            $missed = $false
+            $sharedOwnMissed = $false
+            $sharedMissed = $false
+            $sharedLegacyMissed = $false
+            $sharedNoteName = if ($ownSidTag) { "SharedCopyMissed_${ownSidTag}_$($pair[0])" } else { "SharedCopyMissed_$($pair[0])" }
+            $legacySharedNoteName = "SharedCopyMissed_$($pair[0])"
+            if ($Script:AdminMirrorNoteKey) {
+                try { $missed = ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, "OptionsCopyMissed_${ownSidTag}_$($pair[0])", 0) -eq 1) } catch { }
+                try { $sharedOwnMissed = ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, $sharedNoteName, 0) -eq 1) } catch { }
+                $sharedMissed = $sharedOwnMissed
+                if ($alone -and $sharedNoteName -ne $legacySharedNoteName) {
+                    try { $sharedLegacyMissed = ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, $legacySharedNoteName, 0) -eq 1) } catch { }
+                    if ($sharedLegacyMissed) { $sharedMissed = $true }
+                }
+            }
+            if ($alone -and -not $missed -and -not $sharedMissed) { continue }
+            $maxBytes = if ($pair[0] -eq "exclusions.json") { 4MB } else { 2MB }
+            $own = New-Object System.IO.FileInfo($pair[1])
+            if (-not $own.Exists -or $own.Length -gt $maxBytes -or (Test-PathHasReparsePoint -Path $own.FullName)) { continue }
+            $mirror = Get-AdminProfileStatePath -FileName $pair[0]
+            $mirrorOutdated = ($missed -or -not [System.IO.File]::Exists($mirror) -or [System.IO.File]::GetLastWriteTimeUtc($mirror) -lt $own.LastWriteTimeUtc)
+            $needMirror = $false
+            $ownText = $null
+            if ($missed -and $mirrorOutdated) {
+                $needMirror = $true
+            } elseif (-not $alone -and $mirrorOutdated) {
+                # Versions before 1.4.7 could put these options into the folder of another account. Such a copy has the same text. One that is
+                # only newer says nothing: any program can write into %LOCALAPPDATA%, and that must not get into the protected copy
+                try {
+                    # (Read once: what was compared is what goes into the copy)
+                    $ownText = [System.IO.File]::ReadAllText($own.FullName)
+                    foreach ($sib in @([System.IO.Directory]::GetDirectories($root) | Where-Object { $_ -ine $ownDir })) {
+                        $sibFile = Join-Path $sib $pair[0]
+                        if ([System.IO.File]::Exists($sibFile) -and -not (Test-IsReparsePoint -Path $sibFile)) {
+                            $sibInfo = New-Object System.IO.FileInfo($sibFile)
+                            if ($sibInfo.Length -le $maxBytes -and $sibInfo.LastWriteTimeUtc -ge $own.LastWriteTimeUtc.AddSeconds(-5) -and [System.IO.File]::ReadAllText($sibFile) -ceq $ownText) { $needMirror = $true; break }
+                        }
+                    }
+                } catch { }
+            }
+            if (-not $needMirror -and -not $sharedMissed) { continue }
+            $json = if ($null -ne $ownText) { $ownText } else { [System.IO.File]::ReadAllText($own.FullName) }
+            # A file that a power cut left empty, damaged, or the wrong JSON shape isn't passed on
+            if (-not (& $testJsonShape $pair[0] $json)) { continue }
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            if ($sharedMissed -and $pair[2]) {
+                try {
+                    $sharedParent = Split-Path -Parent $pair[2]
+                    if ($sharedParent -and -not (Test-PathHasReparsePoint -Path $sharedParent)) {
+                        $writeShared = $false
+                        $sharedInfo = New-Object System.IO.FileInfo($pair[2])
+                        if (-not $sharedInfo.Exists) {
+                            $writeShared = $true
+                        } elseif (Test-IsReparsePoint -Path $pair[2]) {
+                            [System.IO.File]::Delete($pair[2])
+                            $writeShared = $true
+                        } elseif ($sharedInfo.Length -le 0 -or $sharedInfo.Length -gt $maxBytes) {
+                            $writeShared = $true
+                        } else {
+                            # Let transient read/lock errors bubble to the outer catch so the retry flag stays set
+                            $sharedText = [System.IO.File]::ReadAllText($pair[2])
+                            $sharedValid = (& $testJsonShape $pair[0] $sharedText)
+                            if (-not $sharedValid -or $sharedInfo.LastWriteTimeUtc -lt $own.LastWriteTimeUtc) {
+                                $writeShared = $true
+                            } else {
+                                Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Skipped delayed shared-copy retry for $($pair[0]) because $(Hide-Username $pair[2]) is newer or equal; cleared pending flag."
+                            }
+                        }
+                        if ($writeShared) {
+                            Protect-AdminDirectory -Path $sharedParent -Recurse
+                            Write-ZeroHookFileAtomic -Path $pair[2] -Content $json -Encoding $utf8NoBom
+                        }
+                        if ($Script:AdminMirrorNoteKey) {
+                            if ($sharedOwnMissed) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $sharedNoteName, 0, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
+                            if ($sharedLegacyMissed) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $legacySharedNoteName, 0, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
+                        }
+                    }
+                } catch { }
+            }
+            if ($needMirror) {
+                if (Save-AdminProfileStateMirror -FileName $pair[0] -JsonContent $json -Encoding $utf8NoBom) {
+                    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Auto-Run's copy of $($pair[0]) was older than the one in this window and is up to date again."
+                }
+            }
+        } catch {
+            Write-DiagnosticSkip -Source "SETTINGS" -Context "Update Auto-Run profile mirror" -Target "$($pair[0])" -ErrorRecord $_
         }
     }
 }
@@ -15591,6 +15799,8 @@ function Save-Exclusions {
     $sharedFile = if ($SharedExclusionsFile) { $SharedExclusionsFile } else { Join-Path "$env:ProgramData\ZeroHook" "exclusions.json" }
     # True once this call has written the account's own file, for a caller that must know (profile import)
     $Script:LastExclusionsSaveOk = $false
+    $Script:LastExclusionsSharedOk = $false
+    $Script:LastExclusionsMirrorOk = $false
 
     try {
         if (Test-PathHasReparsePoint -Path $targetDir) { throw "Refused to write exclusions to a symlink or junction folder: $targetDir" }
@@ -15623,6 +15833,8 @@ function Save-Exclusions {
         if ($Script:DiskStateCache) { $Script:DiskStateCache.Clear() }
 
         $sharedSynced = $false
+        $exSidTag = try { $mp = Get-AdminProfileStatePath -FileName "exclusions.json"; if ($mp) { Split-Path -Leaf (Split-Path -Parent $mp) } else { "" } } catch { "" }
+        $exSharedNote = if ($exSidTag) { "SharedCopyMissed_${exSidTag}_exclusions.json" } else { "SharedCopyMissed_exclusions.json" }
         try {
             $sharedDir = Split-Path -Parent $sharedFile
             if (-not (Test-PathHasReparsePoint -Path $sharedDir)) {
@@ -15630,14 +15842,28 @@ function Save-Exclusions {
                 if (Test-IsReparsePoint -Path $sharedFile) { [System.IO.File]::Delete($sharedFile) }
                 Write-ZeroHookFileAtomic -Path $sharedFile -Content $json -Encoding $utf8NoBom
                 $sharedSynced = $true
+                if ($Script:AdminMirrorNoteKey) {
+                    try { if ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, $exSharedNote, 0) -eq 1) { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $exSharedNote, 0, [Microsoft.Win32.RegistryValueKind]::DWord) } } catch { }
+                }
+            } else {
+                if ($Script:AdminMirrorNoteKey) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $exSharedNote, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
             }
-            [void](Save-AdminProfileStateMirror -FileName "exclusions.json" -JsonContent $json -Encoding $utf8NoBom)
         } catch {
+            if ($Script:AdminMirrorNoteKey) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $exSharedNote, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
             [void](Write-DiagnosticError -Source "EXCLUSIONS" -Context "Mirror exclusions.json to ProgramData" -Target $sharedFile -ErrorRecord $_ -ForceTrim)
         }
+        $Script:LastExclusionsSharedOk = $sharedSynced
+
+        $mirrorSynced = $false
+        try {
+            $mirrorSynced = [bool](Save-AdminProfileStateMirror -FileName "exclusions.json" -JsonContent $json -Encoding $utf8NoBom)
+        } catch {
+            [void](Write-DiagnosticError -Source "EXCLUSIONS" -Context "Mirror exclusions.json to profile copy" -Target "exclusions.json" -ErrorRecord $_ -ForceTrim)
+        }
+        $Script:LastExclusionsMirrorOk = $mirrorSynced
 
         $exSummary = Get-ExclusionsDiagnosticSummary -ExcludedIds $cleanIds
-        Write-DiagnosticLog -Level "INFO" -Source "EXCLUSIONS" -Message "Saved $($cleanIds.Count) exclusion(s) to $(Hide-Username $targetFile) (SharedSynced=$sharedSynced) | $($exSummary.Summary)." -ForceTrim
+        Write-DiagnosticLog -Level "INFO" -Source "EXCLUSIONS" -Message "Saved $($cleanIds.Count) exclusion(s) to $(Hide-Username $targetFile) (SharedSynced=$sharedSynced, MirrorSynced=$mirrorSynced) | $($exSummary.Summary)." -ForceTrim
     } catch {
         [void](Write-DiagnosticError -Source "EXCLUSIONS" -Context "Save exclusions.json" -Target $targetFile -ErrorRecord $_ -ForceTrim)
         try {
@@ -16365,13 +16591,53 @@ function Save-ZeroHookSettings {
     # $null takes a setting out: many readers ask only whether it is there
     foreach ($k in @($h.Keys)) { if ($null -eq $h[$k]) { $h.Remove($k) } }
     $json = [PSCustomObject]$h | ConvertTo-Json -Depth 6 -Compress
+    # A scheduled run goes by the protected copy. When the window couldn't write that one at its last save, the account's own file has
+    # the newer options. The mark of that save says so (no time is compared, so a clock that was set right doesn't matter): only the
+    # values of this run go into the own file then, and the mark stays until the window has brought the copy up to date
+    $ownJson = $json
+    $copyBehind = $false
+    if ($isSys -and $Script:AdminMirrorNoteKey) {
+        try {
+            $behindCopy = Get-AdminProfileStatePath -FileName "settings.json"
+            if ($behindCopy -and [Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, "OptionsCopyMissed_$(Split-Path -Leaf (Split-Path -Parent $behindCopy))_settings.json", 0) -eq 1) {
+                # (SYSTEM reads here in a folder that the account can change: no link, and through the one handle that was checked)
+                Ensure-SecNative
+                $ownBytes = $null
+                for ($rTry = 0; $rTry -lt 10 -and -not $ownBytes; $rTry++) {
+                    # (An antivirus can hold the file for a good moment, and without it the older options would be written over the newer ones)
+                    if ($rTry) { Start-Sleep -Milliseconds 100 }
+                    $ownBytes = [ZeroHook.SecNative]::ReadPlainFile($SettingsFile, (Split-Path $SettingsFile -Parent), 2MB)
+                }
+                # In use the whole time: its newer options can't be seen, so nothing is written over them, and the mark stays. (A damaged file, or
+                # one that is really another one, is written again from the copy)
+                if (-not $ownBytes -and [System.IO.File]::Exists($SettingsFile) -and -not (Test-PathHasReparsePoint -Path $SettingsFile)) {
+                    try {
+                        [System.IO.File]::Open($SettingsFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read).Dispose()
+                        # Free again since the last try
+                        $ownBytes = [ZeroHook.SecNative]::ReadPlainFile($SettingsFile, (Split-Path $SettingsFile -Parent), 2MB)
+                    } catch [System.IO.IOException] { $copyBehind = $true; $ownJson = "" }
+                }
+                $ownNow = if ($ownBytes) { [System.Text.Encoding]::UTF8.GetString($ownBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -ErrorAction Stop }
+                if ($ownNow -is [System.Management.Automation.PSCustomObject]) {
+                    foreach ($k in $Values.Keys) {
+                        $ownNow.PSObject.Properties.Remove([string]$k)
+                        if ($null -ne $Values[$k]) { $ownNow | Add-Member -MemberType NoteProperty -Name ([string]$k) -Value $Values[$k] }
+                    }
+                    $ownJson = $ownNow | ConvertTo-Json -Depth 6 -Compress
+                    $copyBehind = $true
+                }
+            }
+        } catch { }
+    }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $dir = Split-Path $SettingsFile -Parent
     $refusedUserPath = $false
     if (-not (Test-PathHasReparsePoint -Path $dir)) {
         if (-not (Test-Path -LiteralPath $dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
-        if (-not (Test-IsReparsePoint -Path $SettingsFile)) {
-            Write-ZeroHookFileAtomic -Path $SettingsFile -Content $json -Encoding $utf8NoBom
+        if (-not $ownJson) {
+            Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "The account's own options are in use by another program, so what this run saves is only in the protected copy."
+        } elseif (-not (Test-IsReparsePoint -Path $SettingsFile)) {
+            Write-ZeroHookFileAtomic -Path $SettingsFile -Content $ownJson -Encoding $utf8NoBom
             $Script:LastSettingsSaveOk = $true
             $Script:SettingsWriteSeq = [int]$Script:SettingsWriteSeq + 1
             $Script:BlockTargetsResultCache = $null
@@ -16387,22 +16653,39 @@ function Save-ZeroHookSettings {
         Write-DiagnosticLog -Level "WARN" -Source "SETTINGS" -Message "Not saved: $(Hide-Username $SettingsFile) or a folder above it is a link, and ZeroHook doesn't write through links."
         return
     }
+    $Script:LastSettingsSharedOk = $false
+    $Script:LastSettingsMirrorOk = $false
     # Copy next to the installed script, as with exclusions; not fatal if ProgramData is not writable
+    $stSidTag = try { $mp = Get-AdminProfileStatePath -FileName "settings.json"; if ($mp) { Split-Path -Leaf (Split-Path -Parent $mp) } else { "" } } catch { "" }
+    $stSharedNote = if ($stSidTag) { "SharedCopyMissed_${stSidTag}_settings.json" } else { "SharedCopyMissed_settings.json" }
     try {
         $sharedParent = Split-Path $SharedSettingsFile -Parent
-        if ($sharedParent -and (Test-Path -LiteralPath $sharedParent) -and -not (Test-PathHasReparsePoint -Path $sharedParent)) {
+        if ($copyBehind) {
+            # It has the window's options already, or a mark of its own
+        } elseif ($sharedParent -and (Test-Path -LiteralPath $sharedParent) -and -not (Test-PathHasReparsePoint -Path $sharedParent)) {
             Protect-AdminDirectory -Path $sharedParent -Recurse
             if (Test-IsReparsePoint -Path $SharedSettingsFile) { [System.IO.File]::Delete($SharedSettingsFile) }
             Write-ZeroHookFileAtomic -Path $SharedSettingsFile -Content $json -Encoding $utf8NoBom
+            $Script:LastSettingsSharedOk = $true
+            if ($Script:AdminMirrorNoteKey) {
+                try { if ([Microsoft.Win32.Registry]::GetValue($Script:AdminMirrorNoteKey, $stSharedNote, 0) -eq 1) { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $stSharedNote, 0, [Microsoft.Win32.RegistryValueKind]::DWord) } } catch { }
+            }
+        } else {
+            if ($Script:AdminMirrorNoteKey) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $stSharedNote, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
         }
-        [void](Save-AdminProfileStateMirror -FileName "settings.json" -JsonContent $json -Encoding $utf8NoBom)
     } catch {
+        if ($Script:AdminMirrorNoteKey) { try { [Microsoft.Win32.Registry]::SetValue($Script:AdminMirrorNoteKey, $stSharedNote, 1, [Microsoft.Win32.RegistryValueKind]::DWord) } catch { } }
         Write-DiagnosticSkip -Source "SETTINGS" -Context "Write shared settings" -Target $SharedSettingsFile -ErrorRecord $_
         # Said once: another account's Auto-Run reads that copy
         if (-not $Script:SharedSettingsWarned) {
             $Script:SharedSettingsWarned = $true
-            Write-DiagnosticLog -Level "WARN" -Source "SETTINGS" -Message "The options are saved, but not in the copy next to the installed ZeroHook ($($_.Exception.GetBaseException().GetType().Name)): Auto-Run can go by older options."
+            Write-DiagnosticLog -Level "WARN" -Source "SETTINGS" -Message "The options are saved, but not in the copy next to the installed ZeroHook ($($_.Exception.GetBaseException().GetType().Name)). Only accounts without options of their own go by that one."
         }
+    }
+    try {
+        $Script:LastSettingsMirrorOk = [bool](Save-AdminProfileStateMirror -FileName "settings.json" -JsonContent $json -Encoding $utf8NoBom -StillBehind:$copyBehind)
+    } catch {
+        Write-DiagnosticSkip -Source "SETTINGS" -Context "Write profile settings copy" -Target "settings.json" -ErrorRecord $_
     }
 }
 
@@ -18431,7 +18714,7 @@ function Test-SteamWebHelperPresent {
     } catch { return $false }
 }
 
-# Reads Steam's 3 web-view preference DWORDs (missing or non-zero = enabled; 0 = disabled). Returns $null if Steam isn't in HKCU.
+# Reads Steam's 3 web-view preference DWORDs (missing or non-zero = enabled; 0 = disabled; only GPUAccelWebViewsV3 and H264HWAccel are controlled by ZeroHook). Returns $null if Steam isn't in HKCU.
 function Get-SteamWebHelperRegStatus {
     $regPath = "$UserRegRoot\Software\Valve\Steam"
     if (-not (Test-Path -LiteralPath $regPath)) { return $null }
@@ -18451,8 +18734,8 @@ function Get-SteamWebHelperRegStatus {
         GpuAccelOn     = [bool]$gpuOn
         HwDecodeOn     = [bool]$hwOn
         SmoothScrollOn = [bool]$smOn
-        AnyOn          = [bool]($gpuOn -or $hwOn -or $smOn)
-        AllOff         = [bool](-not $gpuOn -and -not $hwOn -and -not $smOn)
+        AnyOn          = [bool]($gpuOn -or $hwOn)
+        AllOff         = [bool](-not $gpuOn -and -not $hwOn)
     }
 }
 
@@ -18524,48 +18807,79 @@ function Get-AfterburnerPowerStatus {
         } catch { }
     }
     $savedSensors = @()
+    $savedCfgPath = ""
     try {
         $s = Read-ZeroHookSettings
         if ($s -and $s.PSObject.Properties['AfterburnerDisabledPowerPercent'] -and $s.AfterburnerDisabledPowerPercent) {
             $savedObj = $s.AfterburnerDisabledPowerPercent
+            if ($savedObj.PSObject.Properties['CfgPath'] -and $savedObj.CfgPath) {
+                $savedCfgPath = [string]$savedObj.CfgPath
+            }
             if ($savedObj.PSObject.Properties['Sensors'] -and @($savedObj.Sensors).Count -gt 0) {
                 $savedSensors = @($savedObj.Sensors | ForEach-Object { [string]$_ } | Where-Object { $_ })
             }
         }
     } catch { }
+    $sameCfgPath = $true
+    if ($savedCfgPath) {
+        $sameCfgPath = $false
+        if ($CfgPath) {
+            try {
+                $sameCfgPath = ([System.IO.Path]::GetFullPath($CfgPath) -ieq [System.IO.Path]::GetFullPath($savedCfgPath))
+            } catch {
+                $sameCfgPath = ($CfgPath -ieq $savedCfgPath)
+            }
+        }
+    }
     if (-not $CfgPath -or -not (Test-Path -LiteralPath $CfgPath)) {
         return [PSCustomObject]@{
             FoundCfg = $false; HasSources = $false; CfgPath = ""; Dir = $dir; ExePath = $exe
-            PowerPercentOn = @(); PowerPercentOff = @(); PowerWattOn = @(); DisabledByZeroHook = $savedSensors
-            SwAutoFanControl = $false; ReadFailed = $false
+            PowerPercentOn = @(); PowerPercentOff = @(); PowerWattOn = @()
+            DisabledByZeroHook = @(if (-not $savedCfgPath) { $savedSensors } else { @() })
+            SavedDisabledByZeroHook = $savedSensors; SavedCfgPath = $savedCfgPath
+            SwAutoFanControl = $false; FanStateKnown = $false; ReadFailed = $false
         }
     }
     $ppOn  = [System.Collections.Generic.List[string]]::new()
     $ppOff = [System.Collections.Generic.List[string]]::new()
     $pwOn  = [System.Collections.Generic.List[string]]::new()
     $hasSources = $false
+    $hasSwFanKey = $false
     $swFanOn = $false
     $readFailed = $false
     try {
-        foreach ($line in @(Get-Content -LiteralPath $CfgPath -ErrorAction Stop)) {
-            if (-not $hasSources -and $line -match '(?i)^Sources=(.+)$') {
-                $hasSources = $true
-                foreach ($rawTok in ($Matches[1] -split ',')) {
-                    $tok = $rawTok.Trim()
-                    if ($tok -match '(?i)^\+((?:GPU\d+\s+)?power percent)$') { [void]$ppOn.Add($Matches[1]) }
-                    elseif ($tok -match '(?i)^-((?:GPU\d+\s+)?power percent)$') { [void]$ppOff.Add($Matches[1]) }
-                    elseif ($tok -match '(?i)^\+((?:GPU\d+\s+)?power)$') { [void]$pwOn.Add($Matches[1]) }
+        if ($CfgPath -and (Get-Command Test-IsReparsePoint -ErrorAction SilentlyContinue)) {
+            $cfgParent = Split-Path -Parent $CfgPath
+            if ((Test-IsReparsePoint -Path $CfgPath) -or ($cfgParent -and (Get-Command Test-PathHasReparsePoint -ErrorAction SilentlyContinue) -and (Test-PathHasReparsePoint -Path $cfgParent))) {
+                $readFailed = $true
+            }
+        }
+        if (-not $readFailed) {
+            $cfgLines = @(Get-Content -LiteralPath $CfgPath -ErrorAction Stop)
+            # Nothing in it: Afterburner is writing it just now, or it is damaged. Neither says how anything is set
+            if (-not @($cfgLines | Where-Object { "$_".Trim() }).Count) { $readFailed = $true }
+            foreach ($line in $cfgLines) {
+                if (-not $hasSources -and $line -match '(?i)^\s*Sources=(.+)$') {
+                    $hasSources = $true
+                    foreach ($rawTok in ($Matches[1] -split ',')) {
+                        $tok = $rawTok.Trim()
+                        if ($tok -match '(?i)^\+((?:GPU\d+\s+)?power percent)$') { [void]$ppOn.Add($Matches[1]) }
+                        elseif ($tok -match '(?i)^-((?:GPU\d+\s+)?power percent)$') { [void]$ppOff.Add($Matches[1]) }
+                        elseif ($tok -match '(?i)^\+((?:GPU\d+\s+)?power)$') { [void]$pwOn.Add($Matches[1]) }
+                    }
+                } elseif ($line -match '(?i)^\s*SwAutoFanControl\s*=\s*(.+?)\s*$') {
+                    $hasSwFanKey = $true
+                    if ($Matches[1] -ne '0') { $swFanOn = $true }
                 }
-            } elseif ($line -match '(?i)^SwAutoFanControl\s*=\s*1\s*$') {
-                $swFanOn = $true
             }
         }
     } catch { $readFailed = $true }
-    $stillDisabledOurs = @($savedSensors | Where-Object { $ppOff -contains $_ })
+    $stillDisabledOurs = if ($sameCfgPath) { @($savedSensors | Where-Object { $ppOff -contains $_ }) } else { @() }
     return [PSCustomObject]@{
         FoundCfg = $true; HasSources = $hasSources; CfgPath = $CfgPath; Dir = $dir; ExePath = $exe
         PowerPercentOn = $ppOn.ToArray(); PowerPercentOff = $ppOff.ToArray(); PowerWattOn = $pwOn.ToArray()
-        DisabledByZeroHook = $stillDisabledOurs; SwAutoFanControl = $swFanOn; ReadFailed = $readFailed
+        DisabledByZeroHook = $stillDisabledOurs; SavedDisabledByZeroHook = $savedSensors; SavedCfgPath = $savedCfgPath
+        SwAutoFanControl = $swFanOn; FanStateKnown = (-not $readFailed -and $hasSwFanKey); ReadFailed = $readFailed
     }
 }
 
@@ -18601,9 +18915,10 @@ function Update-AfterburnerPowerPercentCfg {
         $changed = [System.Collections.Generic.List[string]]::new()
         $foundLine = $false
         for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match '(?i)^Sources=(.+)$') {
+            if ($lines[$i] -match '(?i)^(\s*)Sources=(.+)$') {
                 $foundLine = $true
-                $tokens = @($Matches[1] -split ',')
+                $leadWs = $Matches[1]
+                $tokens = @($Matches[2] -split ',')
                 for ($t = 0; $t -lt $tokens.Count; $t++) {
                     $tok = $tokens[$t].Trim()
                     if ($Disable -and $tok -match '(?i)^\+((?:GPU\d+\s+)?power percent)$' -and $targetSet.Contains($Matches[1])) {
@@ -18614,7 +18929,7 @@ function Update-AfterburnerPowerPercentCfg {
                         [void]$changed.Add($Matches[1])
                     }
                 }
-                if ($changed.Count -gt 0) { $lines[$i] = "Sources=" + ($tokens -join ',') }
+                if ($changed.Count -gt 0) { $lines[$i] = $leadWs + "Sources=" + ($tokens -join ',') }
                 break
             }
         }
@@ -18650,19 +18965,44 @@ function Update-AfterburnerPowerPercentCfg {
 # none of them runs any more. Windows only lets either reach programs in ZeroHook's own session, so not from Auto-Run.
 # -OnWait: called while it waits, so that the window can repaint (see $Script:RunWithProgressBar).
 function Request-ProgramClose {
-    param([int[]]$Ids, [double]$Seconds = 3, [scriptblock]$OnWait = $null)
+    param([int[]]$Ids, [double]$Seconds = 3, [scriptblock]$OnWait = $null, [hashtable]$StartTicksByPid = $null)
     $wanted = @($Ids | Where-Object { $_ -gt 0 } | Select-Object -Unique)
     if ($wanted.Count -eq 0) { return $true }
+    $checkIdentity = {
+        param($ProcObj, [int]$PidVal)
+        if (-not $StartTicksByPid -or -not $StartTicksByPid.ContainsKey($PidVal)) { return "Match" }
+        try {
+            if ([long]$ProcObj.StartTime.ToUniversalTime().Ticks -eq [long]$StartTicksByPid[$PidVal]) { return "Match" }
+            return "Mismatch"
+        } catch {
+            try { if ($ProcObj.HasExited) { return "Mismatch" } } catch { }
+            return "Unknown"
+        }
+    }
     $asked = $false
     $unasked = [System.Collections.Generic.List[int]]::new()
     foreach ($procId in $wanted) {
         $rp = $null
-        try { $rp = [System.Diagnostics.Process]::GetProcessById($procId); if ($rp.CloseMainWindow()) { $asked = $true } else { [void]$unasked.Add($procId) } } catch { } finally { if ($rp) { $rp.Dispose() } }
+        try {
+            $rp = [System.Diagnostics.Process]::GetProcessById($procId)
+            if ((& $checkIdentity $rp $procId) -ne "Match") { continue }
+            if ($rp.CloseMainWindow()) { $asked = $true } else { [void]$unasked.Add($procId) }
+        } catch { } finally { if ($rp) { $rp.Dispose() } }
     }
     if ($unasked.Count -gt 0) {
-        try {
-            [void](Invoke-HiddenProcess -FilePath (Join-Path ([Environment]::SystemDirectory) "taskkill.exe") -Arguments (($unasked | ForEach-Object { "/PID $_" }) -join " ") -TimeoutMs 5000 -KeepWindow:([bool]$OnWait))
-        } catch { Write-DiagnosticSkip -Source "PROCESS" -Context "Ask a program to close" -Target "taskkill" -ErrorRecord $_ }
+        $stillUnasked = [System.Collections.Generic.List[int]]::new()
+        foreach ($procId in $unasked) {
+            $rp = $null
+            try {
+                $rp = [System.Diagnostics.Process]::GetProcessById($procId)
+                if ((& $checkIdentity $rp $procId) -eq "Match") { [void]$stillUnasked.Add($procId) }
+            } catch { } finally { if ($rp) { $rp.Dispose() } }
+        }
+        if ($stillUnasked.Count -gt 0) {
+            try {
+                [void](Invoke-HiddenProcess -FilePath (Join-Path ([Environment]::SystemDirectory) "taskkill.exe") -Arguments (($stillUnasked | ForEach-Object { "/PID $_" }) -join " ") -TimeoutMs 5000 -KeepWindow:([bool]$OnWait))
+            } catch { Write-DiagnosticSkip -Source "PROCESS" -Context "Ask a program to close" -Target "taskkill" -ErrorRecord $_ }
+        }
     }
     $deadline = [DateTime]::UtcNow.AddSeconds($(if ($asked) { $Seconds } else { [Math]::Min($Seconds, 1.5) }))
     while ($true) {
@@ -18671,7 +19011,11 @@ function Request-ProgramClose {
             $rp = $null
             try { $rp = [System.Diagnostics.Process]::GetProcessById($procId) } catch { continue }
             # Windows won't say: it counts as running
-            try { if (-not $rp.HasExited) { $running++ } } catch { $running++ } finally { $rp.Dispose() }
+            try {
+                if ($rp.HasExited) { continue }
+                if ($StartTicksByPid -and $StartTicksByPid.ContainsKey($procId) -and ((& $checkIdentity $rp $procId) -eq "Mismatch")) { continue }
+                $running++
+            } catch { $running++ } finally { $rp.Dispose() }
         }
         if ($running -eq 0) { return $true }
         if ([DateTime]::UtcNow -ge $deadline) { return $false }
@@ -18715,16 +19059,68 @@ function Invoke-SetAfterburnerPowerPercent {
         [string]$CfgPath = "",
         [scriptblock]$OnWait = $null
     )
+    if (-not $Disable -and -not $CfgPath) {
+        try {
+            $sSaved = Read-ZeroHookSettings
+            if ($sSaved -and $sSaved.PSObject.Properties['AfterburnerDisabledPowerPercent'] -and $sSaved.AfterburnerDisabledPowerPercent -and
+                $sSaved.AfterburnerDisabledPowerPercent.PSObject.Properties['CfgPath'] -and $sSaved.AfterburnerDisabledPowerPercent.CfgPath) {
+                $CfgPath = [string]$sSaved.AfterburnerDisabledPowerPercent.CfgPath
+            }
+        } catch { }
+    }
     $st = Get-AfterburnerPowerStatus -CfgPath $CfgPath
+    if ($st -and $st.PSObject.Properties['ReadFailed'] -and $st.ReadFailed) {
+        return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $false; Error = "Profiles\MSIAfterburner.cfg couldn't be read." }
+    }
+    if (-not $Disable -and -not $st.FoundCfg -and $st.PSObject.Properties['SavedCfgPath'] -and $st.SavedCfgPath) {
+        $savedRoot = ""
+        try { $savedRoot = [System.IO.Path]::GetPathRoot($st.SavedCfgPath) } catch { }
+        if ($savedRoot -and [System.IO.Directory]::Exists($savedRoot) -and -not [System.IO.File]::Exists($st.SavedCfgPath)) {
+            Save-ZeroHookSetting -Name 'AfterburnerDisabledPowerPercent' -Value $null
+            return [PSCustomObject]@{ Ok = $true; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $false; Error = "" }
+        }
+        if ($savedRoot -and -not [System.IO.Directory]::Exists($savedRoot)) {
+            return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $false; Error = "Drive $($savedRoot.TrimEnd('\')) isn't connected, so Profiles\MSIAfterburner.cfg couldn't be reached." }
+        }
+    }
     if (-not $st.FoundCfg -or -not $st.HasSources) {
         return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $false; Error = "Profiles\MSIAfterburner.cfg has no Sources= line yet." }
     }
     $targetSensors = if ($Disable) { @($st.PowerPercentOn) } else { @($st.DisabledByZeroHook) }
     if ($targetSensors.Count -eq 0) {
-        if (-not $Disable) { Save-ZeroHookSetting -Name 'AfterburnerDisabledPowerPercent' -Value $null }
+        if (-not $Disable) {
+            $savedCfgPath = if ($st.PSObject.Properties['SavedCfgPath'] -and $st.SavedCfgPath) { [string]$st.SavedCfgPath } else { "" }
+            $canClearNote = (-not $savedCfgPath)
+            if (-not $canClearNote) {
+                try {
+                    $canClearNote = ($st.CfgPath -and ([System.IO.Path]::GetFullPath($st.CfgPath) -ieq [System.IO.Path]::GetFullPath($savedCfgPath))) -or
+                                    (-not [System.IO.File]::Exists($savedCfgPath))
+                } catch { $canClearNote = $false }
+            }
+            if ($canClearNote) { Save-ZeroHookSetting -Name 'AfterburnerDisabledPowerPercent' -Value $null }
+        }
         return [PSCustomObject]@{ Ok = $true; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $false; Error = "" }
     }
-    $runningProcs = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+    $targetSessId = if (Get-Command Get-TargetUserSessionId -ErrorAction SilentlyContinue) { Get-TargetUserSessionId } else { -1 }
+    if ($targetSessId -eq -2 -or $targetSessId -eq -3) {
+        $anyAb = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+        $anyAbCnt = $anyAb.Count
+        foreach ($rp in $anyAb) { try { $rp.Dispose() } catch { } }
+        if ($anyAbCnt -gt 0) {
+            return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $true; Error = "MSI Afterburner is running in another or unknown Windows session and wasn't closed for safety." }
+        }
+    }
+    $getScopedAb = {
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($p in @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)) {
+            $pSess = -1
+            try { if ($null -ne $p.SessionId) { $pSess = [int]$p.SessionId } } catch { $pSess = -1 }
+            if ($targetSessId -eq -1 -or $pSess -eq $targetSessId) { [void]$list.Add($p) }
+            else { try { $p.Dispose() } catch { } }
+        }
+        return $list.ToArray()
+    }
+    $runningProcs = @(& $getScopedAb)
     $wasRunning = ($runningProcs.Count -gt 0)
     $exeToReopen = $st.ExePath
     if ($wasRunning) {
@@ -18732,38 +19128,65 @@ function Invoke-SetAfterburnerPowerPercent {
             foreach ($rp in $runningProcs) { try { $rp.Dispose() } catch { } }
             return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $true; Error = "MSI Afterburner is running." }
         }
-        $abIds = @()
+        $abIds = [System.Collections.Generic.List[int]]::new()
+        $abCandidates = @{}
+        $abStartTicks = @{}
+        $identityOk = $true
         try {
             foreach ($rp in $runningProcs) {
-                if (-not $exeToReopen -and $rp.Path) { $exeToReopen = [string]$rp.Path }
-                $abIds += [int]$rp.Id
+                $info = Get-ProcessIdentityInfo -Process $rp
+                if (-not $info -or $null -eq $info.StartUtcTicks) { $identityOk = $false; break }
+                if (-not $exeToReopen -and $info.Path) { $exeToReopen = [string]$info.Path }
+                $abCandidates["$($info.Id)|$($info.StartUtcTicks)"] = $info
+                $abStartTicks[[int]$info.Id] = [long]$info.StartUtcTicks
+                [void]$abIds.Add([int]$info.Id)
             }
         } finally {
             foreach ($rp in $runningProcs) { try { $rp.Dispose() } catch { } }
         }
-        $mayForce = (-not $st.SwAutoFanControl) -or (Test-ProgramMayReopenAsAdmin -FilePath $exeToReopen)
-        $closedItself = Request-ProgramClose -Ids $abIds -Seconds 3 -OnWait $OnWait
-        if (-not $closedItself -and -not $mayForce) {
-            return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $true; Error = "Nothing was changed: MSI Afterburner's own fan curve is on, and ended by ZeroHook it could leave your fans at the speed they have now. Close MSI Afterburner yourself, try again, and then open it again." }
+        if (-not $identityOk -or $abIds.Count -eq 0) {
+            return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $true; Error = "Could not verify running MSI Afterburner process identity." }
         }
-        $killProcs = @(if ($mayForce) { Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue })
-        try {
-            foreach ($rp in $killProcs) {
-                try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+        $fanStateKnown = if ($st.PSObject.Properties['FanStateKnown']) { [bool]$st.FanStateKnown } else { $true }
+        $fanCurveOn = [bool]$st.SwAutoFanControl
+        $mayForce = (($fanStateKnown -and -not $fanCurveOn) -or (Test-ProgramMayReopenAsAdmin -FilePath $exeToReopen))
+        $rpcCmd = Get-Command Request-ProgramClose -ErrorAction SilentlyContinue
+        if ($rpcCmd -and $rpcCmd.Parameters.ContainsKey('StartTicksByPid')) {
+            $closedItself = Request-ProgramClose -Ids $abIds.ToArray() -Seconds 3 -OnWait $OnWait -StartTicksByPid $abStartTicks
+        } else {
+            $closedItself = Request-ProgramClose -Ids $abIds.ToArray() -Seconds 3 -OnWait $OnWait
+        }
+        if (-not $closedItself -and -not $mayForce) {
+            $fanErr = if ($fanCurveOn) {
+                "Nothing was changed: MSI Afterburner's own fan curve is on, and ended by ZeroHook it could leave your fans at the speed they have now. Close MSI Afterburner yourself, try again, and then open it again."
+            } else {
+                "Nothing was changed: ZeroHook couldn't tell from Profiles\MSIAfterburner.cfg whether MSI Afterburner's own fan curve is on (the SwAutoFanControl setting is missing), and ended by ZeroHook it could leave your fans at the speed they have now. Close MSI Afterburner yourself, try again, and then open it again."
             }
-        } finally {
-            foreach ($rp in $killProcs) { try { $rp.Dispose() } catch { } }
+            return [PSCustomObject]@{ Ok = $false; Changed = @(); Reopened = $false; ReopenFailed = $false; RunningBlocked = $true; Error = $fanErr }
+        }
+        if (-not $closedItself -and $mayForce) {
+            $killProcs = @(& $getScopedAb)
+            try {
+                foreach ($rp in $killProcs) {
+                    $info = Get-ProcessIdentityInfo -Process $rp
+                    if ($info -and $null -ne $info.StartUtcTicks -and $abCandidates.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) {
+                        try { Stop-Process -Id $info.Id -Force -ErrorAction SilentlyContinue } catch { }
+                    }
+                }
+            } finally {
+                foreach ($rp in $killProcs) { try { $rp.Dispose() } catch { } }
+            }
         }
         $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
         while ([DateTime]::UtcNow -lt $deadline2) {
-            $chk2 = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+            $chk2 = @(& $getScopedAb)
             $chk2Cnt = $chk2.Count
             foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
             if ($chk2Cnt -eq 0) { break }
             if ($OnWait) { [void](& $OnWait) }
             Start-Sleep -Milliseconds 100
         }
-        $remProcs = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
+        $remProcs = @(& $getScopedAb)
         $remCnt = $remProcs.Count
         foreach ($rp in $remProcs) { try { $rp.Dispose() } catch { } }
         if ($remCnt -gt 0) {
@@ -18794,7 +19217,11 @@ function Invoke-SetAfterburnerPowerPercent {
                 $res = [PSCustomObject]@{ Ok = $false; Changed = @(); Error = $notNotedText }
             }
         } elseif (-not $Disable) {
+            $Script:LastSettingsSaveOk = $true
             Save-ZeroHookSetting -Name 'AfterburnerDisabledPowerPercent' -Value $null
+            if ($Script:LastSettingsSaveOk -eq $false) {
+                Write-DiagnosticLog -Level "WARN" -Source "AFTERBURNER" -Message "Power percent polling was restored in cfg, but ZeroHook could not clear AfterburnerDisabledPowerPercent in settings."
+            }
             if ($res.Changed.Count -gt 0) {
                 Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message ("Restored Power percent polling (" + ($res.Changed -join ', ') + ") in $(Hide-Username $st.CfgPath).") -ForceTrim
             }
@@ -18916,51 +19343,108 @@ function Test-AfterburnerStartupEnabled {
 
 # Resolves the Windows session ID belonging to the target interactive user so SYSTEM Auto-Run
 # only touches OC/UV tools and RGB apps running in that user's session (not another signed-in user's).
-# -1: it can't be told, so every session counts. -2: the user has no desktop now but another user has (signed out again
-# while the run was still working), so no session counts.
+# -1: it can't be told, and nobody else is signed in as far as Windows says: every session counts.
+# -2: the target user has no active desktop session (another user signed in, or no interactive desktop for a legacy task).
+# -3: multiple Windows accounts are signed in and no target user could be uniquely identified, so callers skip cleanly.
 function Get-TargetUserSessionId {
     try {
         if (-not $Script:RunsAsSystem) { return [System.Diagnostics.Process]::GetCurrentProcess().SessionId }
         $wantSid = if ($Script:UserContext -and $Script:UserContext.Sid) { [string]$Script:UserContext.Sid } else { "" }
-        if ($wantSid) {
+        if ($wantSid -match '^S-1-(5-21|12-1)(-\d+)+$') {
             $othersDesktop = $false
-            $ownerKnown = $false
             try {
                 foreach ($wp in @(if (-not $Script:WmiSilent) { Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" -OperationTimeoutSec 10 -ErrorAction SilentlyContinue })) {
                     try {
+                        $wpSess = [int]$wp.SessionId
                         $own = Invoke-CimMethod -InputObject $wp -MethodName GetOwnerSid -ErrorAction SilentlyContinue
-                        if ($own -and $own.ReturnValue -eq 0 -and $own.Sid) { $ownerKnown = $true }
-                        if ($own -and $own.ReturnValue -eq 0 -and "$($own.Sid)" -ieq $wantSid -and [int]$wp.SessionId -gt 0) {
-                            return [int]$wp.SessionId
+                        if ($own -and $own.ReturnValue -eq 0 -and "$($own.Sid)" -ieq $wantSid -and $wpSess -gt 0) {
+                            return $wpSess
                         }
-                        if ($own -and $own.ReturnValue -eq 0 -and $own.Sid -and "$($own.Sid)" -ine $wantSid -and [int]$wp.SessionId -gt 0) { $othersDesktop = $true }
+                        if ($own -and $own.ReturnValue -eq 0 -and $own.Sid -and $wpSess -gt 0) { $othersDesktop = $true }
                     } catch { }
                 }
             } catch { }
-            if (-not $ownerKnown) {
-                # No answer from WMI: Windows' list of sessions knows who is signed in where, too
-                $desktops = @(Get-Process -Name "explorer" -ErrorAction SilentlyContinue)
-                try {
-                    foreach ($sess in @($desktops | ForEach-Object { [int]$_.SessionId } | Where-Object { $_ -gt 0 } | Select-Object -Unique)) {
-                        $sessSid = Get-SessionAccountSid -Session $sess
-                        if ($sessSid -ieq $wantSid) { return $sess }
-                        if ($sessSid) { $othersDesktop = $true }
-                    }
-                } catch { } finally { foreach ($ep in $desktops) { try { $ep.Dispose() } catch { } } }
-            }
-            if ($othersDesktop) { return -2 }
-            return -1
+            # WMI didn't find it: Windows' own list of sessions knows who is signed in where. It is asked for every session that has a
+            # program, not only for those with Explorer: with another shell (Steam, Playnite), or while Explorer starts again, the
+            # account is signed in all the same
+            $desktops = @(Get-Process -ErrorAction SilentlyContinue)
+            try {
+                $sessSet = New-Object 'System.Collections.Generic.HashSet[int]'
+                foreach ($ep in $desktops) {
+                    try {
+                        $sidNum = [int]$ep.SessionId
+                        if ($sidNum -gt 0) { [void]$sessSet.Add($sidNum) }
+                    } catch { }
+                }
+                foreach ($sess in @($sessSet)) {
+                    $sessSid = Get-SessionAccountSid -Session $sess
+                    if ($sessSid -ieq $wantSid) { return $sess }
+                    if ($sessSid) { $othersDesktop = $true }
+                }
+                # Nobody else is signed in, as far as Windows says: then the one session there is belongs to the account
+                if (-not $othersDesktop -and $sessSet.Count -eq 1) { foreach ($only in $sessSet) { return [int]$only } }
+            } finally { foreach ($ep in $desktops) { try { $ep.Dispose() } catch { } } }
+            return -2
         }
         $expProcs = @(Get-Process -Name "explorer" -ErrorAction SilentlyContinue)
         try {
+            $posSet = New-Object 'System.Collections.Generic.HashSet[int]'
             foreach ($ep in $expProcs) {
-                if ([int]$ep.SessionId -gt 0) { return [int]$ep.SessionId }
+                try {
+                    $sidNum = [int]$ep.SessionId
+                    if ($sidNum -gt 0) { [void]$posSet.Add($sidNum) }
+                } catch { }
             }
+            if ($posSet.Count -eq 1) {
+                foreach ($onlySess in $posSet) { return [int]$onlySess }
+            }
+            if ($posSet.Count -gt 1) { return -3 }
+            return -2
         } finally {
             foreach ($ep in $expProcs) { try { $ep.Dispose() } catch { } }
         }
     } catch { }
+    if ($Script:RunsAsSystem) { return -2 }
     return -1
+}
+
+# Reads a process's PID, image path (via SecNative QueryFullProcessImageNameW across WoW64 from Session 0), and UTC start ticks.
+# On non-Process mock objects, reads properties directly so synthetic PIDs never collide with live OS processes.
+function Get-ProcessIdentityInfo {
+    param($Process)
+    if (-not $Process) { return $null }
+    $pidVal = 0
+    try { $pidVal = [int]$Process.Id } catch { return $null }
+    if ($pidVal -le 0) { return $null }
+    $stTicks = $null
+    $path = ""
+    if ($Process -is [System.Diagnostics.Process]) {
+        try { $stTicks = [long]$Process.StartTime.ToUniversalTime().Ticks } catch { $stTicks = $null }
+        try {
+            $secType = 'ZeroHook.SecNative' -as [type]
+            if (-not $secType -and (Get-Command Ensure-SecNative -ErrorAction SilentlyContinue)) {
+                [void](Ensure-SecNative)
+                $secType = 'ZeroHook.SecNative' -as [type]
+            }
+            if ($secType) { $path = [string]$secType::GetProcessImagePath($pidVal) }
+        } catch { }
+        if (-not $path) {
+            try { if ($Process.Path) { $path = [string]$Process.Path } } catch { }
+        }
+        try { if ($Process.HasExited) { return $null } } catch { }
+    } else {
+        try {
+            if ($Process.PSObject.Properties['StartTime'] -and $null -ne $Process.StartTime) {
+                $stTicks = [long]([DateTime]$Process.StartTime).ToUniversalTime().Ticks
+            }
+        } catch { $stTicks = $null }
+        try {
+            if ($Process.PSObject.Properties['Path'] -and $Process.Path) {
+                $path = [string]$Process.Path
+            }
+        } catch { }
+    }
+    return [PSCustomObject]@{ Id = $pidVal; Path = $path; StartUtcTicks = $stTicks }
 }
 
 # Passive sign-in close for Auto-Run (-AutoBlock): waits only if MSIAfterburner.exe just started (< MinRunSeconds)
@@ -18971,6 +19455,12 @@ function Get-TargetUserSessionId {
 function Invoke-CloseAfterburnerAtStartup {
     param([int]$MinRunSeconds = 15)
     $targetSessId = Get-TargetUserSessionId
+    if ($targetSessId -eq -3) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner stays open: multiple Windows accounts are signed in and this legacy Auto-Run task has no -ForUser target." }
+    }
+    if ($targetSessId -eq -2) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner stays open: the target Windows account has no active desktop session." }
+    }
     $getScoped = {
         $all = @(Get-Process -Name "MSIAfterburner" -ErrorAction SilentlyContinue)
         if ($targetSessId -eq -1) { return $all }
@@ -18986,30 +19476,71 @@ function Invoke-CloseAfterburnerAtStartup {
     if ($procs.Count -eq 0) {
         return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner is not running; nothing to close." }
     }
-    # Why it mustn't be ended by force; "" when it may be. Also when its settings can't be read: the curve may be on then.
-    $whyOpen = {
-        $abFan = Get-AfterburnerPowerStatus
-        if ($abFan -and $abFan.SwAutoFanControl) { return "MSI Afterburner stays open: its own fan curve is on ('Enable user defined software automatic fan control'), and ended from the background it could leave the fans at the speed they have now. Turn that option off in Afterburner's Fan settings to have it closed." }
-        if (-not $abFan -or -not $abFan.FoundCfg -or $abFan.ReadFailed) { return "MSI Afterburner stays open: its settings file (Profiles\MSIAfterburner.cfg) couldn't be read, so ZeroHook can't tell whether its own fan curve is on." }
-        return ""
-    }
-    $stayOpen = [string](& $whyOpen)
-    if ($stayOpen -and $Script:RunsAsSystem) {
-        foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
-        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = $stayOpen }
-    }
-    $minAgeSec = [double]::MaxValue
+    $candidates = @{}
     try {
         foreach ($rp in $procs) {
-            try {
-                $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
-                if ($age -lt $minAgeSec) { $minAgeSec = $age }
-            } catch {
-                $minAgeSec = 0.0
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if ($info -and $null -ne $info.StartUtcTicks) {
+                $candidates["$($info.Id)|$($info.StartUtcTicks)"] = $info
             }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+    }
+    if ($candidates.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner stays open: couldn't verify when the running process started." }
+    }
+    # Why it mustn't be ended by force; "" when it may be. Checks every matched running process's own install folder
+    # so an abandoned Profiles\MSIAfterburner.cfg in another folder can never authorize closing a different installation.
+    $whyOpen = {
+        param($CandList)
+        foreach ($cand in @($CandList)) {
+            if (-not $cand -or -not $cand.Path) {
+                return "MSI Afterburner stays open: couldn't determine its executable folder to verify its fan curve setting."
+            }
+            $abDir = ""
+            try { $abDir = Split-Path -Path $cand.Path -Parent } catch { }
+            if (-not $abDir) {
+                return "MSI Afterburner stays open: couldn't determine its executable folder to verify its fan curve setting."
+            }
+            $cfgPath = [System.IO.Path]::Combine($abDir, "Profiles\MSIAfterburner.cfg")
+            if ([System.IO.File]::Exists($cfgPath)) {
+                $profDir = Split-Path -Path $cfgPath -Parent
+                if ((Get-Command Test-IsReparsePoint -ErrorAction SilentlyContinue) -and (Test-IsReparsePoint -Path $cfgPath)) {
+                    return "MSI Afterburner stays open: its settings file (Profiles\MSIAfterburner.cfg) is a link, so ZeroHook can't verify whether its own fan curve is on."
+                }
+                if ((Get-Command Test-PathHasReparsePoint -ErrorAction SilentlyContinue) -and (Test-PathHasReparsePoint -Path $profDir)) {
+                    return "MSI Afterburner stays open: its settings folder (Profiles) is a link, so ZeroHook can't verify whether its own fan curve is on."
+                }
+            }
+            $abFan = Get-AfterburnerPowerStatus -CfgPath $cfgPath
+            if ($abFan -and $abFan.PSObject.Properties['CfgPath'] -and $abFan.CfgPath) {
+                try {
+                    if ([System.IO.Path]::GetFullPath($abFan.CfgPath) -ine [System.IO.Path]::GetFullPath($cfgPath)) {
+                        return "MSI Afterburner stays open: its settings file didn't match the running executable folder."
+                    }
+                } catch {
+                    return "MSI Afterburner stays open: its settings file didn't match the running executable folder."
+                }
+            }
+            if ($abFan -and $abFan.SwAutoFanControl) {
+                return "MSI Afterburner stays open: its own fan curve is on ('Enable user defined software automatic fan control'), and ended from the background it could leave the fans at the speed they have now. Turn that option off in Afterburner's Fan settings to have it closed."
+            }
+            if (-not $abFan -or -not $abFan.FoundCfg -or $abFan.ReadFailed -or ($abFan.PSObject.Properties['FanStateKnown'] -and -not $abFan.FanStateKnown)) {
+                return "MSI Afterburner stays open: its settings file (Profiles\MSIAfterburner.cfg) couldn't be read or doesn't say whether its own fan curve is on, so ZeroHook doesn't end it."
+            }
+        }
+        return ""
+    }
+    $stayOpen = [string](& $whyOpen @($candidates.Values))
+    if ($stayOpen -and $Script:RunsAsSystem) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = $stayOpen }
+    }
+    $nowTicks = [DateTime]::UtcNow.Ticks
+    $minAgeSec = [double]::MaxValue
+    foreach ($c in $candidates.Values) {
+        $age = ($nowTicks - [long]$c.StartUtcTicks) / 10000000.0
+        if ($age -lt $minAgeSec) { $minAgeSec = $age }
     }
     if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
     if ($minAgeSec -lt $MinRunSeconds) {
@@ -19021,60 +19552,134 @@ function Invoke-CloseAfterburnerAtStartup {
             return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "Auto-Run was turned off meanwhile, so MSI Afterburner stays open." }
         }
     }
+    $eligibleMap = @{}
     $procs = @(& $getScoped)
-    if ($procs.Count -eq 0) {
-        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner was already closed before the wait finished." }
-    }
-    $pids = @()
     try {
-        $pids = @($procs | ForEach-Object { $_.Id })
+        foreach ($rp in $procs) {
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            # The same instance as before the wait, and the wait was long enough for the youngest one. Its age isn't worked out from
+            # the time of day once more: Windows may have set the clock back since it was started
+            $key = "$($info.Id)|$($info.StartUtcTicks)"
+            if ($candidates.ContainsKey($key)) { $eligibleMap[$key] = $info }
+        }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
     }
-    # The curve may have been switched on during the wait
-    if (-not $stayOpen) { $stayOpen = [string](& $whyOpen) }
-    $closedItself = if ($Script:RunsAsSystem) { $false } else { Request-ProgramClose -Ids $pids -Seconds 3 }
-    if ($stayOpen -and -not $closedItself) { return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = $stayOpen } }
-    $killProcs = @(if (-not $stayOpen) { & $getScoped })
-    try {
-        foreach ($rp in $killProcs) {
-            try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+    if ($eligibleMap.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner was closed or restarted during the wait. One that was restarted stays open." }
+    }
+    # The curve or install state may have changed during the wait
+    $stayOpen = [string](& $whyOpen @($eligibleMap.Values))
+    $closedIds = @($eligibleMap.Values | ForEach-Object { [int]$_.Id })
+    $closedItself = $false
+    if (-not $Script:RunsAsSystem) {
+        $verifiedIds = [System.Collections.Generic.List[int]]::new()
+        $verifiedStartTicks = @{}
+        $recheckProcs = @(& $getScoped)
+        try {
+            foreach ($rp in $recheckProcs) {
+                $info = Get-ProcessIdentityInfo -Process $rp
+                if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+                $key = "$($info.Id)|$($info.StartUtcTicks)"
+                if (-not $eligibleMap.ContainsKey($key)) { continue }
+                [void]$verifiedIds.Add([int]$info.Id)
+                $verifiedStartTicks[[int]$info.Id] = [long]$info.StartUtcTicks
+            }
+        } finally {
+            foreach ($rp in $recheckProcs) { try { $rp.Dispose() } catch { } }
         }
-    } finally {
-        foreach ($rp in $killProcs) { try { $rp.Dispose() } catch { } }
+        if ($verifiedIds.Count -eq 0) {
+            return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "MSI Afterburner was closed or restarted during the check. One that was restarted stays open." }
+        }
+        $closedIds = $verifiedIds.ToArray()
+        $rpcCmd = Get-Command Request-ProgramClose -ErrorAction SilentlyContinue
+        $closedItself = if ($rpcCmd -and $rpcCmd.Parameters.ContainsKey('StartTicksByPid')) {
+            Request-ProgramClose -Ids $closedIds -Seconds 3 -StartTicksByPid $verifiedStartTicks
+        } else {
+            Request-ProgramClose -Ids $closedIds -Seconds 3
+        }
+    }
+    if ($stayOpen -and -not $closedItself) { return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = $stayOpen } }
+    if (-not $stayOpen) {
+        $killProcs = @(& $getScoped)
+        try {
+            foreach ($rp in $killProcs) {
+                $info = Get-ProcessIdentityInfo -Process $rp
+                if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+                $key = "$($info.Id)|$($info.StartUtcTicks)"
+                if (-not $eligibleMap.ContainsKey($key)) { continue }
+                try { Stop-Process -Id $info.Id -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        } finally {
+            foreach ($rp in $killProcs) { try { $rp.Dispose() } catch { } }
+        }
     }
     $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
     while ([DateTime]::UtcNow -lt $deadline2) {
         $chk2 = @(& $getScoped)
-        $chk2Cnt = $chk2.Count
-        foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
-        if ($chk2Cnt -eq 0) { break }
+        $chk2Match = 0
+        try {
+            foreach ($cp in $chk2) {
+                $info = Get-ProcessIdentityInfo -Process $cp
+                if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) { $chk2Match++ }
+            }
+        } finally {
+            foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
+        }
+        if ($chk2Match -eq 0) { break }
         Start-Sleep -Milliseconds 100
     }
     $remaining = @(& $getScoped)
+    $remIds = [System.Collections.Generic.List[int]]::new()
     try {
-        if ($remaining.Count -gt 0) {
-            return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close MSI Afterburner (still running: PID $($remaining.Id -join ', '))." }
+        foreach ($rp in $remaining) {
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) {
+                [void]$remIds.Add($info.Id)
+            }
         }
     } finally {
         foreach ($rp in $remaining) { try { $rp.Dispose() } catch { } }
     }
-    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $pids.Count; Detail = "Closed MSI Afterburner (PID $($pids -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
+    if ($remIds.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close MSI Afterburner (still running: PID $($remIds -join ', '))." }
+    }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $closedIds.Count; Detail = "Closed MSI Afterburner (PID $($closedIds -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
 }
 
 # Builds the confirmation prompt text for enabling MSI Afterburner auto-close at sign-in (reused by window & log link)
 function Get-AfterburnerAutoClosePromptInfo {
-    param([bool]$HasAutoRun = $false)
+    param([bool]$HasAutoRun = $false, [bool]$IsInteractiveTask = $false)
     $abSt = Get-AfterburnerPowerStatus
     $hasStartup = Test-AfterburnerStartupEnabled
     $waitSec = Get-OcAutoCloseWait -Key "AFTERBURNER"
+    $swAuto = [bool]($abSt -and $abSt.SwAutoFanControl)
+    $cfgMissing = [bool](-not $abSt -or (-not $abSt.FoundCfg -and -not $abSt.ReadFailed))
+    $cfgReadFailed = [bool]($abSt -and ($abSt.ReadFailed -or ($abSt.FoundCfg -and $abSt.PSObject.Properties['FanStateKnown'] -and -not $abSt.FanStateKnown)))
+    $stayCondition = [bool]($swAuto -or $cfgMissing -or $cfgReadFailed)
+    $willStayOpen = [bool]($stayCondition -and -not $IsInteractiveTask)
+    $asksGracefulClose = [bool]($stayCondition -and $IsInteractiveTask)
     $lines = [System.Collections.Generic.List[string]]::new()
     [void]$lines.Add("During Auto-Run (~60 seconds after you sign in), ZeroHook will close MSI Afterburner once it has been running for at least ${waitSec} seconds, so your overclock, undervolt or power limit stays applied with zero background polling.")
     [void]$lines.Add("")
     [void]$lines.Add("ZeroHook never touches MSI Afterburner's own startup task or shortcut, and never closes Afterburner when you open it manually later or click Block Everything.")
-    if ($abSt -and $abSt.SwAutoFanControl) {
+    if ($swAuto) {
         [void]$lines.Add("")
-        [void]$lines.Add("NOTE: MSI Afterburner's own fan curve is on right now ('Enable user defined software automatic fan control'), and ZeroHook leaves Afterburner open while it is: ended from the background, Afterburner could leave your fans at the speed they had at that moment. Turn that option off in Afterburner's Fan settings if you want it closed after sign-in.")
+        if ($IsInteractiveTask) {
+            [void]$lines.Add("NOTE: MSI Afterburner's own fan curve is on right now. So ZeroHook only asks Afterburner to close normally (never by force), which gives the fans back to the graphics card, and leaves it open if it doesn't close.")
+        } else {
+            [void]$lines.Add("NOTE: MSI Afterburner's own fan curve is on right now ('Enable user defined software automatic fan control'), and ZeroHook leaves Afterburner open while it is: ended from the background, Afterburner could leave your fans at the speed they had at that moment. Turn that option off in Afterburner's Fan settings if you want it closed after sign-in.")
+        }
+    } elseif ($cfgMissing -or $cfgReadFailed) {
+        [void]$lines.Add("")
+        $unsure = if ($cfgMissing) { "NOTE: ZeroHook can't tell yet whether MSI Afterburner controls your fans, because Afterburner's settings file wasn't found yet." }
+                  else { "NOTE: ZeroHook can't tell whether MSI Afterburner controls your fans: Afterburner's settings file couldn't be read, or doesn't say so." }
+        if ($IsInteractiveTask) {
+            [void]$lines.Add("$unsure So it only asks Afterburner to close normally (never by force), and leaves it open if it doesn't close.")
+        } else {
+            [void]$lines.Add("$unsure So Afterburner stays open after sign-in for now. Open Afterburner, click OK in its settings and close it once, then ZeroHook can tell.")
+        }
     }
     [void]$lines.Add("")
     [void]$lines.Add("Keep in mind: Afterburner's OSD stops while it is closed, and waking from Sleep can reset clocks back to stock on some GPUs if Afterburner isn't running.")
@@ -19087,10 +19692,15 @@ function Get-AfterburnerAutoClosePromptInfo {
         [void]$lines.Add("Note: MSI Afterburner doesn't appear to start with Windows yet - turn on 'Start with Windows' and 'Apply overclocking at system startup' inside MSI Afterburner first.")
     }
     return [PSCustomObject]@{
-        Text             = ($lines -join "`n")
-        SwAutoFanControl = [bool]($abSt -and $abSt.SwAutoFanControl)
-        HasStartup       = [bool]$hasStartup
-        HasAutoRun       = [bool]$HasAutoRun
+        Text              = ($lines -join "`n")
+        SwAutoFanControl  = $swAuto
+        CfgMissing        = $cfgMissing
+        CfgReadFailed     = $cfgReadFailed
+        WillStayOpen      = $willStayOpen
+        IsInteractiveTask = $IsInteractiveTask
+        AsksGracefulClose = $asksGracefulClose
+        HasStartup        = [bool]$hasStartup
+        HasAutoRun        = [bool]$HasAutoRun
     }
 }
 
@@ -19295,6 +19905,12 @@ function Test-ArgusMonitorInstalled {
 function Invoke-CloseGpuTweakAtStartup {
     param([int]$MinRunSeconds = 15)
     $targetSessId = Get-TargetUserSessionId
+    if ($targetSessId -eq -3) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III stays open: multiple Windows accounts are signed in and this legacy Auto-Run task has no -ForUser target." }
+    }
+    if ($targetSessId -eq -2) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III stays open: the target Windows account has no active desktop session." }
+    }
     $getScoped = {
         param([string]$ProcName)
         $all = @(Get-Process -Name $ProcName -ErrorAction SilentlyContinue)
@@ -19311,18 +19927,22 @@ function Invoke-CloseGpuTweakAtStartup {
     if ($procs.Count -eq 0) {
         return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III is not running; nothing to close." }
     }
+    $candidates = @{}
     $minAgeSec = [double]::MaxValue
     try {
+        $nowTicks = [DateTime]::UtcNow.Ticks
         foreach ($rp in $procs) {
-            try {
-                $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
-                if ($age -lt $minAgeSec) { $minAgeSec = $age }
-            } catch {
-                $minAgeSec = 0.0
-            }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            $candidates["$($info.Id)|$($info.StartUtcTicks)"] = $info
+            $age = ($nowTicks - [long]$info.StartUtcTicks) / 10000000.0
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+    }
+    if ($candidates.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III stays open: could not verify process start time." }
     }
     if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
     if ($minAgeSec -lt $MinRunSeconds) {
@@ -19334,33 +19954,66 @@ function Invoke-CloseGpuTweakAtStartup {
             return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "Auto-Run was turned off meanwhile, so ASUS GPU Tweak III stays open." }
         }
     }
+    $eligibleMap = @{}
     $procs = @(& $getScoped "GPU Tweak III")
-    if ($procs.Count -eq 0) {
-        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III was already closed before the wait finished." }
-    }
     try {
         foreach ($rp in $procs) {
-            try { [void]$rp.CloseMainWindow() } catch { }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            # The same instance as before the wait: old enough, whatever the clock says now (see Invoke-CloseAfterburnerAtStartup)
+            $key = "$($info.Id)|$($info.StartUtcTicks)"
+            if ($candidates.ContainsKey($key)) { $eligibleMap[$key] = $info }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(2)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $chk = @(& $getScoped "GPU Tweak III")
-        $chkCnt = $chk.Count
-        foreach ($cp in $chk) { try { $cp.Dispose() } catch { } }
-        if ($chkCnt -eq 0) { break }
-        Start-Sleep -Milliseconds 150
+    if ($eligibleMap.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "ASUS GPU Tweak III was closed or restarted during the wait. One that was restarted stays open." }
+    }
+    $closedIds = @($eligibleMap.Values | ForEach-Object { [int]$_.Id })
+    if (-not $Script:RunsAsSystem) {
+        $procs = @(& $getScoped "GPU Tweak III")
+        try {
+            foreach ($rp in $procs) {
+                $info = Get-ProcessIdentityInfo -Process $rp
+                if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+                if (-not $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { continue }
+                try { [void]$rp.CloseMainWindow() } catch { }
+            }
+        } finally {
+            foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(2)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $chk = @(& $getScoped "GPU Tweak III")
+            $chkMatch = 0
+            try {
+                foreach ($cp in $chk) {
+                    $info = Get-ProcessIdentityInfo -Process $cp
+                    if ($info -and $null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { $chkMatch++ }
+                }
+            } finally {
+                foreach ($cp in $chk) { try { $cp.Dispose() } catch { } }
+            }
+            if ($chkMatch -eq 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
     }
     $closedNames = [System.Collections.Generic.List[string]]::new()
     foreach ($pn in @("GPU Tweak III", "ProfilingEngineEXE", "checkVGAinfo", "ASUSGPUFanService")) {
         $hProcs = @(& $getScoped $pn)
         try {
             foreach ($hp in $hProcs) {
-                $hpPath = ""; try { $hpPath = "$($hp.Path)" } catch { }
-                # Fail closed for helper process names if their executable path cannot be read or is outside \GPUTweakIII\
-                if ($pn -ne "GPU Tweak III" -and (-not $hpPath -or $hpPath -notmatch '(?i)\\GPUTweakIII\\')) { continue }
+                if ($pn -eq "GPU Tweak III") {
+                    $info = Get-ProcessIdentityInfo -Process $hp
+                    if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+                    if (-not $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { continue }
+                } else {
+                    $hpInfo = Get-ProcessIdentityInfo -Process $hp
+                    $hpPath = if ($hpInfo) { [string]$hpInfo.Path } else { "" }
+                    # Fail closed for helper process names if their executable path cannot be read or is outside \GPUTweakIII\
+                    if (-not $hpPath -or $hpPath -notmatch '(?i)\\GPUTweakIII\\') { continue }
+                }
                 try {
                     Stop-Process -Id $hp.Id -Force -ErrorAction SilentlyContinue
                     if (-not $closedNames.Contains($pn)) { [void]$closedNames.Add($pn) }
@@ -19373,21 +20026,35 @@ function Invoke-CloseGpuTweakAtStartup {
     $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
     while ([DateTime]::UtcNow -lt $deadline2) {
         $chk2 = @(& $getScoped "GPU Tweak III")
-        $chk2Cnt = $chk2.Count
-        foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
-        if ($chk2Cnt -eq 0) { break }
+        $chk2Match = 0
+        try {
+            foreach ($cp in $chk2) {
+                $info = Get-ProcessIdentityInfo -Process $cp
+                if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) { $chk2Match++ }
+            }
+        } finally {
+            foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
+        }
+        if ($chk2Match -eq 0) { break }
         Start-Sleep -Milliseconds 100
     }
     $remaining = @(& $getScoped "GPU Tweak III")
+    $remIds = [System.Collections.Generic.List[int]]::new()
     try {
-        if ($remaining.Count -gt 0) {
-            return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close ASUS GPU Tweak III (still running: PID $($remaining.Id -join ', '))." }
+        foreach ($rp in $remaining) {
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) {
+                [void]$remIds.Add([int]$info.Id)
+            }
         }
     } finally {
         foreach ($rp in $remaining) { try { $rp.Dispose() } catch { } }
     }
+    if ($remIds.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close ASUS GPU Tweak III (still running: PID $($remIds -join ', '))." }
+    }
     $summary = if ($closedNames.Count -gt 0) { $closedNames -join ", " } else { "GPU Tweak III" }
-    return [PSCustomObject]@{ Status = "OK"; ClosedCount = [Math]::Max(1, $closedNames.Count); Detail = "Closed ASUS GPU Tweak III ($summary) after sign-in; applied clocks/undervolt stay active with zero background polling." }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = [Math]::Max(1, $closedNames.Count); Detail = "Closed ASUS GPU Tweak III ($summary; PID $($closedIds -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
 }
 
 function Get-GpuTweakAutoClosePromptInfo {
@@ -19573,6 +20240,12 @@ function Test-HydraRunning {
 function Invoke-ClosePrecisionX1AtStartup {
     param([int]$MinRunSeconds = 15)
     $targetSessId = Get-TargetUserSessionId
+    if ($targetSessId -eq -3) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 stays open: multiple Windows accounts are signed in and this legacy Auto-Run task has no -ForUser target." }
+    }
+    if ($targetSessId -eq -2) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 stays open: the target Windows account has no active desktop session." }
+    }
     $getScoped = {
         $all = @(Get-Process -Name "PrecisionX_x64" -ErrorAction SilentlyContinue)
         if ($targetSessId -eq -1) { return $all }
@@ -19588,18 +20261,22 @@ function Invoke-ClosePrecisionX1AtStartup {
     if ($procs.Count -eq 0) {
         return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 is not running; nothing to close." }
     }
+    $candidates = @{}
     $minAgeSec = [double]::MaxValue
     try {
+        $nowTicks = [DateTime]::UtcNow.Ticks
         foreach ($rp in $procs) {
-            try {
-                $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
-                if ($age -lt $minAgeSec) { $minAgeSec = $age }
-            } catch {
-                $minAgeSec = 0.0
-            }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            $candidates["$($info.Id)|$($info.StartUtcTicks)"] = $info
+            $age = ($nowTicks - [long]$info.StartUtcTicks) / 10000000.0
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+    }
+    if ($candidates.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 stays open: could not verify process start time." }
     }
     if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
     if ($minAgeSec -lt $MinRunSeconds) {
@@ -19611,31 +20288,58 @@ function Invoke-ClosePrecisionX1AtStartup {
             return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "Auto-Run was turned off meanwhile, so EVGA Precision X1 stays open." }
         }
     }
+    $eligibleMap = @{}
     $procs = @(& $getScoped)
-    if ($procs.Count -eq 0) {
-        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 was already closed before the wait finished." }
-    }
-    $pids = @()
     try {
-        $pids = @($procs | ForEach-Object { $_.Id })
         foreach ($rp in $procs) {
-            try { [void]$rp.CloseMainWindow() } catch { }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            # The same instance as before the wait: old enough, whatever the clock says now (see Invoke-CloseAfterburnerAtStartup)
+            $key = "$($info.Id)|$($info.StartUtcTicks)"
+            if ($candidates.ContainsKey($key)) { $eligibleMap[$key] = $info }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(2)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $chk = @(& $getScoped)
-        $chkCnt = $chk.Count
-        foreach ($cp in $chk) { try { $cp.Dispose() } catch { } }
-        if ($chkCnt -eq 0) { break }
-        Start-Sleep -Milliseconds 150
+    if ($eligibleMap.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "EVGA Precision X1 was closed or restarted during the wait. One that was restarted stays open." }
+    }
+    $closedIds = @($eligibleMap.Values | ForEach-Object { [int]$_.Id })
+    if (-not $Script:RunsAsSystem) {
+        $procs = @(& $getScoped)
+        try {
+            foreach ($rp in $procs) {
+                $info = Get-ProcessIdentityInfo -Process $rp
+                if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+                if (-not $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { continue }
+                try { [void]$rp.CloseMainWindow() } catch { }
+            }
+        } finally {
+            foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(2)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $chk = @(& $getScoped)
+            $chkMatch = 0
+            try {
+                foreach ($cp in $chk) {
+                    $info = Get-ProcessIdentityInfo -Process $cp
+                    if ($info -and $null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { $chkMatch++ }
+                }
+            } finally {
+                foreach ($cp in $chk) { try { $cp.Dispose() } catch { } }
+            }
+            if ($chkMatch -eq 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
     }
     $killProcs = @(& $getScoped)
     try {
         foreach ($rp in $killProcs) {
-            try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            if (-not $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { continue }
+            try { Stop-Process -Id $info.Id -Force -ErrorAction SilentlyContinue } catch { }
         }
     } finally {
         foreach ($rp in $killProcs) { try { $rp.Dispose() } catch { } }
@@ -19643,20 +20347,34 @@ function Invoke-ClosePrecisionX1AtStartup {
     $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
     while ([DateTime]::UtcNow -lt $deadline2) {
         $chk2 = @(& $getScoped)
-        $chk2Cnt = $chk2.Count
-        foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
-        if ($chk2Cnt -eq 0) { break }
+        $chk2Match = 0
+        try {
+            foreach ($cp in $chk2) {
+                $info = Get-ProcessIdentityInfo -Process $cp
+                if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) { $chk2Match++ }
+            }
+        } finally {
+            foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
+        }
+        if ($chk2Match -eq 0) { break }
         Start-Sleep -Milliseconds 100
     }
     $remaining = @(& $getScoped)
+    $remIds = [System.Collections.Generic.List[int]]::new()
     try {
-        if ($remaining.Count -gt 0) {
-            return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close EVGA Precision X1 (still running: PID $($remaining.Id -join ', '))." }
+        foreach ($rp in $remaining) {
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) {
+                [void]$remIds.Add([int]$info.Id)
+            }
         }
     } finally {
         foreach ($rp in $remaining) { try { $rp.Dispose() } catch { } }
     }
-    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $pids.Count; Detail = "Closed EVGA Precision X1 (PID $($pids -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
+    if ($remIds.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close EVGA Precision X1 (still running: PID $($remIds -join ', '))." }
+    }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $closedIds.Count; Detail = "Closed EVGA Precision X1 (PID $($closedIds -join ', ')) after sign-in; applied clocks/undervolt stay active with zero background polling." }
 }
 
 function Get-PrecisionX1AutoClosePromptInfo {
@@ -19840,6 +20558,12 @@ function Test-NvUvPlayStartupEnabled {
 function Invoke-CloseNvUvPlayAtStartup {
     param([int]$MinRunSeconds = 15)
     $targetSessId = Get-TargetUserSessionId
+    if ($targetSessId -eq -3) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play stays open: multiple Windows accounts are signed in and this legacy Auto-Run task has no -ForUser target." }
+    }
+    if ($targetSessId -eq -2) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play stays open: the target Windows account has no active desktop session." }
+    }
     $getScoped = {
         $all = @(Get-Process -Name "NV-UV-Play" -ErrorAction SilentlyContinue)
         if ($targetSessId -eq -1) { return $all }
@@ -19855,18 +20579,22 @@ function Invoke-CloseNvUvPlayAtStartup {
     if ($procs.Count -eq 0) {
         return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play is not running; nothing to close." }
     }
+    $candidates = @{}
     $minAgeSec = [double]::MaxValue
     try {
+        $nowTicks = [DateTime]::UtcNow.Ticks
         foreach ($rp in $procs) {
-            try {
-                $age = ([DateTime]::Now - $rp.StartTime).TotalSeconds
-                if ($age -lt $minAgeSec) { $minAgeSec = $age }
-            } catch {
-                $minAgeSec = 0.0
-            }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            $candidates["$($info.Id)|$($info.StartUtcTicks)"] = $info
+            $age = ($nowTicks - [long]$info.StartUtcTicks) / 10000000.0
+            if ($age -lt $minAgeSec) { $minAgeSec = $age }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+    }
+    if ($candidates.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play stays open: could not verify process start time." }
     }
     if ($minAgeSec -eq [double]::MaxValue) { $minAgeSec = 0.0 }
     if ($minAgeSec -lt $MinRunSeconds) {
@@ -19878,31 +20606,58 @@ function Invoke-CloseNvUvPlayAtStartup {
             return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "Auto-Run was turned off meanwhile, so NV-UV Play stays open." }
         }
     }
+    $eligibleMap = @{}
     $procs = @(& $getScoped)
-    if ($procs.Count -eq 0) {
-        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play was already closed before the wait finished." }
-    }
-    $pids = @()
     try {
-        $pids = @($procs | ForEach-Object { $_.Id })
         foreach ($rp in $procs) {
-            try { [void]$rp.CloseMainWindow() } catch { }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            # The same instance as before the wait: old enough, whatever the clock says now (see Invoke-CloseAfterburnerAtStartup)
+            $key = "$($info.Id)|$($info.StartUtcTicks)"
+            if ($candidates.ContainsKey($key)) { $eligibleMap[$key] = $info }
         }
     } finally {
         foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(2)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $chk = @(& $getScoped)
-        $chkCnt = $chk.Count
-        foreach ($cp in $chk) { try { $cp.Dispose() } catch { } }
-        if ($chkCnt -eq 0) { break }
-        Start-Sleep -Milliseconds 150
+    if ($eligibleMap.Count -eq 0) {
+        return [PSCustomObject]@{ Status = "SKIPPED"; ClosedCount = 0; Detail = "NV-UV Play was closed or restarted during the wait. One that was restarted stays open." }
+    }
+    $closedIds = @($eligibleMap.Values | ForEach-Object { [int]$_.Id })
+    if (-not $Script:RunsAsSystem) {
+        $procs = @(& $getScoped)
+        try {
+            foreach ($rp in $procs) {
+                $info = Get-ProcessIdentityInfo -Process $rp
+                if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+                if (-not $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { continue }
+                try { [void]$rp.CloseMainWindow() } catch { }
+            }
+        } finally {
+            foreach ($rp in $procs) { try { $rp.Dispose() } catch { } }
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(2)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $chk = @(& $getScoped)
+            $chkMatch = 0
+            try {
+                foreach ($cp in $chk) {
+                    $info = Get-ProcessIdentityInfo -Process $cp
+                    if ($info -and $null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { $chkMatch++ }
+                }
+            } finally {
+                foreach ($cp in $chk) { try { $cp.Dispose() } catch { } }
+            }
+            if ($chkMatch -eq 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
     }
     $killProcs = @(& $getScoped)
     try {
         foreach ($rp in $killProcs) {
-            try { Stop-Process -Id $rp.Id -Force -ErrorAction SilentlyContinue } catch { }
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if (-not $info -or $null -eq $info.StartUtcTicks) { continue }
+            if (-not $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) { continue }
+            try { Stop-Process -Id $info.Id -Force -ErrorAction SilentlyContinue } catch { }
         }
     } finally {
         foreach ($rp in $killProcs) { try { $rp.Dispose() } catch { } }
@@ -19910,20 +20665,34 @@ function Invoke-CloseNvUvPlayAtStartup {
     $deadline2 = [DateTime]::UtcNow.AddSeconds(2)
     while ([DateTime]::UtcNow -lt $deadline2) {
         $chk2 = @(& $getScoped)
-        $chk2Cnt = $chk2.Count
-        foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
-        if ($chk2Cnt -eq 0) { break }
+        $chk2Match = 0
+        try {
+            foreach ($cp in $chk2) {
+                $info = Get-ProcessIdentityInfo -Process $cp
+                if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) { $chk2Match++ }
+            }
+        } finally {
+            foreach ($cp in $chk2) { try { $cp.Dispose() } catch { } }
+        }
+        if ($chk2Match -eq 0) { break }
         Start-Sleep -Milliseconds 100
     }
     $remaining = @(& $getScoped)
+    $remIds = [System.Collections.Generic.List[int]]::new()
     try {
-        if ($remaining.Count -gt 0) {
-            return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close NV-UV Play (still running: PID $($remaining.Id -join ', '))." }
+        foreach ($rp in $remaining) {
+            $info = Get-ProcessIdentityInfo -Process $rp
+            if ($info -and (($null -ne $info.StartUtcTicks -and $eligibleMap.ContainsKey("$($info.Id)|$($info.StartUtcTicks)")) -or ($null -eq $info.StartUtcTicks -and $closedIds -contains [int]$info.Id))) {
+                [void]$remIds.Add([int]$info.Id)
+            }
         }
     } finally {
         foreach ($rp in $remaining) { try { $rp.Dispose() } catch { } }
     }
-    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $pids.Count; Detail = "Closed NV-UV Play (PID $($pids -join ', ')) after sign-in; its game profiles, software fan curves and overlay are off until you open it again." }
+    if ($remIds.Count -gt 0) {
+        return [PSCustomObject]@{ Status = "FAILED"; ClosedCount = 0; Detail = "Could not close NV-UV Play (still running: PID $($remIds -join ', '))." }
+    }
+    return [PSCustomObject]@{ Status = "OK"; ClosedCount = $closedIds.Count; Detail = "Closed NV-UV Play (PID $($closedIds -join ', ')) after sign-in; its game profiles, software fan curves and overlay are off until you open it again." }
 }
 
 function Get-NvUvPlayAutoClosePromptInfo {
@@ -20493,6 +21262,13 @@ function Invoke-RgbProtectorApply {
     }
     $apps = @(Get-RgbProtectorApps -Targets $rgbTargets | Where-Object { $Keys -contains $_.Key -and $_.Installed })
     $running = @()
+    # Whether a program is one of an RGB app's own: by its name and, where another program has the same one (NameNeedsPath), by its folder
+    $isOwnName = {
+        param($Process, $AppProfile)
+        if ($AppProfile.Processes -notcontains $Process.ProcessName) { return $false }
+        $inFolder = if ($AppProfile.NameNeedsPath) { $AppProfile.NameNeedsPath["$($Process.ProcessName)"] } else { "" }
+        return (-not $inFolder -or "$((Get-ProcessIdentityInfo -Process $Process).Path)" -match $inFolder)
+    }
     # The blocked services, tasks and startup entries before the apps run (Restore-RgbBlocks)
     $rgbNotes = @{}
     $rgbBefore = if ($apps.Count) { Get-RgbBlockedState -PreScannedTargets $rgbTargets -Notes $rgbNotes } else { @{} }
@@ -20500,20 +21276,41 @@ function Invoke-RgbProtectorApply {
     $notStopped = [System.Collections.Generic.List[object]]::new()
     # When each app is closed, in milliseconds from here. Not by the time of day: Windows may set the clock right just after
     # sign-in, and the wait would then end too soon or go on for hours
+    $targetSessId = Get-TargetUserSessionId
+    if ($targetSessId -eq -3) {
+        Write-DiagnosticLog -Level "WARN" -Source "RGB" -Message "Multiple Windows accounts are signed in and this legacy Auto-Run task has no -ForUser target; skipping RGB user-session launch/process close."
+    } elseif ($targetSessId -eq -2) {
+        Write-DiagnosticLog -Level "WARN" -Source "RGB" -Message "Target Windows account has no active desktop session; skipping RGB user-session launch/process close."
+    }
     $rgbClock = [System.Diagnostics.Stopwatch]::StartNew()
     foreach ($app in $apps) {
         if ($app.Excluded) {
             [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = "it is on the Exclusions List, so it already starts with Windows" })
             continue
         }
-        $already = @(Get-Process -Name $app.Profile.Processes -ErrorAction SilentlyContinue)
-        if ($already.Count -and $app.Profile.AdoptRunning) {
+        if ($app.Launch -and ($targetSessId -eq -2 -or $targetSessId -eq -3)) {
+            $sessWhy = if ($targetSessId -eq -3) { "multiple Windows accounts are signed in and this legacy Auto-Run task has no -ForUser target" } else { "the target Windows account has no active desktop session" }
+            [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = "$sessWhy, so it was left alone" })
+            continue
+        }
+        $alreadyRaw = @(Get-Process -Name $app.Profile.Processes -ErrorAction SilentlyContinue | Where-Object { & $isOwnName $_ $app.Profile })
+        $alreadyCount = 0
+        try {
+            foreach ($ap in $alreadyRaw) {
+                $apSess = -1
+                try { if ($null -ne $ap.SessionId) { $apSess = [int]$ap.SessionId } } catch { $apSess = -1 }
+                if (($targetSessId -eq -1 -and $apSess -ge 0) -or ($targetSessId -gt 0 -and $apSess -eq $targetSessId)) { $alreadyCount++ }
+            }
+        } finally {
+            foreach ($ap in $alreadyRaw) { try { $ap.Dispose() } catch { } }
+        }
+        if ($alreadyCount -gt 0 -and $app.Profile.AdoptRunning) {
             # Started by the app's own sign-in task (the first sign-in after ticking it): it has set the lighting, so close it soon
             Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($app.Name) was already running; closing it in 5s."
             $running += [PSCustomObject]@{ App = $app; Services = @(); Folder = $null; Deadline = $rgbClock.ElapsedMilliseconds + 5000; Note = "it was already running (started by its own sign-in task), so it was closed" }
             continue
         }
-        if ($already.Count) {
+        if ($alreadyCount -gt 0) {
             [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = "it is already running, so it was left open" })
             continue
         }
@@ -20598,13 +21395,12 @@ function Invoke-RgbProtectorApply {
             $running += [PSCustomObject]@{ App = $app; Services = $started; Folder = $null; Deadline = $rgbClock.ElapsedMilliseconds; Failed = $true }
         }
     }
-    $targetSessId = Get-TargetUserSessionId
     foreach ($r in @($running | Sort-Object Deadline)) {
         $left = $r.Deadline - $rgbClock.ElapsedMilliseconds
         if ($left -gt 0) { Start-Sleep -Milliseconds ([int]$left) }
         $closed = 0
         # Looked at before its services are stopped, which can end the program as well
-        $wasRunning = [bool]($r.App.Launch -and @(Get-Process -Name (@($r.App.Profile.Processes) + [IO.Path]::GetFileNameWithoutExtension($r.App.Launch.Exe)) -ErrorAction SilentlyContinue).Count)
+        $wasRunning = [bool]($r.App.Launch -and $targetSessId -ne -3 -and $targetSessId -ne -2 -and @(Get-Process -Name (@($r.App.Profile.Processes) + [IO.Path]::GetFileNameWithoutExtension($r.App.Launch.Exe)) -ErrorAction SilentlyContinue | Where-Object { ($targetSessId -eq -1 -or $_.SessionId -eq $targetSessId) -and ($r.App.Profile.Processes -notcontains $_.ProcessName -or (& $isOwnName $_ $r.App.Profile)) }).Count)
         # Services first, in reverse start order: their recovery settings could restart a helper that was killed while they still ran
         $allServicesStopped = $true
         $servicesStopped = 0
@@ -20634,12 +21430,24 @@ function Invoke-RgbProtectorApply {
         }
         $allRgbProcs = @(Get-Process -ErrorAction SilentlyContinue)
         try {
+            # Windows names a program by the folder it really lies in, .NET by the one it was started from. They differ when the app's
+            # folder is behind a link. (Not asked of the app's own program: it can have ended by now, with its helpers still there)
+            $leadsTo = if ($r.Folder) { "$(Resolve-JunctionTargetPath -Path $r.Folder)".TrimEnd('\') } else { "" }
             $procs = @($allRgbProcs | Where-Object {
-                $isHal = ($runPostStopCleanup -and (Test-IsRgbPostStopCleanupProcess -ProcessName $_.ProcessName -ProcessPath $_.Path -Profile $r.App.Profile))
-                if ($isHal) { return $true }
-                if ($targetSessId -ne -1 -and $_.SessionId -ne $targetSessId) { return $false }
-                return (($r.App.Profile.Processes -contains $_.ProcessName) -or
-                    ($r.Folder -and $_.Path -and $_.Path.StartsWith($r.Folder + "\", [StringComparison]::OrdinalIgnoreCase)))
+                $procSess = -1
+                try { if ($null -ne $_.SessionId) { $procSess = [int]$_.SessionId } } catch { $procSess = -1 }
+                $procInfo = Get-ProcessIdentityInfo -Process $_
+                $procPath = if ($procInfo) { [string]$procInfo.Path } else { "" }
+                $isHal = ($runPostStopCleanup -and (Test-IsRgbPostStopCleanupProcess -ProcessName $_.ProcessName -ProcessPath $procPath -Profile $r.App.Profile))
+                if ($isHal) {
+                    return (($procSess -eq 0) -or ($targetSessId -eq -1 -and $procSess -ge 0) -or ($targetSessId -gt 0 -and $procSess -eq $targetSessId))
+                }
+                if ($targetSessId -eq -1) { if ($procSess -lt 0) { return $false } }
+                elseif ($procSess -ne $targetSessId) { return $false }
+                return ((& $isOwnName $_ $r.App.Profile) -or
+                    ($r.Folder -and $procPath -and $procPath.StartsWith($r.Folder + "\", [StringComparison]::OrdinalIgnoreCase)) -or
+                    ($leadsTo -and $procPath -and $procPath.StartsWith($leadsTo + "\", [StringComparison]::OrdinalIgnoreCase) -and
+                        "$($_.Path)".StartsWith($r.Folder + "\", [StringComparison]::OrdinalIgnoreCase)))
             })
             foreach ($proc in $procs) {
                 try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop; $closed++ }
@@ -20931,6 +21739,7 @@ function Get-LocalGpoDword {
 # Direct OpenSubKey avoids PowerShell's Registry provider treating '/' in channel names as a separator and scanning all channels (~1 s).
 function Get-EtwLogEnabled {
     param([string]$Channel)
+    $Script:LastEtwReadFailed = $false
     if ([string]::IsNullOrWhiteSpace($Channel)) { return $null }
     $sub = $null
     try {
@@ -20939,7 +21748,10 @@ function Get-EtwLogEnabled {
         $v = $sub.GetValue("Enabled", $null)
         if ($null -eq $v) { return $false }
         return ([int]$v -ne 0)
-    } catch { return $false }
+    } catch {
+        $Script:LastEtwReadFailed = $true
+        return $null
+    }
     finally {
         if ($sub) { try { $sub.Close() } catch { } }
     }
@@ -21075,21 +21887,38 @@ function Get-NicPowerPolicyItems {
 
 function Get-NicPowerStateText {
     param($Item)
-    if (-not $Item -or -not (Test-Path -LiteralPath $Item.Path)) { return "" }
-    $rk = Get-Item -LiteralPath $Item.Path -ErrorAction SilentlyContinue
-    if (-not $rk) { return "" }
-    $parts = [System.Collections.Generic.List[string]]::new()
-    foreach ($p in @($Item.NicProps)) {
+    $Script:LastNicReadFailed = $false
+    if (-not $Item -or -not $Item.Path) { return "" }
+    $rk = $null
+    try {
         try {
-            $k = $rk.GetValueKind($p.Name)
-            $v = "$($rk.GetValue($p.Name))"
-            $kt = if ($k -eq [Microsoft.Win32.RegistryValueKind]::DWord) { "D" } else { "S" }
-            # Keep only safe single-line values accepted by Add-UndoLinesToTables
-            if ($v -match '^[A-Za-z0-9_.\-]{1,40}$') { [void]$parts.Add("$($p.Name):$($kt):$v") }
-        } catch { }
+            $rk = Get-Item -LiteralPath $Item.Path -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            return ""
+        } catch {
+            $Script:LastNicReadFailed = $true
+            return ""
+        }
+        if (-not $rk) { return "" }
+        $parts = [System.Collections.Generic.List[string]]::new()
+        foreach ($p in @($Item.NicProps)) {
+            try {
+                $k = $rk.GetValueKind($p.Name)
+                $v = "$($rk.GetValue($p.Name))"
+                $kt = if ($k -eq [Microsoft.Win32.RegistryValueKind]::DWord) { "D" } else { "S" }
+                # Keep only safe single-line values accepted by Add-UndoLinesToTables
+                if ($v -match '^[A-Za-z0-9_.\-]{1,40}$') { [void]$parts.Add("$($p.Name):$($kt):$v") }
+            } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+            } catch [System.IO.IOException] {
+            } catch {
+                $Script:LastNicReadFailed = $true
+            }
+        }
+        if ($parts.Count -eq 0) { return "" }
+        return "nic=$($parts -join ',')"
+    } finally {
+        if ($rk -and ($rk -is [System.IDisposable])) { try { $rk.Dispose() } catch { } }
     }
-    if ($parts.Count -eq 0) { return "" }
-    return "nic=$($parts -join ',')"
 }
 
 function Set-NicPowerBlocked {
@@ -21124,9 +21953,15 @@ function Join-NicPowerNote {
 
 function Restore-NicPowerState {
     param($Item, $Original = $null)
-    if (-not (Test-Path -LiteralPath $Item.Path)) { return $false }
+    try {
+        $nicKeyChk = Get-Item -LiteralPath $Item.Path -ErrorAction Stop
+        if ($nicKeyChk -is [Microsoft.Win32.RegistryKey]) { $nicKeyChk.Close() }
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        return $false
+    }
     $changed = $false
     $restoredProps = [System.Collections.Generic.List[string]]::new()
+    $failedProps = [System.Collections.Generic.List[string]]::new()
     if ($Original -and $Original.ContainsKey("nic") -and $Original.nic) {
         foreach ($tok in ("$($Original.nic)" -split ',')) {
             if ([string]::IsNullOrWhiteSpace($tok)) { continue }
@@ -21134,7 +21969,9 @@ function Restore-NicPowerState {
             if ($segs.Count -ne 3) { continue }
             $pName = $segs[0]; $pKind = $segs[1]; $pVal = $segs[2]
             # Only ZeroHook's own 0 is taken back: another number was set by someone since, and a missing one went with the driver
+            $Script:LastRegistryReadFailed = $false
             $pNow = Get-RegistryValueFast -Path $Item.Path -Name $pName
+            if ($Script:LastRegistryReadFailed) { [void]$failedProps.Add("$pName (read failed)"); continue }
             if ($null -eq $pNow -or "$pNow" -ne "0") { continue }
             if ($pKind -eq "D") {
                 Set-ItemProperty -LiteralPath $Item.Path -Name $pName -Value ([int]$pVal) -Type DWord -ErrorAction Stop
@@ -21145,21 +21982,33 @@ function Restore-NicPowerState {
             $changed = $true
         }
         if ($changed) { Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "Restored NIC power properties for $($Item.Name) from undo record: $($restoredProps -join ', ')." }
+        if ($failedProps.Count -gt 0) { throw "Could not restore NIC power properties for $($Item.Name): $($failedProps -join ', ')" }
         return $changed
     }
     # Nothing noted, and a property isn't 0: the tweak isn't on, so there is nothing to undo. (While the undo record can't
     # be read, every item looks like one ZeroHook changed.)
     foreach ($p in @($Item.NicProps)) {
-        if ("$(Get-RegistryValueFast -Path $Item.Path -Name $p.Name)" -ne "0") { return $false }
+        $Script:LastRegistryReadFailed = $false
+        $pNow = Get-RegistryValueFast -Path $Item.Path -Name $p.Name
+        if ($Script:LastRegistryReadFailed) { throw "Could not read NIC power property $($p.Name) for $($Item.Name)." }
+        if ("$pNow" -ne "0") { return $false }
     }
     # No recorded state (e.g. user forced restore of an already-off item): restore each parameter's driver INF default,
     # where it is off
     foreach ($p in @($Item.NicProps)) {
-        if ("$(Get-RegistryValueFast -Path $Item.Path -Name $p.Name)" -ne "0") { continue }
+        $Script:LastRegistryReadFailed = $false
+        $pNow = Get-RegistryValueFast -Path $Item.Path -Name $p.Name
+        if ($Script:LastRegistryReadFailed) { [void]$failedProps.Add("$($p.Name) (read failed)"); continue }
+        if ("$pNow" -ne "0") { continue }
         $paramKey = "$($Item.Path)\Ndi\params\$($p.Name)"
         $defVal = $null
-        if (Test-Path -LiteralPath $paramKey) {
-            try { $defVal = (Get-ItemProperty -LiteralPath $paramKey -Name "default" -ErrorAction Stop).default } catch { }
+        try {
+            $defVal = (Get-ItemProperty -LiteralPath $paramKey -Name "default" -ErrorAction Stop).default
+        } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+            $defVal = $null
+        } catch {
+            [void]$failedProps.Add("$($p.Name) (default read failed)")
+            continue
         }
         if ($null -eq $defVal) { continue }
         if ($p.Kind -eq "D") {
@@ -21170,6 +22019,7 @@ function Restore-NicPowerState {
         [void]$restoredProps.Add("$($p.Name)=$defVal")
         $changed = $true
     }
+    if ($failedProps.Count -gt 0) { throw "Could not restore NIC power properties for $($Item.Name): $($failedProps -join ', ')" }
     if ($changed) { Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "Restored NIC power properties for $($Item.Name) to driver defaults: $($restoredProps -join ', ')." }
     return $changed
 }
@@ -21262,7 +22112,9 @@ function Get-ActivePowerSchemeInfo {
 # (/qh prints optional min/max/increment hex lines before the final Current AC / Current DC index pair).
 function Get-PowerPlanAcSettingValue {
     param([string]$SchemeGuid, [string]$SubgroupGuid, [string]$SettingGuid)
+    $Script:LastPowerPlanReadFailed = $false
     if ([string]::IsNullOrWhiteSpace($SchemeGuid)) { return $null }
+    $hadReadErr = $false
     if ('ZeroHook.DisplayRefreshNative' -as [type]) {
         try {
             $nativeU = [uint32]0
@@ -21272,7 +22124,9 @@ function Get-PowerPlanAcSettingValue {
                 return [int64]$nativeU
             }
             if ($rc -eq 2 -or $rc -eq 1168) { return $null }
+            $hadReadErr = $true
         } catch {
+            $hadReadErr = $true
             try {
                 $nativeVal = [ZeroHook.DisplayRefreshNative]::ReadPowerAcValueIndex($SchemeGuid, $SubgroupGuid, $SettingGuid)
                 if ($nativeVal -ge 0) { return [int]$nativeVal }
@@ -21284,7 +22138,9 @@ function Get-PowerPlanAcSettingValue {
         "HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerSettings\$SubgroupGuid\$SettingGuid\DefaultPowerSchemeValues\$SchemeGuid"
     )
     foreach ($p in $paths) {
+        $Script:LastRegistryReadFailed = $false
         $v = Get-RegistryValueFast -Path $p -Name "ACSettingIndex"
+        if ($Script:LastRegistryReadFailed) { $hadReadErr = $true }
         if ($null -ne $v) {
             try {
                 $u64 = ([int64]$v) -band [int64]4294967295
@@ -21304,8 +22160,18 @@ function Get-PowerPlanAcSettingValue {
                 if ($uVal -le [uint32][int]::MaxValue) { return [int]$uVal }
                 return [int64]$uVal
             }
+        } elseif ($r.ExitCode -ne 0) {
+            $hadReadErr = $true
         }
-    } catch { }
+    } catch { $hadReadErr = $true }
+    if ($hadReadErr) {
+        # A plan that was deleted, and a setting this PC doesn't have, end with an error too (powercfg: exit code 1). Both are keys here,
+        # and without its key there is nothing to read
+        foreach ($key in "User\PowerSchemes\$SchemeGuid", "PowerSettings\$SubgroupGuid\$SettingGuid") {
+            if (-not (Test-RegistryKeyExistsFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\$key") -and -not $Script:LastRegistryKeyCheckFailed) { return $null }
+        }
+        $Script:LastPowerPlanReadFailed = $true
+    }
     return $null
 }
 
@@ -21343,7 +22209,9 @@ function Get-PowerPlanTweakPolicyItems {
     $out = [System.Collections.Generic.List[object]]::new()
     foreach ($d in $defs) {
         $cur = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $d.Subgroup -SettingGuid $d.Setting
-        if ($null -eq $cur) { continue }
+        # One that Windows doesn't tell and that has a note stays in the list (see Get-WindowsPolicyItems)
+        $unreadNoted = $null -eq $cur -and $Script:LastPowerPlanReadFailed -and (Get-UndoRecordMap).ContainsKey("reg|$($d.Id)".ToLowerInvariant())
+        if ($null -eq $cur -and -not $unreadNoted) { continue }
         $cur64 = $null
         try { $cur64 = [int64]$cur } catch { continue }
         [void]$out.Add([PSCustomObject]@{
@@ -21359,7 +22227,8 @@ function Get-PowerPlanTweakPolicyItems {
             SchemeName    = $scheme.Name
             SubgroupGuid  = $d.Subgroup
             SettingGuid   = $d.Setting
-            IsBlocked     = ($cur64 -eq 0)
+            IsBlocked     = (-not $unreadNoted -and $cur64 -eq 0)
+            ReadFailed    = [bool]$unreadNoted
             AtMost        = $false
             Category      = $d.Category
             App           = "WINDOWS TWEAKS"
@@ -21452,7 +22321,12 @@ function Restore-PowerPlanTweakState {
     $changed = $false
     $failed = New-Object 'System.Collections.Generic.List[string]'
     foreach ($plan in $plans) {
+        $Script:LastPowerPlanReadFailed = $false
         $cur = Get-PowerPlanAcSettingValue -SchemeGuid $plan.Scheme -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
+        if ($null -eq $cur -and $Script:LastPowerPlanReadFailed) {
+            [void]$failed.Add("plan $($plan.Scheme) (read failed)")
+            continue
+        }
         if ($null -ne $cur -and [int64]$cur -eq $plan.Value) { continue }
         if ($null -ne $cur -and [int64]$cur -ne 0) {
             Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "$($Item.Id) on power plan $($plan.Scheme) is $([int64]$cur) now, not ZeroHook's 0: left as it is."
@@ -21460,7 +22334,13 @@ function Restore-PowerPlanTweakState {
         }
         # Every power plan Windows has is a key here. Asked for each plan, not only when no number could be read:
         # for a built-in plan that was deleted, the registry still holds the plan's standard numbers
-        if (-not (Test-RegistryKeyExistsFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$($plan.Scheme)")) {
+        $Script:LastRegistryKeyCheckFailed = $false
+        $planExists = Test-RegistryKeyExistsFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$($plan.Scheme)"
+        if (-not $planExists) {
+            if ($Script:LastRegistryKeyCheckFailed) {
+                [void]$failed.Add("plan $($plan.Scheme) (key check failed)")
+                continue
+            }
             Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "Power plan $($plan.Scheme) is no longer there: nothing to put back for $($Item.Id) on it."
             continue
         }
@@ -21494,12 +22374,19 @@ $ReleasePinNoteKey = "reg|tweakreleasepin"
 # ZeroHook's three is gone. Older, Newer: ZeroHook's pin names another release than the installed one. Unread: the undo record
 # can't be read, so nobody knows whose they are. Managed: a company's policy decides about updates. Reads the registry only.
 function Get-ReleasePinState {
-    $st = [PSCustomObject]@{ Now = ""; Pinned = ""; Product = ""; Any = $false; Ours = $false; Part = $false; Older = $false; Newer = $false; Unread = $false; Managed = $false }
+    $st = [PSCustomObject]@{ Now = ""; Pinned = ""; Product = ""; Any = $false; Ours = $false; Part = $false; Older = $false; Newer = $false; Unread = $false; ReadFailed = $false; Managed = $false }
     $now = "$(Get-RegistryValueFast -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name "DisplayVersion")".Trim()
     if ($now -cmatch '^\d{2}H[12]$') { $st.Now = $now }
+    $Script:LastRegistryReadFailed = $false
     $on = Get-RegistryValueFast -Path $ReleasePinKey -Name "TargetReleaseVersion"
+    $f1 = [bool]$Script:LastRegistryReadFailed
+    $Script:LastRegistryReadFailed = $false
     $product = Get-RegistryValueFast -Path $ReleasePinKey -Name "ProductVersion"
+    $f2 = [bool]$Script:LastRegistryReadFailed
+    $Script:LastRegistryReadFailed = $false
     $release = Get-RegistryValueFast -Path $ReleasePinKey -Name "TargetReleaseVersionInfo"
+    $f3 = [bool]$Script:LastRegistryReadFailed
+    $st.ReadFailed = ($f1 -or $f2 -or $f3)
     $st.Product = "$product"
     $st.Pinned = "$release"
     $st.Any = ($null -ne $on -or $null -ne $product -or $null -ne $release)
@@ -21569,15 +22456,15 @@ function Get-ReleasePinAlert {
 
 function Get-ReleasePinPolicyItems {
     $st = Get-ReleasePinState
-    # ZeroHook's own is listed on any Windows, so that it can always be taken out
-    if (-not $st.Ours -and (-not $st.Now -or (Get-WindowsBuildNumber) -lt 22000)) { return }
+    # ZeroHook's own (or an unreadable state) is listed on any Windows, so that it can always be taken out or preserve its note
+    if (-not $st.Ours -and -not $st.ReadFailed -and (-not $st.Now -or (Get-WindowsBuildNumber) -lt 22000)) { return }
     $release = if ($st.Ours) { $st.Pinned } else { $st.Now }
     [PSCustomObject]@{
         Id = "TweakReleasePin"; Name = "Stay on this Windows release ($ReleasePinProduct $release)"; Path = $ReleasePinKey
         ValueName = "TargetReleaseVersionInfo"; Type = "ReleasePin"; Value = $release; IsBlocked = [bool]$st.Ours
         AtMost = $false; UseGpoFallback = $false; MayRemoveKey = $true; DefaultValue = $null
         Category = "TWEAK_RELEASEPIN"; App = "WINDOWS TWEAKS"; IsProtected = $false; OffInSettings = $false
-        SetByOthers = [bool]($st.Any -and -not $st.Ours)
+        SetByOthers = [bool]($st.Any -and -not $st.Ours); ReadFailed = [bool]$st.ReadFailed
     }
 }
 
@@ -21585,8 +22472,13 @@ function Get-ReleasePinPolicyItems {
 # made it according to the note that is there) has to stay last.
 function Get-ReleasePinStateText {
     param($Item)
-    if ((Get-ReleasePinState).Any) { return "value=other" }
-    $noKey = (-not (Test-RegistryKeyExistsFast -Path $ReleasePinKey) -or "$((Get-UndoRecordMap)[$ReleasePinNoteKey])" -like "*;nokey=1")
+    $st = Get-ReleasePinState
+    if ($st.ReadFailed) { $Script:LastTargetStateReadFailed = $true; return "" }
+    if ($st.Any) { return "value=other" }
+    $Script:LastRegistryKeyCheckFailed = $false
+    $keyExists = Test-RegistryKeyExistsFast -Path $ReleasePinKey
+    if ($Script:LastRegistryKeyCheckFailed) { $Script:LastTargetStateReadFailed = $true; return "" }
+    $noKey = (-not $keyExists -or "$((Get-UndoRecordMap)[$ReleasePinNoteKey])" -like "*;nokey=1")
     return "value=absent;set=$($Item.Value)$(if ($noKey) { ';nokey=1' })"
 }
 
@@ -21627,12 +22519,18 @@ function Set-ReleasePin {
 function Restore-ReleasePin {
     param($Item, $Original = $null)
     $st = Get-ReleasePinState
+    if ($st.ReadFailed) { throw "Could not read the Windows release pin setting right now, so the undo record was kept. Try again in a moment." }
     # An error, so that the note stays: without it the pin could never be told from somebody else's
     if ($st.Any -and $st.Unread) { throw "ZeroHook's undo record can't be read right now, so the pinned Windows release stays. Try again in a moment." }
     if (-not $st.Ours) { return $false }
+    $readErr = $false
     foreach ($n in "TargetReleaseVersion", "TargetReleaseVersionInfo", "ProductVersion") {
-        if ($null -ne (Get-RegistryValueFast -Path $ReleasePinKey -Name $n)) { Remove-ItemProperty -LiteralPath $ReleasePinKey -Name $n -ErrorAction Stop }
+        $Script:LastRegistryReadFailed = $false
+        $curPin = Get-RegistryValueFast -Path $ReleasePinKey -Name $n
+        if ($Script:LastRegistryReadFailed) { $readErr = $true; continue }
+        if ($null -ne $curPin) { Remove-ItemProperty -LiteralPath $ReleasePinKey -Name $n -ErrorAction Stop }
     }
+    if ($readErr) { throw "Could not read one or more Windows release pin values, so the undo record was kept. Try again in a moment." }
     if ($Original -is [System.Collections.IDictionary] -and "$($Original['nokey'])" -eq "1") { Remove-EmptySettingKey -Item $Item }
     return $true
 }
@@ -22903,10 +23801,12 @@ function Get-PolicyItemStatus {
 # tweak only where there is something to switch off, and by the FPS & Latency Check's note about a busy kernel logger.
 function Get-BootKernelLoggerState {
     param([string]$Path = "HKLM:\SYSTEM\CurrentControlSet\Control\WMI\GlobalLogger")
-    $res = [PSCustomObject]@{ SetUp = $false; On = $false; Start = $null }
+    $res = [PSCustomObject]@{ SetUp = $false; On = $false; Start = $null; ReadFailed = $false }
     try {
         $start = Get-RegistryValueFast -Path $Path -Name "Start"
+        $res.ReadFailed = [bool]$Script:LastRegistryReadFailed
         $flags = Get-RegistryValueFast -Path $Path -Name "EnableKernelFlags"
+        if ($Script:LastRegistryReadFailed) { $res.ReadFailed = $true }
         if ($null -eq $start -or $null -eq $flags) { return $res }
         $anyFlag = $false
         if ($flags -is [byte[]]) {
@@ -22961,40 +23861,49 @@ function Get-WindowsPolicyItems {
         if ($item.PSObject.Properties['MinBuild'] -and $build -lt [int]$item.MinBuild) { continue }
         if ($item.PSObject.Properties['MaxBuild'] -and $build -gt [int]$item.MaxBuild) {
             # Set by ZeroHook before this PC got a newer Windows: still listed, so that Restore can take it back
-            if ("$(Get-RegistryValueFast -Path $item.Path -Name $item.ValueName)" -ne "$($item.Value)" -or
+            $oldCur = "$(Get-RegistryValueFast -Path $item.Path -Name $item.ValueName)"
+            if (($oldCur -ne "$($item.Value)" -and -not $Script:LastRegistryReadFailed) -or
                 -not (Get-UndoRecordMap).ContainsKey("reg|$($item.Id)".ToLowerInvariant())) { continue }
         }
         if ($item.PSObject.Properties['Arch'] -and "$($item.Arch)" -eq "X64" -and ($isArm64 -or -not $is64Bit)) { continue }
         # The boot-time kernel logger is listed only where the GlobalLogger key is set up as one: on every other PC
         # there is nothing to switch off, and the tweak must not create the value there
-        if ($item.Id -eq "TweakBootKernelLoggerOff" -and -not (Get-BootKernelLoggerState -Path $item.Path).SetUp) { continue }
+        if ($item.Id -eq "TweakBootKernelLoggerOff") {
+            $bootLog = Get-BootKernelLoggerState -Path $item.Path
+            if (-not $bootLog.SetUp -and -not ($bootLog.ReadFailed -and (Get-UndoRecordMap).ContainsKey("reg|$($item.Id)".ToLowerInvariant()))) { continue }
+        }
         if ($item.Type -eq "EtwLog") {
             $etwOn = Get-EtwLogEnabled -Channel $item.ValueName
-            if ($null -eq $etwOn) { continue }
+            # One that isn't on this PC is left out. One that only can't be read stays in the list, so that Restore Everything knows of it
+            $etwUnread = [bool]$Script:LastEtwReadFailed
+            if ($null -eq $etwOn -and -not $etwUnread) { continue }
             [PSCustomObject]@{
                 Id = $item.Id; Name = $item.Name; Path = $item.Path; ValueName = $item.ValueName
-                Type = $item.Type; Value = $item.Value; IsBlocked = (-not [bool]$etwOn)
+                Type = $item.Type; Value = $item.Value; IsBlocked = (-not $etwUnread -and -not [bool]$etwOn)
                 AtMost = $false; Category = (Get-PolicyItemCategory $item)
                 App = $(if ($item.PSObject.Properties['App'] -and $item.App) { [string]$item.App } else { "WINDOWS" })
-                IsProtected = $false; OffInSettings = $false
+                IsProtected = $false; OffInSettings = $false; ReadFailed = $etwUnread
             }
             continue
         }
         $cur = Get-RegistryValueFast -Path $item.Path -Name $item.ValueName
+        $readFailed = [bool]$Script:LastRegistryReadFailed
+        # What can't be read would be left out below. With a note it stays, or Restore Everything would end as complete without it
+        $unreadNoted = $readFailed -and (Get-UndoRecordMap).ContainsKey((Get-UndoKey -Target ([PSCustomObject]@{ Id = "REG|$($item.Id)"; Kind = "REG"; RawObject = $item })))
         # OnlyWhereSet: a value that Windows doesn't have by itself is taken back where somebody has set it, and never made
-        if ($null -eq $cur -and $item.PSObject.Properties['OnlyWhereSet'] -and $item.OnlyWhereSet) { continue }
+        if ($null -eq $cur -and -not $unreadNoted -and $item.PSObject.Properties['OnlyWhereSet'] -and $item.OnlyWhereSet) { continue }
         # Somebody who keeps Phone Link (Exclusions List, also with the entry it had there before) keeps its panel in the Start
         # menu too, unless it is hidden already
-        if ($item.Id -eq "StartPhonePanel" -and "$cur" -ne "0" -and @(@(Get-SavedExclusions) | Where-Object { $_ -in "REG|PhoneLinkBackground", "REG|PhoneLinkPolicy" }).Count) { continue }
+        if ($item.Id -eq "StartPhonePanel" -and "$cur" -ne "0" -and -not $unreadNoted -and @(@(Get-SavedExclusions) | Where-Object { $_ -in "REG|PhoneLinkBackground", "REG|PhoneLinkPolicy" }).Count) { continue }
         # Recall stays while it has saved snapshots (Test-RecallSnapshots), unless somebody has turned it off already
         # The same number as a text isn't that: a block would write the real one over it
-        if ($item.Id -in "AiRecallDataAnalysis", "AiRecallEnablement" -and -not ($cur -is [int] -and $cur -eq [int]$item.Value)) {
+        if ($item.Id -in "AiRecallDataAnalysis", "AiRecallEnablement" -and -not $unreadNoted -and -not ($cur -is [int] -and $cur -eq [int]$item.Value)) {
             if ($null -eq $recallSaved) { $recallSaved = Test-RecallSnapshots }
             if ($recallSaved) { continue }
         }
         # Something else than a number in there: nothing ZeroHook could change a bit of
-        if ($item.Type -eq "KeyFlags" -and $null -eq (Get-KeyFlagsNumber $cur)) { continue }
-        if ($null -eq $cur -and $item.PSObject.Properties['RequireAnyKey'] -and @($item.RequireAnyKey).Count -gt 0) {
+        if ($item.Type -eq "KeyFlags" -and -not $unreadNoted -and $null -eq (Get-KeyFlagsNumber $cur)) { continue }
+        if ($null -eq $cur -and -not $unreadNoted -and $item.PSObject.Properties['RequireAnyKey'] -and @($item.RequireAnyKey).Count -gt 0) {
             $hasApp = $false
             foreach ($rk in @($item.RequireAnyKey)) {
                 if ($rk -and (Test-RegistryKeyExistsFast -Path $rk)) { $hasApp = $true; break }
@@ -23009,7 +23918,7 @@ function Get-WindowsPolicyItems {
         # Only a value of the kind that ZeroHook writes counts: Windows doesn't read another one there. PowerShell takes an
         # empty text for a 0 as well, and a run then wrote its own value over that text without a note of it
         $blocked = if ($item.Type -eq "MultiAdd") { @($cur) -contains $item.Value }
-                   elseif ($item.Type -eq "KeyFlags") { ((Get-KeyFlagsNumber $cur) -band 4L) -eq 0 }
+                   elseif ($item.Type -eq "KeyFlags") { -not $readFailed -and ((Get-KeyFlagsNumber $cur) -band 4L) -eq 0 }
                    elseif ($atMost) { $cur -is [int] -and $cur -ge 0 -and $cur -le [int]$item.Value }
                    elseif ($atLeast) { $cur -is [int] -and $cur -ge [int]$item.Value }
                    elseif ($item.Type -eq "DWord") { $cur -is [int] -and $cur -eq [int]$item.Value }
@@ -23048,6 +23957,7 @@ function Get-WindowsPolicyItems {
             Category = (Get-PolicyItemCategory $item)
             App = $(if ($item.PSObject.Properties['App'] -and $item.App) { [string]$item.App } else { "WINDOWS" })
             IsProtected = $isProt
+            ReadFailed = $readFailed
             # Turned off by the user in Windows Settings (the taskbar switch), which works even when the policy can't be set
             OffInSettings = $offInSettings
         }
@@ -23214,6 +24124,9 @@ function Set-WindowsPolicyBlocked {
         if ($DirectOnly) { throw }
         $ex = $_.Exception
         if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException] -or "$($ex.Message)" -match '(?i)unauthori[sz]ed|access is denied') {
+            # Not readable either: the key is refused altogether just now, which says nothing about this build of Windows
+            [void](Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName)
+            if ($Script:LastRegistryReadFailed) { throw (New-UnreadSettingError) }
             # On Windows 11 24H2/25H2+ Pro/Enterprise, direct registry writes to Policies\Microsoft\Dsh can be refused
             # while local Group Policy (IGroupPolicyObject + gpupdate) still applies the setting cleanly.
             $gpoUndone = $true
@@ -23339,9 +24252,15 @@ function Get-KeyFlagsNumber {
 
 # Takes the shortcut (bit 4) out of Flags, or puts it back; every other bit stays. Written as a text: Windows doesn't
 # read a number there. $true when something was written.
+# For a setting that is only written by what is there, and that can't be read. The callers know the error by its id (see Set-TargetBlocked)
+function New-UnreadSettingError {
+    return (New-Object System.Management.Automation.ErrorRecord((New-Object System.InvalidOperationException "left as it is, because ZeroHook couldn't read how it is set now. Try again in a moment."), "ZhStateUnread", "ReadError", $null))
+}
+
 function Set-KeyShortcutFlag {
     param($Item, [bool]$On)
     $flagsNow = Get-KeyFlagsNumber (Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName)
+    if ($Script:LastRegistryReadFailed) { throw (New-UnreadSettingError) }
     if ($null -eq $flagsNow) { return $false }
     $flagsWant = if ($On) { $flagsNow -bor 4L } else { $flagsNow -band (-bnot 4L) }
     if ($flagsWant -eq $flagsNow) { return $false }
@@ -23430,9 +24349,11 @@ function Set-WindowsPolicyValue {
     # it is. Block Everything and Auto-Run set again items that already count as blocked, so this is checked here,
     # where the value is written, and not only when the item is read.
     if ($Item.PSObject.Properties['AtMost'] -and $Item.AtMost) {
-        $cur = $null
-        try { $cur = (Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName) } catch { }
-        if ($cur -is [int] -and $cur -le [int]$Item.Value) { return }
+        $cur = Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName
+        # (A lower number that can't be read must not be raised)
+        if ($Script:LastRegistryReadFailed) { throw (New-UnreadSettingError) }
+        # (One above 2147483647 comes as a negative one here: that isn't lower)
+        if ($cur -is [int] -and $cur -ge 0 -and $cur -le [int]$Item.Value) { return }
     }
     Assert-UserRegPathSafe -Path $Item.Path
     # A keyboard shortcut's bit: only where Windows has the value, the key is never made
@@ -23440,13 +24361,16 @@ function Set-WindowsPolicyValue {
     # Never made where it isn't there any more since the list was read (OnlyWhereSet), and never lowered (AtLeast)
     if ($Item.PSObject.Properties['OnlyWhereSet'] -and $Item.OnlyWhereSet) {
         $cur = Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName
+        if ($Script:LastRegistryReadFailed) { throw (New-UnreadSettingError) }
         if ($null -eq $cur -or ($Item.PSObject.Properties['AtLeast'] -and $Item.AtLeast -and $cur -is [int] -and $cur -ge [int]$Item.Value)) { return }
     }
     # Create the key only when missing: New-Item -Force on an existing registry key wipes its contents
     if (-not (Test-Path -LiteralPath $Item.Path)) { New-Item -Path $Item.Path -Force -ErrorAction Stop | Out-Null }
     if ($Item.Type -eq "MultiAdd") {
         $cur = @()
-        try { $cur = @((Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName)) } catch { }
+        # Only a list that isn't there is empty. Any other error goes to the caller, or the others' entries would be written over
+        try { $cur = @((Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName)) }
+        catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] { }
         if ($cur -contains $Item.Value) { return }
         Set-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -Value ([string[]](@($cur | Where-Object { $_ }) + $Item.Value)) -Type MultiString -ErrorAction Stop
     } elseif ($Item.Type -eq "String") {
@@ -23485,6 +24409,7 @@ function Restore-WindowsPolicy {
     param($Item, $PreviousValue = $null, $Original = $null, [switch]$WasAbsent)
     if ($Item.Type -eq "EtwLog") {
         $etwOn = Get-EtwLogEnabled -Channel $Item.ValueName
+        if ($Script:LastEtwReadFailed) { throw "ZeroHook couldn't read whether this event log is on, so it kept its note. Try again in a moment." }
         if ($null -eq $etwOn -or [bool]$etwOn) { return $false }
         if ($null -ne $PreviousValue -and [int]$PreviousValue -eq 0) { return $false }
         Set-EtwLogEnabled -Channel $Item.ValueName -Enabled $true
@@ -23500,14 +24425,17 @@ function Restore-WindowsPolicy {
         return (Restore-ReleasePin -Item $Item -Original $Original)
     }
     Assert-UserRegPathSafe -Path $Item.Path
-    if (-not (Test-Path -LiteralPath $Item.Path)) { return $false }
     $cur = $null
-    try { $cur = (Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName) } catch { return $false }
+    try {
+        $cur = (Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName)
+    } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+        return $false
+    }
     if ($Item.Type -eq "MultiAdd") {
         $rest = @(@($cur) | Where-Object { $_ -and $_ -ne $Item.Value })
         if ($rest.Count -eq @($cur).Count) { return $false }
-        if ($rest.Count -eq 0) { Remove-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName }
-        else { Set-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -Value ([string[]]$rest) -Type MultiString }
+        if ($rest.Count -eq 0) { Remove-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop }
+        else { Set-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -Value ([string[]]$rest) -Type MultiString -ErrorAction Stop }
         return $true
     }
     if ($Item.Type -eq "KeyFlags") {
@@ -23615,12 +24543,16 @@ function Restore-WindowsPolicy {
             if ($null -ne (Get-LocalGpoDword -Path $Item.Path -Name $Item.ValueName)) { Invoke-LocalGpoDword -Path $Item.Path -Name $Item.ValueName -Delete }
             # Windows only takes out what came from the policy. A value that was set straight in the registry, by a Windows
             # build that still allowed it, goes with the policy's own entry for deleting one ("**del."), which then goes too.
-            if ("$(Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName)" -eq "$cur") {
+            $Script:LastRegistryReadFailed = $false
+            $gpoChk = Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName
+            if ($Script:LastRegistryReadFailed -or "$gpoChk" -eq "$cur") {
                 try { Invoke-LocalGpoDword -Path $Item.Path -Name "**del.$($Item.ValueName)" }
                 finally { Invoke-LocalGpoDword -Path $Item.Path -Name "**del.$($Item.ValueName)" -Delete -NoRefresh }
             }
         }
-        if ("$(Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName)" -eq "$cur") {
+        $Script:LastRegistryReadFailed = $false
+        $gpoChk2 = Get-RegistryValueFast -Path $Item.Path -Name $Item.ValueName
+        if ($Script:LastRegistryReadFailed -or "$gpoChk2" -eq "$cur") {
             throw "Windows refused to change this setting back, also through its local Group Policy. Restart your PC and restore it again."
         }
     }
@@ -23628,7 +24560,24 @@ function Restore-WindowsPolicy {
     # the value again from it. Where the setting went back through the policy, this only finds that there is none.
     if ($useGpo) {
         try { [void](Remove-LocalGpoEntry -Item $Item -Back $gpoValue -Old:($isOld -or (Test-OldPolicyEntry -Item $Item))) }
-        catch { Write-DiagnosticSkip -Source "POLICY" -Context "Take a restored setting out of the local Group Policy" -Target "$($Item.Id)" -ErrorRecord $_ }
+        catch {
+            Write-DiagnosticSkip -Source "POLICY" -Context "Take a restored setting out of the local Group Policy" -Target "$($Item.Id)" -ErrorRecord $_
+            $gpoErr = $_
+            # Is ZeroHook's entry still in there? Windows would set it again from it, so this is no restore: the setting goes back to blocked and
+            # keeps its note, with how it was, for the next try
+            $gpoHeld = $null
+            try { $gpoHeld = Get-LocalGpoDword -Path $Item.Path -Name $Item.ValueName } catch { }
+            if ($gpoHeld -is [int] -and $gpoHeld -eq [int]$Item.Value) {
+                try { Set-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -Value ([int]$Item.Value) -Type DWord -ErrorAction Stop } catch { }
+                throw $gpoErr
+            }
+            # Where the policy can't be read at all, nobody knows. The mark has it looked for at the end of Restore Everything and the next times
+            # (Restore-LocalGpoLeftovers)
+            if (-not (Test-LocalGpoEntryLeft -Id $Item.Id)) {
+                try { Save-ZeroHookSetting -Name "ProtectedWindowsPolicies" -Value @(@(Get-ProtectedWindowsPolicies) + "$($Item.Id)@0+gpo") }
+                catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Remember an entry in the local Group Policy" -Target "$($Item.Id)" -ErrorRecord $_ }
+            }
+        }
     }
     return $true
 }
@@ -23763,8 +24712,15 @@ function Sync-BrowserSecureDns {
                 if ($isSet -and (Test-TargetChangedByZeroHook -Target ([PSCustomObject]@{ Kind = "REG"; Id = "REG|$($item.Id)"; IsBlocked = $true; RawObject = $item }))) { $hasOurs = $true; break }
             }
             $cur = Get-RegistryValueFast -Path $b.Key -Name "DnsOverHttpsMode"
+            $curUnread = [bool]$Script:LastRegistryReadFailed
             $dohKey = "reg|securedns|$($b.App)".ToLowerInvariant()
             $dohNoted = [bool](Get-UndoRecordMap).ContainsKey($dohKey)
+            if ($curUnread) {
+                # Not known: nothing is written, and the note stays. Where ZeroHook set it, Restore Everything names the browser
+                if (-not $dohNoted) { continue }
+                $hasOurs = $false
+                throw "Windows refused to read this browser's policies."
+            }
             $addrKey = "$dohKey|addresses"
             $addrNoted = ($dohNoted -and (Get-UndoRecordMap).ContainsKey($addrKey))
             $addrNow = Get-RegistryValueFast -Path $b.Key -Name "DnsOverHttpsTemplates"
@@ -24179,8 +25135,12 @@ function Get-VulkanLayersList {
 }
 
 function Get-GameBarStatus {
+    $Script:LastGameBarStatusReadFailed = $false
     $AppCapture = Get-RegistryValueFast -Path "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled"
+    $f1 = [bool]$Script:LastRegistryReadFailed
     $GameDVR = Get-RegistryValueFast -Path "$UserRegRoot\System\GameConfigStore" -Name "GameDVR_Enabled"
+    $f2 = [bool]$Script:LastRegistryReadFailed
+    $Script:LastGameBarStatusReadFailed = ($f1 -or $f2)
     return ($AppCapture -eq 0 -and $GameDVR -eq 0)
 }
 
@@ -25060,7 +26020,7 @@ function Get-UtilityServices {
                 if ($null -ne $stVal) {
                     $mSvc.StartType = switch ([int]$stVal) { 0 { "Boot" } 1 { "System" } 2 { "Automatic" } 3 { "Manual" } 4 { "Disabled" } default { "" } }
                 }
-            } catch { }
+            } catch { $mSvc | Add-Member -NotePropertyName ReadFailed -NotePropertyValue $true -Force }
         }
     }
     return ($Matched.ToArray() | Sort-Object Name -Unique)
@@ -25172,7 +26132,9 @@ function Get-UtilityStartupItems {
                         $runPairs = [System.Collections.Generic.List[object]]::new()
                         foreach ($vn in @($rKey.GetValueNames())) {
                             if ([string]::IsNullOrEmpty($vn)) { continue }
-                            [void]$runPairs.Add([PSCustomObject]@{ Name = [string]$vn; Value = [string]$rKey.GetValue($vn, "") })
+                            try {
+                                [void]$runPairs.Add([PSCustomObject]@{ Name = [string]$vn; Value = [string]$rKey.GetValue($vn, "") })
+                            } catch { }
                         }
                     }
                 } catch { } finally { if ($rKey) { $rKey.Close() } }
@@ -25180,7 +26142,7 @@ function Get-UtilityStartupItems {
         }
         if ($null -eq $runPairs) {
             if (-not (Test-RegistryKeyExistsFast -Path $Loc.Run)) { continue }
-            $Props = Get-ItemProperty -Path $Loc.Run -ErrorAction SilentlyContinue
+            $Props = Get-ItemProperty -LiteralPath $Loc.Run -ErrorAction SilentlyContinue
             if (-not $Props) { continue }
             $runPairs = [System.Collections.Generic.List[object]]::new()
             foreach ($Prop in $Props.PSObject.Properties) {
@@ -25190,7 +26152,9 @@ function Get-UtilityStartupItems {
         }
         if ($runPairs.Count -eq 0) { continue }
         $approvedNetPath = ConvertTo-DotNetRegistryPath $Loc.Approved
+        $Script:LastRegistryKeyCheckFailed = $false
         $approvedExists = Test-RegistryKeyExistsFast -Path $Loc.Approved
+        $approvedCheckFailed = [bool]$Script:LastRegistryKeyCheckFailed
         foreach ($Prop in $runPairs) {
             $EntryName = [string]$Prop.Name
             $EntryCmd = [string]$Prop.Value
@@ -25205,19 +26169,26 @@ function Get-UtilityStartupItems {
                 $IsDisabled = $false
                 # Off with other bytes than ZeroHook's own twelve (Windows' have the time in them): somebody switched it off in Windows
                 $OffInWindows = $false
+                $appReadFailed = $approvedCheckFailed
                 if ($approvedExists) {
                     $AppVal = $null
                     if ($approvedNetPath.StartsWith("HKEY_", [System.StringComparison]::OrdinalIgnoreCase)) {
-                        try { $AppVal = [Microsoft.Win32.Registry]::GetValue($approvedNetPath, $EntryName, $null) } catch { $AppVal = $null }
+                        try { $AppVal = [Microsoft.Win32.Registry]::GetValue($approvedNetPath, $EntryName, $null) } catch { $AppVal = $null; $appReadFailed = $true }
                     } else {
-                        $AppVal = (Get-ItemProperty -Path $Loc.Approved -Name $EntryName -ErrorAction SilentlyContinue).$EntryName
+                        try {
+                            $AppVal = (Get-ItemProperty -LiteralPath $Loc.Approved -Name $EntryName -ErrorAction Stop).$EntryName
+                        } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+                            $AppVal = $null
+                        } catch {
+                            $AppVal = $null; $appReadFailed = $true
+                        }
                     }
                     if ($AppVal -is [byte[]] -and $AppVal.Length -ge 1 -and (($AppVal[0] -band 1) -eq 1)) { $IsDisabled = $true }
                     $OffInWindows = ($IsDisabled -and [BitConverter]::ToString($AppVal) -ne "03-00-00-00-00-00-00-00-00-00-00-00")
                 }
                 [void]$Items.Add([PSCustomObject]@{
                     Name = $EntryName; Command = $EntryCmd; RunPath = $Loc.Run; ApprovedPath = $Loc.Approved; IsDisabled = $IsDisabled; OffInWindows = $OffInWindows
-                    OptionalCategoryChecked = $true; OptionalCategory = $optKey
+                    OptionalCategoryChecked = $true; OptionalCategory = $optKey; ReadFailed = $appReadFailed
                 })
             }
         }
@@ -26763,7 +27734,14 @@ function Get-AntiCheatInfo {
         elseif ($n -match '(?i)^beclient') { $found["BattlEye"] = "loaded in game" }
         elseif ($n -match '(?i)^eaanticheat') { $found["EA Javelin Anti-Cheat"] = "loaded in game" }
     }
-    return @($found.Keys | ForEach-Object { [PSCustomObject]@{ Name = $_; Evidence = $found[$_] } })
+    return @($found.Keys | ForEach-Object {
+        $evText = [string]$found[$_]
+        [PSCustomObject]@{
+            Name        = $_
+            Evidence    = $evText
+            IsGameLocal = [bool]($evText -notmatch '^service .+ running, may belong to another game$')
+        }
+    })
 }
 
 # Why a program's DLL list couldn't be read, as Live DLL Hooks says it. Windows refusing access (5) or showing only a
@@ -26891,6 +27869,7 @@ function Block-RtssStartupWithHook {
             Add-HookTimeline -Badge "$stamp [BLOCKED STARTUP] " -Message "RivaTuner no longer starts with Windows ($($rt.LogName)): without its hook DLL it would show an error at every sign-in." -BadgeColor "Green" -NoOverviewRefresh:$NoRefresh
         } catch {
             $errCtx = Write-DiagnosticError -Source "LIVEHOOK" -Context "Block RivaTuner's start with Windows" -Target "$($rt.Id)" -ErrorRecord $_
+            if ("$($_.FullyQualifiedErrorId)" -like "ZhStateUnread*") { $errCtx = $_.Exception.Message }
             Add-HookTimeline -Badge "$stamp [BLOCK FAILED] " -Message "RivaTuner still starts with Windows ($($rt.LogName)) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -SkipDiagLog -NoOverviewRefresh:$NoRefresh
         }
     }
@@ -27844,10 +28823,19 @@ function Get-BlockTargets {
         }
     }
     if ($Kinds -contains "GAMEBAR") {
-        $gbOff = if ($useScan) { [bool]$FromScanData.GameBarOff } else { Get-GameBarStatus }
-        [void]$list.Add((New-BlockTarget -Id "GAMEBAR|XBOX" -Kind "GAMEBAR" -App "XBOX" `
+        $gbReadFailed = $false
+        if ($useScan) {
+            $gbOff = [bool]$FromScanData.GameBarOff
+            $gbReadFailed = [bool]($FromScanData -is [System.Collections.IDictionary] -and $FromScanData.Contains("GameBarReadFailed") -and $FromScanData["GameBarReadFailed"])
+        } else {
+            $gbOff = Get-GameBarStatus
+            $gbReadFailed = [bool]$Script:LastGameBarStatusReadFailed
+        }
+        $gbT = New-BlockTarget -Id "GAMEBAR|XBOX" -Kind "GAMEBAR" -App "XBOX" `
             -DetailText "[Game capture] Windows game capture (Game DVR)" -LogName "Windows game capture (Game DVR)" `
-            -IsBlocked $gbOff -RawObject $null -ExcludedKeySet $exKeySet))
+            -IsBlocked $gbOff -RawObject $null -ExcludedKeySet $exKeySet
+        Add-Member -InputObject $gbT -NotePropertyName ReadFailed -NotePropertyValue $gbReadFailed -Force
+        [void]$list.Add($gbT)
     }
     if ($Kinds -contains "SVC") {
         $svcSource = if ($useScan) {
@@ -27857,9 +28845,12 @@ function Get-BlockTargets {
         }
         foreach ($svc in $svcSource) {
             $svcLabel = Get-ServiceLabel $svc
-            $svcStart = Get-ServiceStartTypeEffective $svc -TrustCachedStartType:$useScan
+            $svcStart = Get-ServiceStartTypeEffective $svc -TrustCachedStartType:($useScan -and -not ($svc.PSObject.Properties['ReadFailed'] -and $svc.ReadFailed))
+            # What Windows itself says then can be older than the registry: not known, so that nobody lets go of its note
+            if ($Script:LastServiceReadFailed -or $svc.PSObject.Properties['ReadFailed']) { $svc | Add-Member -NotePropertyName ReadFailed -NotePropertyValue ([bool]$Script:LastServiceReadFailed) -Force }
             $svcTargetMode = Get-ServiceTargetMode $svc
-            $svcBlocked = ($svcStart -eq $svcTargetMode) -or ($svcTargetMode -eq "Manual" -and $svcStart -eq "Disabled")
+            $svcUnread = [bool]($svc.PSObject.Properties['ReadFailed'] -and $svc.ReadFailed)
+            $svcBlocked = -not $svcUnread -and (($svcStart -eq $svcTargetMode) -or ($svcTargetMode -eq "Manual" -and $svcStart -eq "Disabled"))
             [void]$list.Add((New-BlockTarget -Id "SVC|$($svc.Name)" -Kind "SVC" -App (Get-AppGroupName "$($svc.Name) $($svc.DisplayName)") `
                 -DetailText "[Service] $svcLabel [Start: $svcStart]" -LogName $svcLabel `
                 -IsBlocked $svcBlocked -RawObject $svc -ExcludedKeySet $exKeySet))
@@ -27908,7 +28899,8 @@ function Get-BlockTargets {
             if (-not $IncludeOptional -and $pol.Category -and -not (Get-OptionalCategoryEnabled $pol.Category)) { continue }
             # One that Windows doesn't let ZeroHook set. While an earlier version's wrong number is in there, Restore still gets
             # it, and so does a block when Windows took that number from ZeroHook's entry in the local Group Policy after all.
-            if ($pol.IsProtected -and -not $pol.IsBlocked -and -not ($null -ne $pol.OldValue -and ($IncludeOptional -or (Test-LocalGpoEntryLeft -Id $pol.Id)) -and
+            # And one that can't be read now, so that Restore Everything can say so.
+            if ($pol.IsProtected -and -not $pol.IsBlocked -and -not ($IncludeOptional -and $pol.PSObject.Properties['ReadFailed'] -and $pol.ReadFailed) -and -not ($null -ne $pol.OldValue -and ($IncludeOptional -or (Test-LocalGpoEntryLeft -Id $pol.Id)) -and
                 (Test-OldPolicyNumber -Item $pol -Value (Get-RegistryValueFast -Path $pol.Path -Name $pol.ValueName)))) { continue }
             [void]$list.Add((New-BlockTarget -Id "REG|$($pol.Id)" -Kind "REG" -App $pol.App `
                 -DetailText "[$(Get-PolicyItemKindLabel $pol)] $($pol.Name)" -LogName $pol.Name `
@@ -27989,10 +28981,12 @@ function Get-UserHiveRoots {
 # Set-Service is refused ("Access is denied") for services that Store/MSIX-packaged apps install,
 # such as Claude's CoworkVMService, even from an elevated session. Fall back to the service's
 # registry Start value (2 = Automatic, 3 = Manual), which the Service Control Manager reads at the next boot.
+# Sets $Script:LastServiceReadFailed when the registry doesn't tell: "" is no start type then, and nothing is done by a guess.
 # Start type as it will apply at the next boot. A registry change made by the fallback above is only
 # picked up by the Service Control Manager after a restart, so Get-Service still reports the old type until then.
 function Get-ServiceStartTypeEffective {
     param($Service, [switch]$TrustCachedStartType)
+    $Script:LastServiceReadFailed = $false
     $type = "$($Service.StartType)"
     if ($TrustCachedStartType -and $type -in @("Automatic", "Manual", "Disabled", "Boot", "System")) {
         return $type
@@ -28003,7 +28997,7 @@ function Get-ServiceStartTypeEffective {
         if ($null -ne $start) {
             switch ([int]$start) { 2 { $type = "Automatic" } 3 { $type = "Manual" } 4 { $type = "Disabled" } }
         }
-    } catch { }
+    } catch { $Script:LastServiceReadFailed = $true }
     return $type
 }
 
@@ -28737,11 +29731,21 @@ function ConvertTo-UndoNumber {
 }
 
 # Game DVR's two values in one account, as the record keeps them: a number, or "absent" when the value isn't there
+# Sets $Script:LastGameBarReadFailed = $true on unexpected read errors (access denied, I/O), never for missing keys/values.
 function Get-GameBarStateText {
     param([string]$Hive = $UserRegRoot)
+    $Script:LastGameBarReadFailed = $false
     $parts = @()
     foreach ($v in $GameBarUndoValues) {
-        $cur = (Get-ItemProperty -LiteralPath "$Hive\$($v[1])" -Name $v[2] -ErrorAction SilentlyContinue).($v[2])
+        $cur = $null
+        try {
+            $cur = (Get-ItemProperty -LiteralPath "$Hive\$($v[1])" -Name $v[2] -ErrorAction Stop).($v[2])
+        } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+            $cur = $null
+        } catch {
+            $Script:LastGameBarReadFailed = $true
+            $cur = $null
+        }
         $parts += "$($v[0])=$(ConvertTo-UndoNumber $cur)"
     }
     return ($parts -join ";")
@@ -28752,27 +29756,55 @@ function Restore-GameBarState {
     param($Original, [string]$Hive = $UserRegRoot)
     # A value that Windows refuses has to be an error for the caller, or the undo record would let go of it
     $ErrorActionPreference = "Stop"
+    # Each value has its own try: one that Windows refuses doesn't keep the other one off. The first error is thrown afterwards
+    $firstErr = $null
     foreach ($v in $GameBarUndoValues) {
-        $path = "$Hive\$($v[1])"
-        Assert-UserRegPathSafe -Path $path
-        $was = "$($Original[$v[0]])"
-        if ($was -match '^\d{1,9}$') {
-            if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
-            Set-ItemProperty -LiteralPath $path -Name $v[2] -Value ([int]$was) -Type DWord
-        } elseif ($was -eq "absent" -and (Test-Path -LiteralPath $path)) {
-            Remove-ItemProperty -LiteralPath $path -Name $v[2] -ErrorAction SilentlyContinue
-        }
+        try {
+            $path = "$Hive\$($v[1])"
+            Assert-UserRegPathSafe -Path $path
+            $was = "$($Original[$v[0]])"
+            $wasU32 = [uint32]0
+            if ($was -match '^\d{1,10}$' -and [uint32]::TryParse($was, [ref]$wasU32)) {
+                $wasDword = [System.BitConverter]::ToInt32([System.BitConverter]::GetBytes($wasU32), 0)
+                if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $path -Name $v[2] -Value $wasDword -Type DWord
+            } elseif ($was -eq "absent") {
+                $present = $false
+                try {
+                    $null = Get-ItemProperty -LiteralPath $path -Name $v[2] -ErrorAction Stop
+                    $present = $true
+                } catch [System.Management.Automation.PSArgumentException], [System.Management.Automation.ItemNotFoundException] {
+                    $present = $false
+                }
+                if ($present) {
+                    try {
+                        Remove-ItemProperty -LiteralPath $path -Name $v[2] -ErrorAction Stop
+                    } catch [System.Management.Automation.PSArgumentException], [System.Management.Automation.ItemNotFoundException] { }
+                }
+            }
+        } catch { if (-not $firstErr) { $firstErr = $_ } }
     }
     # Earlier versions also took GameDVR_FSEBehaviorMode away when they blocked Game DVR. The number that such a note has
     # comes back, unless the value was set again since. Where the note says there was none, nothing is taken away.
     $fse = "$($Original['fse'])"
-    if ($fse -match '^\d{1,9}$') {
+    $fseU32 = [uint32]0
+    if ($fse -match '^\d{1,10}$' -and [uint32]::TryParse($fse, [ref]$fseU32)) {
+        $fseDword = [System.BitConverter]::ToInt32([System.BitConverter]::GetBytes($fseU32), 0)
         $path = "$Hive\System\GameConfigStore"
-        if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
-        if ($null -eq (Get-ItemProperty -LiteralPath $path -Name "GameDVR_FSEBehaviorMode" -ErrorAction SilentlyContinue)) {
-            Set-ItemProperty -LiteralPath $path -Name "GameDVR_FSEBehaviorMode" -Value ([int]$fse) -Type DWord
-        }
+        try {
+            $curFse = $null
+            try {
+                $curFse = Get-ItemProperty -LiteralPath $path -Name "GameDVR_FSEBehaviorMode" -ErrorAction Stop
+            } catch [System.Management.Automation.PSArgumentException], [System.Management.Automation.ItemNotFoundException] {
+                $curFse = $null
+            }
+            if ($null -eq $curFse) {
+                if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $path -Name "GameDVR_FSEBehaviorMode" -Value $fseDword -Type DWord -ErrorAction Stop
+            }
+        } catch { if (-not $firstErr) { $firstErr = $_ } }
     }
+    if ($firstErr) { throw $firstErr }
 }
 
 # "Automatic (Delayed Start)" is a second value next to the start type; Windows reads it the next time it starts
@@ -28791,13 +29823,21 @@ function Set-ServiceDelayedStart {
 # How an item is right now, in the record's words. Asked right before ZeroHook switches it off for the first time.
 function Get-TargetStateText {
     param($Target)
+    $Script:LastTargetStateReadFailed = $false
     $o = $Target.RawObject
     switch ($Target.Kind) {
         "DLL"  { return "deny=0" }
         "TASK" { return "enabled=1" }
         "VULKAN" {
             $cur = $null
-            try { $cur = (Get-ItemProperty -LiteralPath $o.Key -Name $o.Name -ErrorAction Stop).($o.Name) } catch { }
+            try {
+                $cur = (Get-ItemProperty -LiteralPath $o.Key -Name $o.Name -ErrorAction Stop).($o.Name)
+            } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+                $cur = $null
+            } catch {
+                $Script:LastTargetStateReadFailed = $true
+                $cur = $null
+            }
             return "value=$(ConvertTo-UndoNumber $cur '0')"
         }
         "SVC" {
@@ -28805,9 +29845,10 @@ function Get-TargetStateText {
             try {
                 $d = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$($o.Name)", "DelayedAutostart", $null)
                 if ($null -ne $d -and [int]$d -eq 1) { $delayed = 1 }
-            } catch { }
+            } catch { $Script:LastTargetStateReadFailed = $true }
             $running = if ("$($o.Status)" -in @("Running", "StartPending")) { 1 } else { 0 }
             $start = Get-ServiceStartTypeEffective $o
+            if ($Script:LastServiceReadFailed) { $Script:LastTargetStateReadFailed = $true }
             # Windows starts a delayed one a few minutes after the PC: until then, that it is stopped says nothing, and
             # Restore starts one without a word about it (TickCount: milliseconds since Windows started, below 0 after 25 days)
             $upMs = [Environment]::TickCount
@@ -28819,27 +29860,61 @@ function Get-TargetStateText {
             if ($o.PSObject.Properties['AppxStatePath'] -and $o.AppxStatePath) { return "state=2" }
             $cur = $null
             try {
-                if (Test-Path -LiteralPath $o.ApprovedPath) { $cur = (Get-ItemProperty -LiteralPath $o.ApprovedPath -Name $o.Name -ErrorAction SilentlyContinue).($o.Name) }
-            } catch { }
+                $cur = (Get-ItemProperty -LiteralPath $o.ApprovedPath -Name $o.Name -ErrorAction Stop).($o.Name)
+            } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+                $cur = $null
+            } catch {
+                $Script:LastTargetStateReadFailed = $true
+                $cur = $null
+            }
             if ($null -eq $cur) { return "approved=absent" }
             return "approved=enabled"
         }
         "REG" {
-            if ($o.Type -eq "MultiAdd") { return "list=absent" }
+            if ($o.Type -eq "MultiAdd") {
+                [void](Get-RegistryValueFast -Path $o.Path -Name $o.ValueName)
+                if ($Script:LastRegistryReadFailed) { $Script:LastTargetStateReadFailed = $true }
+                return "list=absent"
+            }
             if ($o.Type -eq "EtwLog") {
+                $Script:LastEtwReadFailed = $false
                 $etwOn = Get-EtwLogEnabled -Channel $o.ValueName
+                if ($Script:LastEtwReadFailed) { $Script:LastTargetStateReadFailed = $true; return "" }
                 return "value=$(if ($etwOn) { '1' } else { '0' })"
             }
-            if ($o.Type -eq "NicPower") { return (Get-NicPowerStateText -Item $o) }
-            if ($o.Type -eq "PowerPlan") { return (Get-PowerPlanTweakStateText -Item $o) }
+            if ($o.Type -eq "NicPower") {
+                $Script:LastNicReadFailed = $false
+                $nicTxt = Get-NicPowerStateText -Item $o
+                if ($Script:LastNicReadFailed) { $Script:LastTargetStateReadFailed = $true; return "" }
+                return $nicTxt
+            }
+            if ($o.Type -eq "PowerPlan") {
+                $Script:LastPowerPlanReadFailed = $false
+                $pwrTxt = Get-PowerPlanTweakStateText -Item $o
+                if ($Script:LastPowerPlanReadFailed) { $Script:LastTargetStateReadFailed = $true; return "" }
+                return $pwrTxt
+            }
             if ($o.Type -eq "ReleasePin") { return (Get-ReleasePinStateText -Item $o) }
             $cur = $null
-            try { $cur = (Get-ItemProperty -LiteralPath $o.Path -Name $o.ValueName -ErrorAction Stop).($o.ValueName) } catch { }
+            try {
+                $cur = (Get-ItemProperty -LiteralPath $o.Path -Name $o.ValueName -ErrorAction Stop).($o.ValueName)
+            } catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.PSArgumentException] {
+                $cur = $null
+            } catch {
+                $Script:LastTargetStateReadFailed = $true
+                $cur = $null
+            }
             if ($null -eq $cur) {
                 # Whether the key was there before ZeroHook, so that Restore can take it away again. When the tweak's other
                 # value is written already, the key is there: then its note says how it was.
-                if ($o.PSObject.Properties['MayRemoveKey'] -and $o.MayRemoveKey) {
-                    if (-not (Test-RegistryKeyExistsFast -Path $o.Path)) { return "value=absent;nokey=1" }
+                if (-not $Script:LastTargetStateReadFailed -and $o.PSObject.Properties['MayRemoveKey'] -and $o.MayRemoveKey) {
+                    $Script:LastRegistryKeyCheckFailed = $false
+                    $keyExists = Test-RegistryKeyExistsFast -Path $o.Path
+                    if ($Script:LastRegistryKeyCheckFailed) {
+                        $Script:LastTargetStateReadFailed = $true
+                        return "value=absent"
+                    }
+                    if (-not $keyExists) { return "value=absent;nokey=1" }
                     $notes = Get-UndoRecordMap
                     foreach ($other in @($WindowsPolicyItems | Where-Object { $_.Path -eq $o.Path })) {
                         $otherKey = Get-UndoKey -Target ([PSCustomObject]@{ Id = "REG|$($other.Id)"; Kind = "REG"; RawObject = $other })
@@ -28854,12 +29929,14 @@ function Get-TargetStateText {
             # record can't keep; Restore then takes ZeroHook's value out.
             $regKind = ""
             $regRaw = $cur
+            $regKey = $null
             try {
                 $regKey = Get-Item -LiteralPath $o.Path -ErrorAction Stop
                 $regKind = "$($regKey.GetValueKind($o.ValueName))"
                 # The text as it is stored, without Windows filling in the %VARIABLES% in it
                 if ($regKind -eq "ExpandString") { $regRaw = $regKey.GetValue($o.ValueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
             } catch { $regKind = "" }
+            finally { if ($regKey -and ($regKey -is [System.IDisposable])) { try { $regKey.Dispose() } catch { } } }
             if ($cur -is [int] -or $cur -is [long] -or $cur -is [uint32] -or $cur -is [uint64]) {
                 if ($regKind -eq "QWord") { return "value=$cur;kind=QWord" }
                 return "value=$(ConvertTo-UndoNumber $cur 'other')"
@@ -28946,6 +30023,8 @@ function Initialize-UndoRecord {
         $lines = New-Object 'System.Collections.Generic.List[string]'
         $seen = New-Object 'System.Collections.Generic.HashSet[string]'
         $marked = 0
+        # Not marked then, and everything else is: without a record, nothing of what is blocked from now on would have a note
+        $sayUnread = { param([string]$Id) Write-DiagnosticLog -Level "WARN" -Source "UNDO" -Message "Couldn't be read, so it isn't marked as blocked by an earlier version: $Id" }
         # Working for another account that never ran ZeroHook itself (see WHOSE ACCOUNT): what is off among its own
         # items was never ZeroHook's doing, so only what is the same for every account is marked
         $skipOwnItems = ([bool]$Script:UserContext.Other -and -not [bool]$Script:AccountUsedBeforeAtLoad)
@@ -28961,24 +30040,33 @@ function Initialize-UndoRecord {
                 if ($t.Kind -eq "SHORTCUT") { continue }
                 # AMD External Events Utility and Windows tweaks: no pre-record version changed them, and ones that do note them here
                 if ($t.Id -eq "SVC|$AmdEventsServiceName") { continue }
+                if ($t.Id -eq "REG|SteamWebSmoothScroll" -or ($t.RawObject -and $t.RawObject.PSObject.Properties['NoLegacyUndo'] -and $t.RawObject.NoLegacyUndo)) { continue }
                 if ((Get-OptionalCategoryKey -Kind $t.Kind -Item $t.RawObject) -like "TWEAK_*") { continue }
+                if (($t.PSObject.Properties['ReadFailed'] -and $t.ReadFailed) -or ($t.RawObject -and $t.RawObject.PSObject.Properties['ReadFailed'] -and $t.RawObject.ReadFailed)) { & $sayUnread $t.Id; continue }
                 $keys = [System.Collections.Generic.List[string]]::new()
                 if ($t.Kind -eq "GAMEBAR") {
                     # One line per Windows account, as for a block. Game DVR counts as blocked only with both values off, but
                     # one that is off is enough here: something may have switched the other one on again since
                     foreach ($hive in @(Get-UserHiveRoots)) {
-                        if ((Get-GameBarStateText -Hive $hive) -match '(^|;)(capture|dvr)=0(;|$)') { [void]$keys.Add((Get-UndoKey -Target $t -Hive $hive)) }
+                        $Script:LastGameBarReadFailed = $false
+                        $gbTxt = Get-GameBarStateText -Hive $hive
+                        if ($Script:LastGameBarReadFailed) { & $sayUnread $t.Id; continue }
+                        if ($gbTxt -match '(^|;)(capture|dvr)=0(;|$)') { [void]$keys.Add((Get-UndoKey -Target $t -Hive $hive)) }
                     }
                 } elseif ($t.IsBlocked) {
                     [void]$keys.Add((Get-UndoKey -Target $t))
                 } elseif (-not $recordExists -and $t.Kind -eq "REG" -and $null -ne $t.RawObject.OldValue) {
                     # Set by an earlier version with the wrong number (OldValue), so it doesn't count as blocked now
+                    $Script:LastRegistryReadFailed = $false
                     $oldNow = Get-RegistryValueFast -Path $t.RawObject.Path -Name $t.RawObject.ValueName
+                    if ($Script:LastRegistryReadFailed) { & $sayUnread $t.Id; continue }
                     if ($oldNow -is [int] -and $oldNow -eq [int]$t.RawObject.OldValue) { [void]$keys.Add((Get-UndoKey -Target $t)) }
                 } elseif (-not $recordExists -and $t.Kind -eq "RUN") {
                     # Switched off by an earlier version where Windows doesn't look (OldApproved in $StartupLocations)
                     foreach ($oldLoc in @($StartupLocations | Where-Object { $_ -and $_.OldApproved -and $_.Run -eq $t.RawObject.RunPath })) {
+                        $Script:LastRegistryReadFailed = $false
                         $oldNow = Get-RegistryValueFast -Path $oldLoc.OldApproved -Name $t.RawObject.Name
+                        if ($Script:LastRegistryReadFailed) { & $sayUnread $t.Id; continue }
                         if (@($oldNow)[0] -is [byte] -and [BitConverter]::ToString([byte[]]@($oldNow)) -eq "03-00-00-00-00-00-00-00-00-00-00-00") { [void]$keys.Add((Get-UndoKey -Target $t)) }
                     }
                 }
@@ -29042,11 +30130,21 @@ function Get-TargetUndoPairs {
     if ($Target.Kind -eq "GAMEBAR") {
         foreach ($hive in @(Get-UserHiveRoots)) {
             $key = Get-UndoKey -Target $Target -Hive $hive
-            if (-not $map.ContainsKey($key)) { [void]$pairs.Add([PSCustomObject]@{ Key = $key; State = (Get-GameBarStateText -Hive $hive); Hive = [string]$hive }) }
+            if (-not $map.ContainsKey($key)) {
+                $Script:LastGameBarReadFailed = $false
+                $gbState = Get-GameBarStateText -Hive $hive
+                if ($Script:LastGameBarReadFailed) { throw "Could not read Game DVR state for $hive." }
+                [void]$pairs.Add([PSCustomObject]@{ Key = $key; State = $gbState; Hive = [string]$hive })
+            }
         }
         return $pairs.ToArray()
     }
     $key = Get-UndoKey -Target $Target
+    # A service is asked also when it has a note: somebody can have set it otherwise since, and a block would write over that
+    if ($Target.Kind -eq "SVC") {
+        [void](Get-ServiceStartTypeEffective $Target.RawObject)
+        if ($Script:LastServiceReadFailed) { throw "Could not read current state for $($Target.Id)." }
+    }
     if ($map.ContainsKey($key)) {
         # A power-plan tweak is one item, but Windows keeps its setting per power plan. When the item is noted for
         # another plan and this block changes the setting on the plan that is active now, that plan is added to the
@@ -29054,11 +30152,15 @@ function Get-TargetUndoPairs {
         # place (Save-UndoEntries). Read: what was read just now, the part of the note this block is about. Before: the
         # old note, which comes back when the block fails (Remove-UndoEntriesIfUnchanged).
         if ($Target.Kind -eq "REG" -and "$($Target.RawObject.Type)" -eq "PowerPlan") {
+            $Script:LastPowerPlanReadFailed = $false
             $planNow = Get-PowerPlanTweakStateText -Item $Target.RawObject
+            if ($Script:LastPowerPlanReadFailed) { throw "Could not read power plan state for $($Target.Id)." }
             $planNote = Join-PowerPlanTweakNote -Noted ([string]$map[$key]) -Now $planNow
             if ($planNote) { [void]$pairs.Add([PSCustomObject]@{ Key = $key; State = $planNote; Hive = ""; Replaces = $true; Read = $planNow; Before = [string]$map[$key] }) }
         } elseif ($Target.Kind -eq "REG" -and "$($Target.RawObject.Type)" -eq "NicPower") {
+            $Script:LastNicReadFailed = $false
             $nicNow = Get-NicPowerStateText -Item $Target.RawObject
+            if ($Script:LastNicReadFailed) { throw "Could not read network adapter power state for $($Target.Id)." }
             $nicNote = Join-NicPowerNote -Noted ([string]$map[$key]) -Now $nicNow
             if ($nicNote) { [void]$pairs.Add([PSCustomObject]@{ Key = $key; State = $nicNote; Hive = ""; Replaces = $true; Read = $nicNow; Before = [string]$map[$key] }) }
         } elseif ($Target.Kind -eq "REG" -and -not $Target.IsBlocked -and $Target.RawObject.PSObject.Properties['MayRemoveKey'] -and $Target.RawObject.MayRemoveKey -and
@@ -29066,7 +30168,9 @@ function Get-TargetUndoPairs {
             # (Not the keyboard layout shortcuts: Block Everything and Auto-Run set those again, so their first note stays.)
             # A tweak that is only switched by hand: ZeroHook's value was changed or taken out by somebody else since the
             # note, and nothing sets it again by itself. Being switched on now, it goes back to what is there now.
+            $Script:LastTargetStateReadFailed = $false
             $regNow = Get-TargetStateText -Target $Target
+            if ($Script:LastTargetStateReadFailed) { throw "Could not read current state for $($Target.Id)." }
             $regNote = [string]$map[$key]
             # A note that says the key wasn't there stays; one that says only the value was missing gives way when the key is gone too
             if ($regNow -and $regNow -ne $regNote -and -not ($regNow -eq "value=absent" -and $regNote -eq "value=absent;nokey=1")) {
@@ -29075,13 +30179,17 @@ function Get-TargetUndoPairs {
         }
         return $pairs.ToArray()
     }
+    $Script:LastTargetStateReadFailed = $false
     $state = Get-TargetStateText -Target $Target
+    if ($Script:LastTargetStateReadFailed) { throw "Could not read current state for $($Target.Id)." }
     # The wrong number that Windows took over from an earlier version's try is no state from before ZeroHook
     if ($Target.Kind -eq "REG" -and $null -ne $Target.RawObject.OldValue -and $state -eq "value=$($Target.RawObject.OldValue)") {
         $triedText = Get-TargetUndoText -Target $Target
         if ($triedText) { $state = $triedText }
     }
-    if ($state) { [void]$pairs.Add([PSCustomObject]@{ Key = $key; State = $state; Hive = "" }) }
+    # Nothing to note (a power setting that Windows doesn't tell any more, for one): it could never be put back
+    if (-not $state) { throw "Could not read current state for $($Target.Id)." }
+    [void]$pairs.Add([PSCustomObject]@{ Key = $key; State = $state; Hive = "" })
     return $pairs.ToArray()
 }
 
@@ -29094,11 +30202,19 @@ function Remove-UndoEntriesIfUnchanged {
     foreach ($p in @($Pairs)) {
         if (-not $p) { continue }
         try {
+            $Script:LastGameBarReadFailed = $false
+            $Script:LastTargetStateReadFailed = $false
             $now = if ($Target.Kind -eq "GAMEBAR") { Get-GameBarStateText -Hive $p.Hive } else { Get-TargetStateText -Target $Target }
+            if (($Target.Kind -eq "GAMEBAR" -and $Script:LastGameBarReadFailed) -or ($Target.Kind -ne "GAMEBAR" -and $Script:LastTargetStateReadFailed)) { continue }
             $was = if ($p.PSObject.Properties['Read'] -and $p.Read) { [string]$p.Read } else { [string]$p.State }
             if ($now -ne $was) { continue }
             if ($p.PSObject.Properties['Before'] -and $p.Before) { Save-UndoEntries -Pairs @([PSCustomObject]@{ Key = $p.Key; State = [string]$p.Before; Replaces = $true; Read = $was }) }
-            else { Remove-UndoEntry -Key $p.Key }
+            else {
+                # While the record can't be read, or when it couldn't be as this pair was made (Unsure), an older note for the item may be in it,
+                # which would go with this one. The new one stays then: Restore Everything lets go of it when there is nothing to put back
+                [void](Get-UndoRecordMap)
+                if (-not $Script:UndoRecordReadFailed -and -not ($p.PSObject.Properties['Unsure'] -and $p.Unsure)) { Remove-UndoEntry -Key $p.Key }
+            }
             # The block may have made the key before its value was refused
             if ($was -like "*;nokey=1") { Remove-EmptySettingKey -Item $Target.RawObject }
         } catch { Write-DiagnosticSkip -Source "UNDO" -Context "Take back the note of a block that failed" -Target "$($p.Key)" -ErrorRecord $_ }
@@ -29242,20 +30358,36 @@ function Test-TargetChangedByZeroHook {
 # wrong number of an earlier version. Restore puts these back too.
 function Test-TargetPartlyBlocked {
     param($Target)
+    $Script:LastPartlyBlockedReadFailed = $false
     try {
         $o = $Target.RawObject
-        if ($Target.Kind -eq "GAMEBAR") { return [bool]((Get-GameBarStateText) -match '(^|;)(capture|dvr)=0(;|$)') }
-        if ($Target.Kind -eq "REG" -and $null -ne $o.OldValue) { return (Test-OldPolicyNumber -Item $o -Value (Get-RegistryValueFast -Path $o.Path -Name $o.ValueName)) }
+        if ($Target.Kind -eq "GAMEBAR") {
+            $gbTxt = Get-GameBarStateText
+            if ($Script:LastGameBarReadFailed) { $Script:LastPartlyBlockedReadFailed = $true }
+            return [bool]($gbTxt -match '(^|;)(capture|dvr)=0(;|$)')
+        }
+        if ($Target.Kind -eq "REG" -and $o.PSObject.Properties['OldValue'] -and $null -ne $o.OldValue) {
+            $oldVal = Get-RegistryValueFast -Path $o.Path -Name $o.ValueName
+            if ($Script:LastRegistryReadFailed) { $Script:LastPartlyBlockedReadFailed = $true }
+            return (Test-OldPolicyNumber -Item $o -Value $oldVal)
+        }
         if ($Target.Kind -ne "SVC" -and -not ($Target.Kind -eq "REG" -and "$($o.Type)" -in @("NicPower", "PowerPlan"))) { return $false }
         $noted = ConvertFrom-UndoState (Get-TargetUndoText -Target $Target)
         if (-not $noted) { return $false }
         if ($Target.Kind -eq "SVC") {
-            return [bool]("$($noted['start'])" -eq "Automatic" -and (Get-ServiceTargetMode $o) -eq "Disabled" -and (Get-ServiceStartTypeEffective $o) -eq "Manual")
+            if ("$($noted['start'])" -ne "Automatic" -or (Get-ServiceTargetMode $o) -ne "Disabled") { return $false }
+            $startNow = Get-ServiceStartTypeEffective $o
+            if ($Script:LastServiceReadFailed) { $Script:LastPartlyBlockedReadFailed = $true }
+            return [bool]($startNow -eq "Manual")
         }
         if ($o.Type -eq "NicPower") {
             foreach ($part in "$($noted['nic'])".Split(",")) {
                 $seg = $part.Split(":")
-                if ($seg.Count -eq 3 -and $seg[2] -ne "0" -and "$(Get-RegistryValueFast -Path $o.Path -Name $seg[0])" -eq "0") { return $true }
+                if ($seg.Count -eq 3 -and $seg[2] -ne "0") {
+                    $nicVal = Get-RegistryValueFast -Path $o.Path -Name $seg[0]
+                    if ($Script:LastRegistryReadFailed) { $Script:LastPartlyBlockedReadFailed = $true }
+                    if ("$nicVal" -eq "0") { return $true }
+                }
             }
             return $false
         }
@@ -29263,10 +30395,21 @@ function Test-TargetPartlyBlocked {
             $seg = $part.Split(":")
             if ($seg.Count -ne 2 -or $seg[1] -eq "0") { continue }
             # A plan that was deleted has nothing to put back, though Windows still knows a built-in one's numbers
-            if (-not (Test-RegistryKeyExistsFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$($seg[0])")) { continue }
-            if ("$(Get-PowerPlanAcSettingValue -SchemeGuid $seg[0] -SubgroupGuid $o.SubgroupGuid -SettingGuid $o.SettingGuid)" -eq "0") { return $true }
+            $Script:LastRegistryKeyCheckFailed = $false
+            $planExists = Test-RegistryKeyExistsFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$($seg[0])"
+            if (-not $planExists) {
+                if ($Script:LastRegistryKeyCheckFailed) { $Script:LastPartlyBlockedReadFailed = $true }
+                continue
+            }
+            $Script:LastPowerPlanReadFailed = $false
+            $pwrVal = Get-PowerPlanAcSettingValue -SchemeGuid $seg[0] -SubgroupGuid $o.SubgroupGuid -SettingGuid $o.SettingGuid
+            if ($Script:LastPowerPlanReadFailed) { $Script:LastPartlyBlockedReadFailed = $true }
+            if ("$pwrVal" -eq "0") { return $true }
         }
-    } catch { Write-DiagnosticSkip -Source "UNDO" -Context "Look for a change that is partly in place" -Target "$($Target.Id)" -ErrorRecord $_ }
+    } catch {
+        $Script:LastPartlyBlockedReadFailed = $true
+        Write-DiagnosticSkip -Source "UNDO" -Context "Look for a change that is partly in place" -Target "$($Target.Id)" -ErrorRecord $_
+    }
     return $false
 }
 
@@ -29478,7 +30621,10 @@ function Set-TargetRestoredCore {
                 $startIt = if ($Original.ContainsKey("running")) { "$($Original.running)" -eq "1" } else { $mode -eq "Automatic" }
                 $delayed = ($mode -eq "Automatic" -and "$($Original.delayed)" -eq "1")
             }
-            if ((Get-ServiceStartTypeEffective $o) -ne $mode) { Set-ServiceStartMode -Name $o.Name -Mode $mode }
+            $startNow = Get-ServiceStartTypeEffective $o
+            # Neither switched nor started without knowing how it is set now: the error keeps its note
+            if ($Script:LastServiceReadFailed) { throw "ZeroHook couldn't read how this service is set, so it left it as it is and kept its note. Try again in a moment." }
+            if ($startNow -ne $mode) { Set-ServiceStartMode -Name $o.Name -Mode $mode }
             if ($delayed) { Set-ServiceDelayedStart -Name $o.Name }
             if ($startIt) { Start-ServiceQuick -Name $o.Name }
             return $true
@@ -29486,15 +30632,30 @@ function Set-TargetRestoredCore {
         "RUN" {
             if ($o.PSObject.Properties['AppxStatePath'] -and $o.AppxStatePath) {
                 Assert-UserRegPathSafe -Path $o.AppxStatePath
-                if (-not (Test-Path -LiteralPath $o.AppxStatePath)) { return $false }
+                try {
+                    $appxChk = Get-Item -LiteralPath $o.AppxStatePath -ErrorAction Stop
+                    if ($appxChk -is [Microsoft.Win32.RegistryKey]) { $appxChk.Close() }
+                } catch [System.Management.Automation.ItemNotFoundException] {
+                    return $false
+                }
                 Set-ItemProperty -LiteralPath $o.AppxStatePath -Name "State" -Value 2 -Type DWord
                 return $true
             }
             Assert-UserRegPathSafe -Path $o.ApprovedPath
-            if (-not (Test-Path -LiteralPath $o.ApprovedPath)) { return $false }
+            try {
+                $appChk = Get-Item -LiteralPath $o.ApprovedPath -ErrorAction Stop
+                if ($appChk -is [Microsoft.Win32.RegistryKey]) { $appChk.Close() }
+            } catch [System.Management.Automation.ItemNotFoundException] {
+                return $false
+            }
             if ($Original -and "$($Original.approved)" -eq "absent") {
                 # Windows had no on/off value for this entry before ZeroHook, which means on: ZeroHook's value is taken out again
-                $curProp = Get-ItemProperty -LiteralPath $o.ApprovedPath -Name $o.Name -ErrorAction SilentlyContinue
+                $curProp = $null
+                try {
+                    $curProp = Get-ItemProperty -LiteralPath $o.ApprovedPath -Name $o.Name -ErrorAction Stop
+                } catch [System.Management.Automation.PSArgumentException], [System.Management.Automation.ItemNotFoundException] {
+                    $curProp = $null
+                }
                 if ($null -eq $curProp) { return $false }
                 Remove-ItemProperty -LiteralPath $o.ApprovedPath -Name $o.Name -ErrorAction Stop
                 return $true
@@ -29639,6 +30800,26 @@ function Test-FirstBlockOfItem {
     return $isNew
 }
 
+# An item whose state can't be read isn't blocked (Set-TargetBlocked). Auto-Run can meet the same one at every sign-in, so only the
+# first run says it: with a line in the change journal, and as an error of that run, which the window names at its next start
+# (Show-AutoRunFailedNotice). While it stays like that, later runs only have it in the log. One that could be read in between is new
+# again. Kept per account, as two accounts' runs can use the same settings file. -Items: what this run met, an item's Id with its
+# text for the journal. Returns the texts of the new ones.
+function Update-AutoRunUnreadItems {
+    param([hashtable]$Items)
+    $sid = "$($Script:UserContext.Sid)"
+    $name = if ($sid -match '^S-1-(5-21|12-1)(-\d+)+$') { "AutoRunUnreadItems_$sid" } else { "AutoRunUnreadItems" }
+    $s = Read-ZeroHookSettings
+    $was = @(if ($s -and $s.PSObject.Properties[$name]) { $s.$name | Where-Object { $_ } })
+    $now = @($Items.Keys | Sort-Object)
+    if ($was.Count -eq 0 -and $now.Count -eq 0) { return }
+    foreach ($id in $now) { if ($was -notcontains $id) { $Items[$id] } }
+    if (($was -join "`n") -eq ($now -join "`n")) { return }
+    # When it can't be saved, the next run says it once more
+    try { Save-ZeroHookSetting -Name $name -Value $now }
+    catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Remember which items couldn't be read" -Target $name -ErrorRecord $_ }
+}
+
 # Every block and restore goes through these two, so the change journal records each real change and the undo
 # record notes how an item was before ZeroHook's first change to it. Re-applying a block that was already in place
 # is not a change, and neither are the scheduled tasks Windows turns back on at every sign-in or settings a Windows
@@ -29663,6 +30844,8 @@ function Set-TargetBlocked {
     # gets the state from before, and the window says how many items it was (Invoke-UiAction). Restore switches such an
     # item on the standard way. A note that only can't be written now waits and counts all the same (Save-UndoEntries).
     $undoMissed = $false
+    # Set when the record works, but how the item is now can't be read: then it isn't blocked (see below)
+    $undoUnread = $false
     $undoMissedState = ""
     $changes = (-not $Target.IsBlocked)
     if (-not $changes -and $Target.Kind -eq "SVC") {
@@ -29672,14 +30855,20 @@ function Set-TargetBlocked {
         try { $undoPairs = @(Get-TargetUndoPairs -Target $Target) }
         catch {
             $undoMissed = $true
+            $undoUnread = $true
             Write-DiagnosticSkip -Source "UNDO" -Context "Read an item before blocking it" -Target "$($Target.Id)" -ErrorRecord $_
         }
+        # (See Remove-UndoEntriesIfUnchanged)
+        if ($Script:UndoRecordReadFailed) { foreach ($up in $undoPairs) { if ($up) { $up | Add-Member -NotePropertyName Unsure -NotePropertyValue $true -Force } } }
         # Startup shortcuts need no note (only ZeroHook moves one to its backup folder)
         if ($Target.Kind -ne "SHORTCUT") {
             try {
                 if (-not (Test-UndoRecordAvailable) -and -not $Script:UndoRecordReadFailed) {
                     $undoMissed = $true
+                    $Script:LastGameBarReadFailed = $false
+                    $Script:LastTargetStateReadFailed = $false
                     $undoMissedState = if ($Target.Kind -eq "GAMEBAR") { Get-GameBarStateText } else { Get-TargetStateText -Target $Target }
+                    if (($Target.Kind -eq "GAMEBAR" -and $Script:LastGameBarReadFailed) -or ($Target.Kind -ne "GAMEBAR" -and $Script:LastTargetStateReadFailed)) { $undoMissedState = "" }
                 }
             } catch { $undoMissed = $true }
         }
@@ -29702,12 +30891,18 @@ function Set-TargetBlocked {
         if (($undoMissed -or $undoWaits) -and -not $undoMissedState) { $undoMissedState = (@($undoPairs | ForEach-Object { if ($_.PSObject.Properties['Read'] -and $_.Read) { "$($_.Read)" } else { "$($_.State)" } }) -join " / ") }
     }
     try {
+        # Blocked without a note, it would count as an item that was off before ZeroHook, and Restore would leave it off for good. The
+        # error has an id of its own, by which the callers show this sentence as it is and Auto-Run says it only once
+        if ($undoUnread -and ($Script:UndoRecordReadFailed -or (Test-UndoRecordAvailable))) {
+            throw (New-Object System.Management.Automation.ErrorRecord((New-Object System.InvalidOperationException "left as it is, because ZeroHook couldn't read how it is set now, and without that Restore couldn't put it back. Try again in a moment."), "ZhStateUnread", "ReadError", $null))
+        }
         if (-not $offAlready) { Set-TargetBlockedCore -Target $Target }
     } catch {
         $blockError = $_
         if ($undoPairs.Count) { Remove-UndoEntriesIfUnchanged -Target $Target -Pairs $undoPairs }
         if ($null -ne $Script:ItemOutcomes) { Set-ItemOutcome -Target $Target -State $(if (Test-ProtectedSettingError $blockError) { "protected" } else { "failed" }) -ErrorRecord $blockError }
-        if (-not (Test-ProtectedSettingError $blockError)) { Add-ChangeJournalLine -Text "FAILED TO BLOCK | $(Get-ChangeJournalItemText $Target) | $($blockError.Exception.Message)" }
+        # (Auto-Run can meet an item it can't read at every sign-in: it writes that line itself, once, see Update-AutoRunUnreadItems)
+        if (-not (Test-ProtectedSettingError $blockError) -and -not ($AutoBlock -and "$($blockError.FullyQualifiedErrorId)" -like "ZhStateUnread*")) { Add-ChangeJournalLine -Text "FAILED TO BLOCK | $(Get-ChangeJournalItemText $Target) | $($blockError.Exception.Message)" }
         throw
     }
     if ($null -ne $Script:ItemOutcomes) { Set-ItemOutcome -Target $Target -State "blocked" }
@@ -29736,6 +30931,63 @@ function Set-TargetBlocked {
     }
 }
 
+# Preserves a pre-1.3.2 combined Game DVR undo record's button=/legacy note under reg|gamebarcontrollerbutton|<sid>
+# before removing gamebar|xbox|<sid>, so restoring Game DVR never discards an un-restored controller-button preference.
+function Remove-GameBarUndoEntry {
+    param([string]$GameBarKey, [string]$Hive = $UserRegRoot)
+    if (-not $GameBarKey) { return }
+    $map = Get-UndoRecordMap
+    # Not readable now: the line that lets go of the note waits, as for every other kind (Remove-UndoEntry)
+    if ($Script:UndoRecordReadFailed) {
+        # (A note of an early version can hold the controller's button as well, which nobody can see now: while that one is off, the
+        # note stays, and the next Restore Everything sorts it out)
+        $btnNow = Get-RegistryValueFast -Path "$Hive\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled"
+        if (-not $Script:LastRegistryReadFailed -and "$btnNow" -ne "0") { Remove-UndoEntry -Key $GameBarKey }
+        return
+    }
+    if (-not $map.ContainsKey($GameBarKey)) { return }
+    if ($GameBarKey -match '^gamebar\|xbox\|(.+)$') {
+        $sid = $Matches[1]
+        $btnKey = "reg|gamebarcontrollerbutton|$sid"
+        $gbText = "$($map[$GameBarKey])"
+        $btnState = ""
+        if ($gbText -eq "legacy") {
+            $btnState = "legacy"
+        } else {
+            $parsed = ConvertFrom-UndoState $gbText
+            if ($parsed -and $parsed.ContainsKey("button")) {
+                $bv = "$($parsed['button'])"
+                if ($bv -eq "absent") { $btnState = "value=absent" }
+                elseif ($bv -match '^\d{1,9}$' -and [int]$bv -ne 0) { $btnState = "value=$bv" }
+            }
+        }
+        if ($btnState -and -not $map.ContainsKey($btnKey)) {
+            $btnPath = "$Hive\Software\Microsoft\GameBar"
+            $curBtn = $null
+            $btnPresent = $false
+            try {
+                Assert-UserRegPathSafe -Path $btnPath
+                $curObj = Get-ItemProperty -LiteralPath $btnPath -Name "UseNexusForGameBarEnabled" -ErrorAction Stop
+                if ($null -ne $curObj -and $curObj.PSObject.Properties['UseNexusForGameBarEnabled']) {
+                    $curBtn = $curObj.UseNexusForGameBarEnabled
+                    $btnPresent = $true
+                }
+            } catch [System.Management.Automation.PSArgumentException], [System.Management.Automation.ItemNotFoundException] {
+                $btnPresent = $false
+            } catch {
+                Write-DiagnosticSkip -Source "UNDO" -Context "Read controller button before removing Game DVR note" -Target $btnKey -ErrorRecord $_
+                return
+            }
+            if ($btnPresent -and "$curBtn" -eq "0") {
+                $when = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture)
+                [void](Add-UndoRecordLines -MayWait -Lines @("S`t$btnKey`t$btnState`t$when`t$AppVersion", "D`t$GameBarKey`t$when"))
+                return
+            }
+        }
+    }
+    Remove-UndoEntry -Key $GameBarKey
+}
+
 # Puts the item back the way the undo record has it; with nothing noted there (or only that an earlier version
 # blocked it), switches it on. Returns $true if something was written. Throws on failure.
 function Set-TargetRestored {
@@ -29760,7 +31012,7 @@ function Set-TargetRestored {
         try {
             if ($Target.Kind -eq "GAMEBAR") {
                 foreach ($hive in @(Get-UserHiveRoots)) {
-                    Remove-UndoEntry -Key (Get-UndoKey -Target $Target -Hive $hive)
+                    Remove-GameBarUndoEntry -GameBarKey (Get-UndoKey -Target $Target -Hive $hive) -Hive $hive
                 }
             } else {
                 $exactUndoKey = Get-UndoKey -Target $Target
@@ -29925,26 +31177,34 @@ function Repair-OldStartupValues {
 # Takes back, once, what a Windows tweak that is no longer offered switched on ($RetiredWindowsPolicyItems): only where
 # the undo record says ZeroHook did it, and only that tweak's own entry. Runs before the launch scan, which is when the
 # launch adds a new Windows account to the record, so a record this account isn't in yet waits for the next launch.
-# Returns the activity log's line for each tweak taken back. Throws when a setting can't be written: the record keeps
-# the item then, and the next launch tries again.
+# Returns the activity log's line for each tweak taken back. Throws when a setting can't be written and none was taken back:
+# the record keeps the item then, and the next launch tries again.
 function Remove-RetiredWindowsTweaks {
     $lines = [System.Collections.Generic.List[string]]::new()
     if (-not (Test-Path -LiteralPath $UndoRecordFile -PathType Leaf) -or -not (Test-UndoAccountKnown) -or $Script:UndoRecordReadFailed) { return @() }
     $map = Get-UndoRecordMap
+    $firstErr = $null
     foreach ($item in @($RetiredWindowsPolicyItems)) {
         $target = New-BlockTarget -Id "REG|$($item.Id)" -Kind "REG" -App $item.App -DetailText "[Windows tweak] $($item.Name)" -LogName $item.Name -IsBlocked $true -RawObject $item -ExcludedIds @()
         if (-not $map.ContainsKey((Get-UndoKey -Target $target))) { continue }
-        $what = if ($item.Category -like "TWEAK_*") { "a Windows tweak" } else { "a part of Windows extras" }
+        $what = if ($item.Category -like "TWEAK_*") { "a Windows tweak" } elseif ($item.Category -eq "STEAMWEBHELPER") { "part of Steam web helper" } else { "a part of Windows extras" }
         $did = if ($item.Type -eq "MultiAdd") { "$($item.Value) taken out of $($item.ValueName)" } else { "$($item.ValueName) is as it was before ZeroHook" }
         # Takes out only this entry (the rest of the list stays), says RESTORED in the change journal and lets the record
         # go of the item; when the entry is gone already (taken out outside ZeroHook), only the record lets go
-        if (Set-TargetRestored -Target $target) {
-            Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "Took back '$($item.Name)', $what this version no longer offers: $did."
-            [void]$lines.Add([string]$item.Message)
-        } else {
-            Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "'$($item.Name)', $what this version no longer offers, was already undone; the undo record lets go of it."
+        try {
+            if (Set-TargetRestored -Target $target) {
+                Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "Took back '$($item.Name)', $what this version no longer offers: $did."
+                [void]$lines.Add([string]$item.Message)
+            } else {
+                Write-DiagnosticLog -Level "INFO" -Source "POLICY" -Message "'$($item.Name)', $what this version no longer offers, was already undone; the undo record lets go of it."
+            }
+        } catch {
+            if (-not $firstErr) { $firstErr = $_ }
+            Write-DiagnosticSkip -Source "POLICY" -Context "Take back retired setting" -Target "$($item.Id)" -ErrorRecord $_
         }
     }
+    # Thrown only when there is nothing to say: the others are taken back and their notes are gone, so their lines would never come
+    if ($firstErr -and $lines.Count -eq 0) { throw $firstErr }
     return $lines.ToArray()
 }
 
@@ -30112,6 +31372,37 @@ function Restore-UnlistedVulkanLayers {
     return $restored
 }
 
+# The notes of items that are in no list now because Windows refuses to read the registry key they are in: startup entries, Vulkan
+# layers and a network adapter's power saving. Restore Everything says it, or it would end as complete without them. Not those of
+# another account.
+function Get-UnreadNotedItems {
+    $refused = @{}
+    foreach ($k in @((Get-UndoRecordMap).Keys | ForEach-Object { "$_" } | Sort-Object)) {
+        $path = ""; $name = ""; $more = @()
+        if ($k -match '^(?:run|vulkan)\|(hk[a-z_]+:?\\[^|]+)\|(.+)$') {
+            $path = $Matches[1]; $entry = $Matches[2]; $name = $entry.Substring($entry.LastIndexOf('\') + 1)
+            # A Store app's entry has the name ZeroHook shows ("Xbox app (Store app startup task ...)"). What Windows can refuse is the key of
+            # its package below that one, or of the task in it
+            if ($path.EndsWith('\systemappdata', [System.StringComparison]::OrdinalIgnoreCase) -and $entry -match '^(.+) \(store app startup task (.+)\)$') {
+                $storeApps = @($PackagedStartupApps | Where-Object { $_.Name -ieq $Matches[1] }); $taskName = $Matches[2]
+                if ($storeApps.Count) { $name = [string]$storeApps[0].Name }
+                foreach ($pkg in @(Get-RegistrySubKeyNamesFast -Path $path)) {
+                    if (@($storeApps | Where-Object { "$pkg".StartsWith($_.Prefix, [System.StringComparison]::OrdinalIgnoreCase) }).Count) { $more += "$path\$pkg", "$path\$pkg\$taskName" }
+                }
+            }
+        }
+        elseif ($k -match '^reg\|tweaknicpower_(\d{4})$') { $path = "$NicNetClassRoot\$($Matches[1])"; $name = "a network adapter's power saving" }
+        if (-not $path -or ($path -match '^hku:\\(s-1-[\d-]+)' -and $Matches[1] -ne (Get-UndoUserSid))) { continue }
+        foreach ($p in @($path) + $more) {
+            if (-not $refused.ContainsKey($p)) {
+                [void](Test-RegistryKeyExistsFast -Path $p)
+                $refused[$p] = [bool]$Script:LastRegistryKeyCheckFailed
+            }
+            if ($refused[$p]) { [PSCustomObject]@{ Key = $k; Name = $name }; break }
+        }
+    }
+}
+
 # Files in the folders of Ubisoft Connect that the DLL search leaves out (its games, for one), which the launcher relaunch
 # run blocked up to 1.4.6 because a game's own file had the overlay's name. They are in no list, so Restore Everything asks
 # here. Only files with a note in the undo record.
@@ -30183,8 +31474,11 @@ function Restore-ArmouryCrateSeKept {
 function Get-RetiredPolicyTargets {
     foreach ($item in $RetiredWindowsPolicyItems) {
         $cur = Get-RegistryValueFast -Path $item.Path -Name $item.ValueName
+        $readFailed = [bool]$Script:LastRegistryReadFailed
         $isOff = if ($item.Type -eq "MultiAdd") { @($cur) -contains $item.Value } else { $cur -is [int] -and $cur -eq [int]$item.Value }
-        New-BlockTarget -Id "REG|$($item.Id)" -Kind "REG" -App $item.App -DetailText "[Windows setting] $($item.Name)" -LogName $item.Name -IsBlocked ([bool]$isOff) -RawObject $item -ExcludedIds @()
+        $t = New-BlockTarget -Id "REG|$($item.Id)" -Kind "REG" -App $item.App -DetailText "[Windows setting] $($item.Name)" -LogName $item.Name -IsBlocked ([bool]$isOff) -RawObject $item -ExcludedIds @()
+        Add-Member -InputObject $t -NotePropertyName ReadFailed -NotePropertyValue $readFailed -Force
+        $t
     }
 }
 
@@ -30217,7 +31511,7 @@ function Get-UnlistedStartupTargets {
     $recorded = @(if (Test-UndoRecordAvailable) { (Get-UndoRecordMap).Keys | ForEach-Object { "$_" } })
 
     # Only with a note: the same value without one is the user's own, or their company's
-    if (@($RetiredWindowsPolicyItems | Where-Object { $_ -and $recorded -contains "reg|$($_.Id)" }).Count -gt 0) {
+    if (@($RetiredWindowsPolicyItems | Where-Object { $rp = $_; $rp -and ($recorded -contains "reg|$($rp.Id)" -or @($recorded | Where-Object { $_ -like "reg|$($rp.Id)|*" }).Count -gt 0) }).Count -gt 0) {
         foreach ($t in @(Get-RetiredPolicyTargets)) { if ($recorded -contains (Get-UndoKey -Target $t) -and $seen.Add([string]$t.Id)) { [void]$targets.Add($t) } }
     }
 
@@ -30240,11 +31534,12 @@ function Get-UnlistedStartupTargets {
                     $command = [string]$runKey.GetValue($name, "")
                     if (Test-ArmouryCrateSeKept -Kind "RUN" -Item ([PSCustomObject]@{ Name = $name; Command = $command })) { continue }
                     $approved = Get-RegistryValueFast -Path $loc.Approved -Name $name
+                    $appReadFailed = [bool]$Script:LastRegistryReadFailed
                     # Only ZeroHook's own "off" counts. Windows' has the time in it: then the user switched the entry off later, it
                     # stays off, and only the note goes.
                     $off = ($null -ne $approved -and @($approved).Count -ge 1 -and @($approved)[0] -is [byte] -and
                         [BitConverter]::ToString([byte[]]@($approved)) -eq "03-00-00-00-00-00-00-00-00-00-00-00")
-                    $item = [PSCustomObject]@{ Name = $name; Command = $command; RunPath = $loc.Run; ApprovedPath = $loc.Approved; IsDisabled = $off }
+                    $item = [PSCustomObject]@{ Name = $name; Command = $command; RunPath = $loc.Run; ApprovedPath = $loc.Approved; IsDisabled = $off; ReadFailed = $appReadFailed }
                     if ($seen.Add($id)) {
                         [void]$targets.Add((New-BlockTarget -Id $id -Kind "RUN" -App (Get-AppGroupName "$name $(Get-StartupMatchCommand $command)") `
                             -DetailText "[Startup Run] $name" -LogName $name -IsBlocked $off -RawObject $item -ExcludedIds @()))
@@ -30294,8 +31589,18 @@ function Restore-UnlistedStartupItems {
     $restored = 0
     # How many items could not be put back in this call, for the sign-in run's result (see the -AutoBlock branch)
     $Script:LastStartupPutBackFailed = 0
+    $Script:LastStartupPutBackFailedIds = [System.Collections.Generic.List[string]]::new()
+    $Script:LastStartupPutBackReadFailedIds = [System.Collections.Generic.List[string]]::new()
     foreach ($t in @(Get-UnlistedStartupTargets)) {
         if (-not $t.IsBlocked) {
+            $tReadFailed = [bool](($t.PSObject.Properties['ReadFailed'] -and $t.ReadFailed) -or ($t.RawObject -and $t.RawObject.PSObject.Properties['ReadFailed'] -and $t.RawObject.ReadFailed))
+            if ($tReadFailed) {
+                $Script:LastStartupPutBackFailed++
+                [void]$Script:LastStartupPutBackReadFailedIds.Add("$($t.Id)")
+                Write-DiagnosticLog -Level "WARN" -Source "STARTUP" -Message "Kept undo entry because current state couldn't be read: $($t.Kind) | $($t.LogName)"
+                if (-not $Quiet) { Add-Log -Badge "[NOT CHECKED][$($t.App)] " -Message "$($t.LogName) - current state couldn't be read, so its undo note was kept. $(if ($AlsoWithoutRecord) { 'Run Restore Everything again.' } else { 'ZeroHook looks at it again later.' })" -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag }
+                continue
+            }
             if (Test-UndoRecordAvailable) { Remove-UndoEntry -Key (Get-UndoKey -Target $t) }
             continue
         }
@@ -30313,6 +31618,7 @@ function Restore-UnlistedStartupItems {
             }
         } catch {
             $Script:LastStartupPutBackFailed++
+            [void]$Script:LastStartupPutBackFailedIds.Add("$($t.Id)")
             $errCtx = Write-DiagnosticError -Source "STARTUP" -Context "Put back $($t.Kind)" -Target $t.Id -ErrorRecord $_
             if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][$($t.App)] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
         }
@@ -30327,6 +31633,7 @@ function Restore-UnlistedStartupItems {
 # Everything only: until then the entry is still meant to stay off.
 function Restore-GoneStartupEntries {
     $restored = 0
+    $Script:LastGoneStartupFailed = 0
     if (-not (Test-UndoRecordAvailable)) { return 0 }
     $map = Get-UndoRecordMap
     $notes = @($map.Keys | ForEach-Object { "$_" } | Where-Object { $_.StartsWith("run|") -and "$($map[$_])" -in @("approved=absent", "approved=enabled", "legacy") })
@@ -30339,16 +31646,34 @@ function Restore-GoneStartupEntries {
         # Without the Run key nobody can tell what is gone: an account that isn't signed in, for one
         $runKey = Get-Item -LiteralPath $loc.Run -ErrorAction SilentlyContinue
         if (-not $runKey) { continue }
-        $there = @{}; $marks = @{}
+        $there = @{}; $marks = @{}; $unreadableMarks = @{}
         try { foreach ($name in @($runKey.GetValueNames())) { if ($name) { $there[(& $keyOf $name)] = $true } } }
         finally { $runKey.Close() }
-        $markKey = Get-Item -LiteralPath $loc.Approved -ErrorAction SilentlyContinue
+        $markKey = $null
+        try {
+            $markKey = Get-Item -LiteralPath $loc.Approved -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            $markKey = $null
+        } catch {
+            $Script:LastGoneStartupFailed++
+            Write-DiagnosticSkip -Source "STARTUP" -Context "Read StartupApproved for gone entries" -Target $loc.Approved -ErrorRecord $_
+            continue
+        }
         if ($markKey) {
-            try { foreach ($name in @($markKey.GetValueNames())) { if ($name) { $marks[(& $keyOf $name)] = [PSCustomObject]@{ Name = $name; Value = $markKey.GetValue($name) } } } }
-            finally { $markKey.Close() }
+            try {
+                foreach ($name in @($markKey.GetValueNames())) {
+                    if (-not $name) { continue }
+                    try {
+                        $marks[(& $keyOf $name)] = [PSCustomObject]@{ Name = $name; Value = $markKey.GetValue($name) }
+                    } catch {
+                        $unreadableMarks[(& $keyOf $name)] = $true
+                    }
+                }
+            } finally { $markKey.Close() }
         }
         foreach ($k in $mine) {
             if ($there.ContainsKey($k)) { continue }
+            if ($unreadableMarks.ContainsKey($k)) { $Script:LastGoneStartupFailed++; continue }
             $mark = $marks[$k]
             if ($mark -and -not ($mark.Value -is [byte[]] -and $mark.Value.Length -gt 0)) { continue }
             # Nothing there, or switched on since: nothing to put back
@@ -30387,7 +31712,10 @@ function Restore-LocalGpoLeftovers {
         if (-not ($item.PSObject.Properties['UseGpoFallback'] -and $item.UseGpoFallback)) { continue }
         try {
             if ($staleIds -notcontains "REG|$($item.Id)" -and -not (Test-LocalGpoEntryLeft -Id $item.Id)) { continue }
-            if ("$(Get-RegistryValueFast -Path $item.Path -Name $item.ValueName)" -eq "$($item.Value)") { continue }
+            $Script:LastRegistryReadFailed = $false
+            $curGpoVal = Get-RegistryValueFast -Path $item.Path -Name $item.ValueName
+            if ($Script:LastRegistryReadFailed) { throw "Could not read $($item.Path)\$($item.ValueName)." }
+            if ("$curGpoVal" -eq "$($item.Value)") { continue }
             $oldArg = @{}
             if ($item.PSObject.Properties['OldValue'] -and (Test-OldPolicyNumber -Item $item -Value (Get-LocalGpoDword -Path $item.Path -Name $item.ValueName))) { $oldArg.Old = $true }
             if (Remove-LocalGpoEntry -Item $item @oldArg) {
@@ -30729,12 +32057,17 @@ function Update-ManagedDefenderExclusion {
 
 function Format-DefenderOperationError {
     param($ErrorRecord)
-    $msg = if ($ErrorRecord -and $ErrorRecord.Exception) { [string]$ErrorRecord.Exception.Message } else { "Unknown Windows Defender error." }
-    if ($msg -match '0x80070005|Access is denied|UnauthorizedAccess') {
+    $msg = if ($ErrorRecord -and $ErrorRecord.Exception) { ([string]$ErrorRecord.Exception.Message).Trim() } else { "Unknown Windows Defender error." }
+    # Windows translates the sentence, and often the number is only in the error's id ("HRESULT 0x80041010,Get-MpPreference")
+    $said = "$msg $($ErrorRecord.FullyQualifiedErrorId)"
+    if ($said -match '0x80070005|Access is denied|UnauthorizedAccess') {
         return "Windows Defender refused access. Tamper Protection, a policy on this PC or another antivirus may be blocking it ($msg)."
     }
-    if ($msg -match '0x800106ba|0x80070422|service.*stopped|WinDefend|not running') {
+    if ($said -match '0x800106ba|0x80070422|service.*stopped|WinDefend|not running') {
         return "Windows Defender isn't running, possibly because another antivirus is active ($msg)."
+    }
+    if ($said -match '0x80041010|0x8004100e|Invalid class|Invalid namespace|WBEM_E_INVALID_CLASS|WBEM_E_INVALID_NAMESPACE') {
+        return "Windows Defender's WMI provider registration looks damaged or missing on this PC (read-only check; Defender may still be running or replaced by another antivirus) ($msg)."
     }
     return $msg
 }
@@ -34187,6 +35520,8 @@ function Invoke-LauncherReapply {
     Enter-AutoRunLock
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $stats = @{ DllBlocked = 0; VkReapplied = 0; TasksDisabled = 0; AlreadyOff = 0; Excluded = 0; LeftAlone = 0; Errors = 0 }
+    # What this run has blocked with a note of its own, and how it was: see the end
+    $blockedNow = [System.Collections.Generic.List[object]]::new()
     try {
         if ($Script:RunsAsSystem -and $Script:LauncherReapplyActiveHasTask -eq $false) {
             Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "Skipped launcher relaunch re-apply: active Windows account does not have ZeroHook Auto-Run enabled." -ForceTrim
@@ -34250,6 +35585,7 @@ function Invoke-LauncherReapply {
                 if ($Script:RunningAutoRunTaskName -and (Test-AutoRunTaskRemoved)) { return }
                 $dllNoted = & $recordUndo $dllUndoKey "deny=0"
                 [void](Invoke-DllDenyAclHandle -Path $FullPath -Apply)
+                if ($dllNoted) { [void]$blockedNow.Add([PSCustomObject]@{ Key = $dllUndoKey; Kind = "DLL"; Path = $FullPath }) }
                 $stats.DllBlocked++
                 Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "[BLOCKED] DLL | $AppLabel | $(Hide-Username $FullPath) (was active after launcher start)"
                 Add-ChangeJournalLine -Text "BLOCKED | DLL | $AppLabel | $(Hide-Username $FullPath)"
@@ -34397,6 +35733,7 @@ function Invoke-LauncherReapply {
                             if (-not $wKey) { throw "Registry key could not be opened for writing." }
                             $vkNoted = & $recordUndo $vkUndoKey "value=$(ConvertTo-UndoNumber $curVal '0')"
                             $wKey.SetValue($valName, [int]1, [Microsoft.Win32.RegistryValueKind]::DWord)
+                            if ($vkNoted) { [void]$blockedNow.Add([PSCustomObject]@{ Key = $vkUndoKey; Kind = "VULKAN"; Path = "$vkKey\$valName"; Hive = $vkSpec.Hive; Sub = $vkSpec.Sub; Name = $valName; Was = $curVal }) }
                             $stats.VkReapplied++
                             Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "[RE-APPLIED] VULKAN | $appLabel | $leaf (was $curVal -> 1)"
                             Add-ChangeJournalLine -Text "BLOCKED | VULKAN | $appLabel | $(Hide-Username $valName)"
@@ -34430,6 +35767,7 @@ function Invoke-LauncherReapply {
                     try {
                         $taskNoted = & $recordUndo $taskUndoKey "enabled=1"
                         Disable-ScheduledTask -TaskName $uTask.TaskName -TaskPath $uTask.TaskPath -ErrorAction Stop | Out-Null
+                        if ($taskNoted) { [void]$blockedNow.Add([PSCustomObject]@{ Key = $taskUndoKey; Kind = "TASK"; Path = $uFull; Task = $uTask }) }
                         $stats.TasksDisabled++
                         Write-DiagnosticLog -Level "INFO" -Source "LAUNCHERREAPPLY" -Message "[RE-APPLIED] TASK | BACKGROUND UPDATERS | $uFull (re-enabled on Ubisoft launch)"
                         Add-ChangeJournalLine -Text "BLOCKED | TASK | BACKGROUND UPDATERS | $uFull"
@@ -34462,6 +35800,22 @@ function Invoke-LauncherReapply {
     } finally {
         if ($Script:UndoLinesWaiting.Count) {
             Save-WaitingUndoNotes
+            # A note that still can't be written is lost when this run ends, and Restore Everything would take its item for one that was off
+            # before ZeroHook. Only this run knows how it was, so it goes back, and the next one tries it again (as Auto-Run does it)
+            $stillWaiting = @(Get-WaitingUndoKeys)
+            foreach ($bn in @($blockedNow | Where-Object { $stillWaiting -contains $_.Key })) {
+                try {
+                    if ($bn.Kind -eq "DLL") { [void](Invoke-DllDenyAclHandle -Path $bn.Path) }
+                    elseif ($bn.Kind -eq "TASK") { Enable-ScheduledTask -TaskName $bn.Task.TaskName -TaskPath $bn.Task.TaskPath -ErrorAction Stop | Out-Null }
+                    else {
+                        $bnKey = $bn.Hive.OpenSubKey($bn.Sub, $true)
+                        if (-not $bnKey) { throw "Registry key could not be opened for writing." }
+                        try { $bnKey.SetValue($bn.Name, [int]$bn.Was, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $bnKey.Dispose() }
+                    }
+                    Remove-UndoEntry -Key $bn.Key
+                    Add-ChangeJournalLine -Text "RESTORED | $($bn.Kind) | $(Hide-Username $bn.Path) | as it was before this run, because its note couldn't be written"
+                } catch { [void](Write-DiagnosticError -Source "LAUNCHERREAPPLY" -Context "Put back an item without a note" -Target $bn.Path -ErrorRecord $_) }
+            }
             $notNoted = @(Get-WaitingUndoKeys).Count
             if ($notNoted) { Write-DiagnosticLog -Level "WARN" -Source "UNDO" -Message "The undo record couldn't be written, so $notNoted item(s) this launcher relaunch run blocked have no note of how they were before. Restore Everything takes them for items that were already off before ZeroHook." -ForceTrim }
         }
@@ -37483,6 +38837,8 @@ namespace ZeroHook
         public bool IsTrueGsync;
         public string DeviceName = "";  // the main screen, which these facts are about: \\.\DISPLAY1
         public int MinHz;               // the lowest refresh rate that variable refresh reaches there, while it's on; 0: not clear
+        public bool StateUnknown;       // whether it's on isn't known: not readable, or several monitors that say different things
+        public bool NotAsked;           // two AMD chips with drivers from different releases: AMD's library isn't asked then
     }
 
     public sealed class ProblemDeviceInfo
@@ -37682,7 +39038,16 @@ namespace ZeroHook
 
         static Dictionary<string, List<int[]>> GetPreferredModesByDevice(Dictionary<string, string> connectors)
         {
+            Dictionary<string, int> unusedCounts;
+            bool unusedAll;
+            return GetPreferredModesByDevice(connectors, out unusedCounts, out unusedAll);
+        }
+
+        static Dictionary<string, List<int[]>> GetPreferredModesByDevice(Dictionary<string, string> connectors, out Dictionary<string, int> activePathCounts, out bool allSourcesRead)
+        {
             var map = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
+            activePathCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            allSourcesRead = true;
             try
             {
                 const uint QDC_ONLY_ACTIVE_PATHS = 2;
@@ -37691,15 +39056,15 @@ namespace ZeroHook
                 uint np = 0, nm = 0;
                 for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return map;
+                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) { allSourcesRead = false; return map; }
                     paths = new DISPLAYCONFIG_PATH_INFO[np];
                     var modes = new DISPLAYCONFIG_MODE_INFO[nm];
                     int rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
                     if (rc == 0) break;
                     paths = null;
-                    if (rc != ERROR_INSUFFICIENT_BUFFER) return map;
+                    if (rc != ERROR_INSUFFICIENT_BUFFER) { allSourcesRead = false; return map; }
                 }
-                if (paths == null) return map;
+                if (paths == null) { allSourcesRead = false; return map; }
                 uint srcSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME));
                 uint prefSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE));
                 for (uint i = 0; i < np; i++)
@@ -37709,7 +39074,11 @@ namespace ZeroHook
                     src.header.size = srcSize;
                     src.header.adapterId = paths[i].sourceInfo.adapterId;
                     src.header.id = paths[i].sourceInfo.id;
-                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
+                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) { allSourcesRead = false; continue; }
+
+                    int pCount;
+                    activePathCounts.TryGetValue(src.viewGdiDeviceName, out pCount);
+                    activePathCounts[src.viewGdiDeviceName] = pCount + 1;
 
                     // The same picture on two screens (duplicated): a monitor on a cable counts, not the built-in screen
                     string known;
@@ -40209,33 +41578,75 @@ namespace ZeroHook
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvGetSettDel(IntPtr hSession, IntPtr hProfile, uint settingId, byte[] pSetting);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvEnumValuesDel(uint settingId, ref uint maxValues, byte[] pValues);
 
+        static bool _nvFaulted;
+        static bool _amdFaulted;
+
+        static bool IsPlausiblePtr(IntPtr p)
+        {
+            ulong u = unchecked((ulong)p.ToInt64());
+            return u > 0x10000UL && u < 0x00007FFFFFFF0000UL;
+        }
+
         static T GetNvFn<T>(uint id) where T : class
         {
             IntPtr p = NvQueryInterface(id);
-            return p == IntPtr.Zero ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
+            return !IsPlausiblePtr(p) ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
         }
 
+        internal static void ApplyNvidiaVrrResult(GpuVrrInfo info, bool suppVrr, bool isTrue, bool curVrr, int vrrMode)
+        {
+            info.Detected = true;
+            info.Vendor = "NVIDIA";
+            info.IsTrueGsync = isTrue;
+            info.TechName = isTrue ? "G-SYNC" : "G-SYNC Compatible";
+            info.MonitorSupportsVrr = suppVrr;
+            info.NvVrrMode = vrrMode;
+            info.StateUnknown = curVrr && (vrrMode < 0);
+            info.ActiveOnPrimary = curVrr && (vrrMode > 0);
+        }
+
+        internal static void ApplyAmdVrrResult(GpuVrrInfo info, bool finalSupp, int finalEnState)
+        {
+            info.Detected = true;
+            info.Vendor = "AMD";
+            info.TechName = "FreeSync";
+            info.MonitorSupportsVrr = finalSupp;
+            info.StateUnknown = finalEnState < 0;
+            info.ActiveOnPrimary = finalSupp && (finalEnState > 0);
+        }
+
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void QueryNvidiaVrr(GpuVrrInfo info)
         {
+            if (_nvFaulted) return;
+            bool faulted = false;
+            bool initialized = false;
+            bool sessionCreated = false;
+            IntPtr hSess = IntPtr.Zero;
+            NvUnloadDel nvUnload = null;
+            NvDestroySessDel destroySess = null;
             try
             {
-                NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
-                NvUnloadDel nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
-                NvGetPriDispDel getPri = GetNvFn<NvGetPriDispDel>(0x1E9D8A31u);
-                NvGetMonCapsDel getCaps = GetNvFn<NvGetMonCapsDel>(0x3B05C7E1u);
-                if (nvInit == null || getPri == null || getCaps == null) return;
-                if (nvInit() != 0) return;
-                try
+                do
                 {
+                    NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
+                    nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
+                    NvGetPriDispDel getPri = GetNvFn<NvGetPriDispDel>(0x1E9D8A31u);
+                    NvGetMonCapsDel getCaps = GetNvFn<NvGetMonCapsDel>(0x3B05C7E1u);
+                    if (nvInit == null || getPri == null || getCaps == null) break;
+                    if (nvInit() != 0) break;
+                    initialized = true;
+
                     uint priId = 0;
-                    if (getPri(out priId) != 0 || priId == 0) return;
+                    if (getPri(out priId) != 0 || priId == 0) break;
 
                     byte[] cbuf = new byte[68];
                     BitConverter.GetBytes((uint)(68u | (1u << 16))).CopyTo(cbuf, 0);
                     BitConverter.GetBytes((ushort)68).CopyTo(cbuf, 4);
                     BitConverter.GetBytes((uint)0x1002u).CopyTo(cbuf, 8); // NV_MONITOR_CAPS_TYPE_GENERIC
-                    if (getCaps(priId, cbuf) != 0 || (cbuf[16] & 0x01) == 0) return;
+                    if (getCaps(priId, cbuf) != 0 || (cbuf[16] & 0x01) == 0) break;
 
                     byte flags = cbuf[17];
                     bool suppVrr = (flags & 0x01) != 0;
@@ -40246,57 +41657,65 @@ namespace ZeroHook
                     if (curVrr)
                     {
                         NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
-                        NvDestroySessDel destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
+                        destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
                         NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
                         NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
                         NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
                         if (createSess != null && destroySess != null && loadSett != null && getBase != null && getSett != null)
                         {
-                            IntPtr hSess = IntPtr.Zero;
                             if (createSess(out hSess) == 0 && hSess != IntPtr.Zero)
                             {
-                                try
+                                sessionCreated = true;
+                                IntPtr hProf = IntPtr.Zero;
+                                if (loadSett(hSess) == 0 && getBase(hSess, out hProf) == 0 && hProf != IntPtr.Zero)
                                 {
-                                    IntPtr hProf = IntPtr.Zero;
-                                    if (loadSett(hSess) == 0 && getBase(hSess, out hProf) == 0 && hProf != IntPtr.Zero)
+                                    // Nobody has set it: the driver's default counts (NVIDIA switches G-SYNC on by itself for the
+                                    // monitors that it has checked). The second setting only counts when somebody has set that one.
+                                    NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
+                                    bool isDefault, askedIsDefault;
+                                    uint? mode = ReadNvSetting(getSett, getValues, hSess, hProf, 0x1194F158u, out isDefault); // VRR_MODE_ID
+                                    if (mode == null || isDefault)
                                     {
-                                        byte[] sbuf = new byte[12320];
-                                        BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0); // NVDRS_SETTING_VER1
-                                        int rG = getSett(hSess, hProf, 0x1194F158u, sbuf); // VRR_MODE_ID
-                                        if (rG != 0)
-                                        {
-                                            Array.Clear(sbuf, 0, sbuf.Length);
-                                            BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0);
-                                            rG = getSett(hSess, hProf, 0x1094F1F7u, sbuf); // VRRREQUESTSTATE_ID
-                                        }
-                                        if (rG == 0)
-                                        {
-                                            vrrMode = (int)BitConverter.ToUInt32(sbuf, 8220);
-                                        }
+                                        uint? asked = ReadNvSetting(getSett, getValues, hSess, hProf, 0x1094F1F7u, out askedIsDefault); // VRRREQUESTSTATE_ID
+                                        if (asked != null && !askedIsDefault) mode = asked;
                                     }
-                                }
-                                finally
-                                {
-                                    destroySess(hSess);
+                                    if (mode != null && mode.Value <= 0x7FFFFFFFu) vrrMode = (int)mode.Value;
                                 }
                             }
                         }
                     }
 
-                    info.Detected = true;
-                    info.Vendor = "NVIDIA";
-                    info.IsTrueGsync = isTrue;
-                    info.TechName = isTrue ? "G-SYNC" : "G-SYNC Compatible";
-                    info.MonitorSupportsVrr = suppVrr;
-                    info.NvVrrMode = vrrMode;
-                    info.ActiveOnPrimary = curVrr && (vrrMode != 0);
-                }
-                finally
+                    ApplyNvidiaVrrResult(info, suppVrr, isTrue, curVrr, vrrMode);
+                } while (false);
+            }
+            catch (AccessViolationException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch (SEHException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+
+            if (!faulted)
+            {
+                try
                 {
-                    if (nvUnload != null) nvUnload();
+                    if (sessionCreated && hSess != IntPtr.Zero && destroySess != null) destroySess(hSess);
+                    if (initialized && nvUnload != null) nvUnload();
+                }
+                catch
+                {
+                    _nvFaulted = true;
                 }
             }
-            catch { }
         }
 
         // One of the driver's settings: the number it has now, and whether that is the driver's own default. The driver is
@@ -40307,7 +41726,11 @@ namespace ZeroHook
             byte[] sbuf = new byte[12320];
             BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0); // NVDRS_SETTING_VER1
             int rc = getSett(hSess, hProf, id, sbuf);
-            if (rc == 0) return BitConverter.ToUInt32(sbuf, 8220);
+            if (rc == 0)
+            {
+                isDefault = BitConverter.ToUInt32(sbuf, 4112) != 0; // isCurrentPredefined: NVIDIA's own number for the profile
+                return BitConverter.ToUInt32(sbuf, 8220);
+            }
             if (rc != -160 || getValues == null) return null; // NVAPI_SETTING_NOT_FOUND: nobody changed it
             byte[] vbuf = new byte[12 + 101 * 4100]; // NVDRS_SETTING_VALUES: three numbers, the default, 100 values
             BitConverter.GetBytes((uint)vbuf.Length | 0x10000u).CopyTo(vbuf, 0);
@@ -40317,52 +41740,78 @@ namespace ZeroHook
             return BitConverter.ToUInt32(vbuf, 12);
         }
 
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void QueryNvidiaShaderCache(NvShaderCacheInfo info)
         {
+            if (_nvFaulted) return;
+            bool faulted = false;
+            bool initialized = false;
+            bool sessionCreated = false;
+            IntPtr hSess = IntPtr.Zero;
+            NvUnloadDel nvUnload = null;
+            NvDestroySessDel destroySess = null;
             try
             {
-                NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
-                NvUnloadDel nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
-                NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
-                NvDestroySessDel destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
-                NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
-                NvGetBaseProfDel getGlobal = GetNvFn<NvGetBaseProfDel>(0x617BFF9Fu); // NvAPI_DRS_GetCurrentGlobalProfile
-                NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
-                NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
-                NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
-                if (nvInit == null || createSess == null || destroySess == null || loadSett == null || getBase == null || getSett == null) return;
-                if (nvInit() != 0) return;
+                do
+                {
+                    NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
+                    nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
+                    NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
+                    destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
+                    NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
+                    NvGetBaseProfDel getGlobal = GetNvFn<NvGetBaseProfDel>(0x617BFF9Fu); // NvAPI_DRS_GetCurrentGlobalProfile
+                    NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
+                    NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
+                    NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
+                    if (nvInit == null || createSess == null || destroySess == null || loadSett == null || getBase == null || getSett == null) break;
+                    if (nvInit() != 0) break;
+                    initialized = true;
+                    if (createSess(out hSess) != 0 || hSess == IntPtr.Zero) break;
+                    sessionCreated = true;
+                    if (loadSett(hSess) != 0) break;
+                    IntPtr hProf = IntPtr.Zero;
+                    if (getGlobal == null || getGlobal(hSess, out hProf) != 0) hProf = IntPtr.Zero;
+                    if (hProf == IntPtr.Zero && (getBase(hSess, out hProf) != 0 || hProf == IntPtr.Zero)) break;
+                    bool defOn, defSize;
+                    uint? on = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00198FFFu, out defOn); // PS_SHADERDISKCACHE
+                    if (on == null) break;
+                    uint? size = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00AC8497u, out defSize); // PS_SHADERDISKCACHE_MAX_SIZE, in MB
+                    info.On = (on.Value != 0 && (size == null || size.Value != 0 || defSize)); // a size of 0 that somebody set: "Disabled"
+                    info.IsDefaultSize = defSize;
+                    info.LimitMb = (size == null) ? 0L : (size.Value == 0xFFFFFFFFu ? -1L : (long)size.Value);
+                    info.Read = true;
+                } while (false);
+            }
+            catch (AccessViolationException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch (SEHException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+
+            if (!faulted)
+            {
                 try
                 {
-                    IntPtr hSess = IntPtr.Zero;
-                    if (createSess(out hSess) != 0 || hSess == IntPtr.Zero) return;
-                    try
-                    {
-                        if (loadSett(hSess) != 0) return;
-                        IntPtr hProf = IntPtr.Zero;
-                        if (getGlobal == null || getGlobal(hSess, out hProf) != 0) hProf = IntPtr.Zero;
-                        if (hProf == IntPtr.Zero && (getBase(hSess, out hProf) != 0 || hProf == IntPtr.Zero)) return;
-                        bool defOn, defSize;
-                        uint? on = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00198FFFu, out defOn); // PS_SHADERDISKCACHE
-                        if (on == null) return;
-                        uint? size = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00AC8497u, out defSize); // PS_SHADERDISKCACHE_MAX_SIZE, in MB
-                        info.On = (on.Value != 0 && (size == null || size.Value != 0 || defSize)); // a size of 0 that somebody set: "Disabled"
-                        info.IsDefaultSize = defSize;
-                        info.LimitMb = (size == null) ? 0L : (size.Value == 0xFFFFFFFFu ? -1L : (long)size.Value);
-                        info.Read = true;
-                    }
-                    finally
-                    {
-                        destroySess(hSess);
-                    }
+                    if (sessionCreated && hSess != IntPtr.Zero && destroySess != null) destroySess(hSess);
+                    if (initialized && nvUnload != null) nvUnload();
                 }
-                finally
+                catch
                 {
-                    if (nvUnload != null) nvUnload();
+                    _nvFaulted = true;
                 }
             }
-            catch { }
         }
 
         public static NvShaderCacheInfo GetNvidiaShaderCache()
@@ -40414,145 +41863,242 @@ namespace ZeroHook
 
         static T GetVtblFn<T>(IntPtr pObj, int slot) where T : class
         {
-            if (pObj == IntPtr.Zero) return null;
+            if (!IsPlausiblePtr(pObj)) return null;
             IntPtr vtbl = Marshal.ReadIntPtr(pObj);
-            if (vtbl == IntPtr.Zero) return null;
+            if (!IsPlausiblePtr(vtbl)) return null;
             IntPtr fn = Marshal.ReadIntPtr(vtbl, slot * IntPtr.Size);
-            return fn == IntPtr.Zero ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(fn, typeof(T));
+            return !IsPlausiblePtr(fn) ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(fn, typeof(T));
         }
 
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         static void AdlxReleaseObj(IntPtr pObj)
         {
-            if (pObj == IntPtr.Zero) return;
+            if (_amdFaulted || !IsPlausiblePtr(pObj)) return;
             try
             {
                 AdlxReleaseDel rel = GetVtblFn<AdlxReleaseDel>(pObj, 1);
                 if (rel != null) rel(pObj);
             }
-            catch { }
+            catch (AccessViolationException) { _amdFaulted = true; }
+            catch (SEHException) { _amdFaulted = true; }
+            catch { _amdFaulted = true; }
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static void QueryAmdVrr(GpuVrrInfo info, int priW, int priH, int priHz)
+        // Two AMD chips with drivers that don't belong together: AMD's library isn't asked then, to be on the safe side. One Adrenalin
+        // release holds two drivers with different numbers (one for RDNA 1/2, which the graphics inside Ryzen 7000 and 9000 are, and
+        // one for newer chips), so only the name of a release (26.11.2) says that two of them belong together. A driver without one is
+        // from Windows Update or the PC's maker, and the four numbers that stand there on some PCs are the driver's own.
+        static bool AreMixedAmdDrivers(string releaseA, string numberA, string releaseB, string numberB)
         {
-            bool initialized = false;
+            if (numberA.Length > 0 && string.Equals(numberA, numberB, StringComparison.OrdinalIgnoreCase)) return false;
+            return releaseA.Split('.').Length != 3 || !string.Equals(releaseA, releaseB, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool HasMixedPresentAmdDrivers()
+        {
             try
             {
-                ulong ver = 0;
-                if (AdlxQueryFullVersion(out ver) != 0) return;
-                // Hardcoded vtable slots below match the ADLX 1.x ABI only (major version in bits 48..63)
-                ulong majorVer = (ver >> 48) & 0xFFFFUL;
-                if (majorVer != 1UL) return;
-                IntPtr pSys = IntPtr.Zero;
-                if (AdlxInitialize(ver, out pSys) != 0 || pSys == IntPtr.Zero) return;
-                initialized = true;
-
-                IntPtr pDispSvc = IntPtr.Zero;
-                IntPtr pDispList = IntPtr.Zero;
-                try
+                const string displayClassPrefix = "{4d36e968-e325-11ce-bfc1-08002be10318}\\";
+                string[] presentIds = GetPresentPciIds(true);
+                List<string[]> chips = new List<string[]>(); // the release and the number of each one's driver
+                for (int i = 0; i < presentIds.Length; i++)
                 {
+                    string id = presentIds[i];
+                    if (string.IsNullOrEmpty(id) || !id.StartsWith("PCI\\VEN_1002", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string driverRel = null, service = null;
+                    using (Microsoft.Win32.RegistryKey enumKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id, false))
+                    {
+                        if (enumKey == null) continue;
+                        driverRel = enumKey.GetValue("Driver") as string;
+                        service = enumKey.GetValue("Service") as string;
+                    }
+                    if (string.IsNullOrEmpty(driverRel) || !driverRel.StartsWith(displayClassPrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    // One that runs on Microsoft's basic driver has nothing of AMD's
+                    if (string.Equals(service, "BasicDisplay", StringComparison.OrdinalIgnoreCase)) continue;
+                    string release = null, number = null;
+                    using (Microsoft.Win32.RegistryKey clsKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driverRel, false))
+                    {
+                        if (clsKey != null) { release = clsKey.GetValue("RadeonSoftwareVersion") as string; number = clsKey.GetValue("DriverVersion") as string; }
+                    }
+                    string[] chip = new string[] { (release ?? "").Trim(), (number ?? "").Trim() };
+                    foreach (string[] other in chips) { if (AreMixedAmdDrivers(other[0], other[1], chip[0], chip[1])) return true; }
+                    chips.Add(chip);
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void QueryAmdVrr(GpuVrrInfo info, int priHz, int natW, int natH)
+        {
+            if (_amdFaulted) return;
+            if (HasMixedPresentAmdDrivers()) { info.NotAsked = true; return; }
+            bool initialized = false;
+            bool faulted = false;
+            IntPtr pDispSvc = IntPtr.Zero;
+            IntPtr pDispList = IntPtr.Zero;
+            IntPtr pDisp = IntPtr.Zero;
+            IntPtr pFs = IntPtr.Zero;
+            try
+            {
+                do
+                {
+                    ulong ver = 0;
+                    if (AdlxQueryFullVersion(out ver) != 0) break;
+                    // The slots below are those of ADLX 1 and 2 (major version in bits 48..63). AMD keeps an interface as it is once it is
+                    // published: "the ADLX interfaces are locked, they do not change in subsequent versions of the driver"
+                    ulong majorVer = (ver >> 48) & 0xFFFFUL;
+                    if (majorVer < 1UL || majorVer > 2UL) break;
+                    IntPtr pSys = IntPtr.Zero;
+                    if (AdlxInitialize(ver, out pSys) != 0 || !IsPlausiblePtr(pSys)) break;
+                    initialized = true;
+
                     AdlxGetDispSvcDel getSvc = GetVtblFn<AdlxGetDispSvcDel>(pSys, 3); // IADLXSystemVtbl::GetDisplaysServices
-                    if (getSvc == null || getSvc(pSys, out pDispSvc) != 0 || pDispSvc == IntPtr.Zero) return;
+                    if (getSvc == null || getSvc(pSys, out pDispSvc) != 0 || !IsPlausiblePtr(pDispSvc)) break;
 
                     AdlxGetDisplaysDel getDisps = GetVtblFn<AdlxGetDisplaysDel>(pDispSvc, 4); // IADLXDisplayServicesVtbl::GetDisplays
                     AdlxGetFreeSyncDel getFs = GetVtblFn<AdlxGetFreeSyncDel>(pDispSvc, 9); // IADLXDisplayServicesVtbl::GetFreeSync
-                    if (getDisps == null || getFs == null) return;
-                    if (getDisps(pDispSvc, out pDispList) != 0 || pDispList == IntPtr.Zero) return;
+                    if (getDisps == null || getFs == null) break;
+                    if (getDisps(pDispSvc, out pDispList) != 0 || !IsPlausiblePtr(pDispList)) break;
 
                     AdlxListUIntDel getBegin = GetVtblFn<AdlxListUIntDel>(pDispList, 5); // Begin
                     AdlxListUIntDel getEnd = GetVtblFn<AdlxListUIntDel>(pDispList, 6); // End
                     AdlxListAtDel getAt = GetVtblFn<AdlxListAtDel>(pDispList, 11); // At_DisplayList
-                    if (getBegin == null || getEnd == null || getAt == null) return;
+                    if (getBegin == null || getEnd == null || getAt == null) break;
 
                     uint beg = getBegin(pDispList);
                     uint end = getEnd(pDispList);
-                    if (end < beg) return;
+                    if (end < beg) break;
                     uint dispCount = end - beg;
                     if (dispCount > 32u) dispCount = 32u;
 
-                    bool priMatched = false, priSupp = false, priEn = false;
-                    bool resMatched = false, resSupp = false, resEn = false;
-                    bool anySupp = false, anyEn = false;
+                    bool natKnown = (natW > 0 && natH > 0);
+                    int matchW = natKnown ? natW : 0;
+                    int matchH = natKnown ? natH : 0;
+                    bool allResRead = ((end - beg) <= 32u);
+                    bool resMatchHzComplete = true;
+                    int priMatchTotal = 0, priMatchValid = 0;
+                    int resMatchTotal = 0, resMatchValid = 0;
+                    // What the monitors say that could be the main one (by size and Hz, by size alone, all of them). Several of them are
+                    // an answer, too, when they all say the same.
+                    bool priSupp = false, resSupp = false, allSupp = false;
+                    int priEnState = 0, resEnState = 0, allEnState = 0;
+                    bool priSame = true, resSame = true, allSame = true;
                     int validCount = 0;
 
                     for (uint dIdx = 0; dIdx < dispCount; dIdx++)
                     {
                         uint i = beg + dIdx;
-                        IntPtr pDisp = IntPtr.Zero;
-                        if (getAt(pDispList, i, out pDisp) != 0 || pDisp == IntPtr.Zero) continue;
-                        try
-                        {
-                            int dw = 0, dh = 0;
-                            double dhz = 0;
-                            AdlxDispResDel getRes = GetVtblFn<AdlxDispResDel>(pDisp, 8);
-                            AdlxDispHzDel getHz = GetVtblFn<AdlxDispHzDel>(pDisp, 9);
-                            if (getRes != null) getRes(pDisp, out dw, out dh);
-                            if (getHz != null) getHz(pDisp, out dhz);
+                        pDisp = IntPtr.Zero;
+                        if (getAt(pDispList, i, out pDisp) != 0 || !IsPlausiblePtr(pDisp)) { allResRead = false; pDisp = IntPtr.Zero; continue; }
 
-                            IntPtr pFs = IntPtr.Zero;
-                            if (getFs(pDispSvc, pDisp, out pFs) == 0 && pFs != IntPtr.Zero)
+                        int dw = 0, dh = 0;
+                        double dhz = 0;
+                        int rcRes = -1, rcHz = -1;
+                        AdlxDispResDel getRes = GetVtblFn<AdlxDispResDel>(pDisp, 8);
+                        AdlxDispHzDel getHz = GetVtblFn<AdlxDispHzDel>(pDisp, 9);
+                        if (getRes != null) rcRes = getRes(pDisp, out dw, out dh);
+                        if (getHz != null) rcHz = getHz(pDisp, out dhz);
+                        bool resOk = (rcRes == 0 && dw > 0 && dh > 0);
+                        bool hzOk = (rcHz == 0 && dhz > 0.0 && dhz < 10000.0);
+                        if (!resOk) allResRead = false;
+                        bool isResMatch = (natKnown && resOk && dw == matchW && dh == matchH);
+                        bool isPriMatch = false;
+                        if (isResMatch)
+                        {
+                            resMatchTotal++;
+                            if (!hzOk) resMatchHzComplete = false;
+                            else if (priHz > 0 && Math.Abs(dhz - priHz) < 2.0) { isPriMatch = true; priMatchTotal++; }
+                        }
+
+                        pFs = IntPtr.Zero;
+                        if (getFs(pDispSvc, pDisp, out pFs) == 0 && IsPlausiblePtr(pFs))
+                        {
+                            AdlxFsBoolDel isSuppFn = GetVtblFn<AdlxFsBoolDel>(pFs, 3);
+                            AdlxFsBoolDel isEnFn = GetVtblFn<AdlxFsBoolDel>(pFs, 4);
+                            byte bSupp = 0, bEn = 0;
+                            if (isSuppFn != null && isSuppFn(pFs, out bSupp) == 0)
                             {
-                                try
+                                bool supp = (bSupp != 0);
+                                int enState = 0;
+                                if (supp)
                                 {
-                                    AdlxFsBoolDel isSuppFn = GetVtblFn<AdlxFsBoolDel>(pFs, 3);
-                                    AdlxFsBoolDel isEnFn = GetVtblFn<AdlxFsBoolDel>(pFs, 4);
-                                    byte bSupp = 0, bEn = 0;
-                                    if (isSuppFn != null && isSuppFn(pFs, out bSupp) == 0)
-                                    {
-                                        bool supp = (bSupp != 0);
-                                        bool en = false;
-                                        if (supp && isEnFn != null && isEnFn(pFs, out bEn) == 0) en = (bEn != 0);
-                                        validCount++;
-                                        if (supp) anySupp = true;
-                                        if (supp && en) anyEn = true;
-                                        if (priW > 0 && dw == priW && dh == priH)
-                                        {
-                                            if (priHz > 0 && Math.Abs(dhz - priHz) < 2.0 && !priMatched)
-                                            {
-                                                priMatched = true; priSupp = supp; priEn = en;
-                                            }
-                                            else if (!resMatched)
-                                            {
-                                                resMatched = true; resSupp = supp; resEn = en;
-                                            }
-                                        }
-                                    }
+                                    if (isEnFn != null && isEnFn(pFs, out bEn) == 0) enState = (bEn != 0) ? 1 : 0;
+                                    else enState = -1;
                                 }
-                                finally
+                                validCount++;
+                                if (validCount == 1) { allSupp = supp; allEnState = enState; }
+                                else if (allSupp != supp || allEnState != enState) allSame = false;
+                                if (isPriMatch)
                                 {
-                                    AdlxReleaseObj(pFs);
+                                    priMatchValid++;
+                                    if (priMatchValid == 1) { priSupp = supp; priEnState = enState; }
+                                    else if (priSupp != supp || priEnState != enState) priSame = false;
+                                }
+                                if (isResMatch)
+                                {
+                                    resMatchValid++;
+                                    if (resMatchValid == 1) { resSupp = supp; resEnState = enState; }
+                                    else if (resSupp != supp || resEnState != enState) resSame = false;
                                 }
                             }
+                            AdlxReleaseObj(pFs);
+                            pFs = IntPtr.Zero;
+                            if (_amdFaulted) { faulted = true; break; }
                         }
-                        finally
-                        {
-                            AdlxReleaseObj(pDisp);
-                        }
+                        AdlxReleaseObj(pDisp);
+                        pDisp = IntPtr.Zero;
+                        if (_amdFaulted) { faulted = true; break; }
                     }
 
-                    if (validCount > 0)
+                    if (!faulted && validCount > 0)
                     {
-                        bool finalSupp = priMatched ? priSupp : (resMatched ? resSupp : anySupp);
-                        bool finalEn = priMatched ? priEn : (resMatched ? resEn : anyEn);
-                        info.Detected = true;
-                        info.Vendor = "AMD";
-                        info.TechName = "FreeSync";
-                        info.MonitorSupportsVrr = finalSupp;
-                        info.ActiveOnPrimary = finalSupp && finalEn;
+                        bool allValid = ((end - beg) <= 32u && validCount == (int)(end - beg));
+                        bool priMatched = (natKnown && allResRead && resMatchHzComplete && priHz > 0 && priMatchTotal > 0 && priMatchValid == priMatchTotal && priSame);
+                        bool resMatched = (natKnown && allResRead && resMatchTotal > 0 && resMatchValid == resMatchTotal && resSame);
+                        bool allAlike = (allValid && allSame);
+                        bool finalSupp = priMatched ? priSupp : (resMatched ? resSupp : (allAlike && allSupp));
+                        int finalEnState = priMatched ? priEnState : (resMatched ? resEnState : (allAlike ? allEnState : -1));
+                        ApplyAmdVrrResult(info, finalSupp, finalEnState);
                     }
-                }
-                finally
-                {
-                    AdlxReleaseObj(pDispList);
-                    AdlxReleaseObj(pDispSvc);
-                }
+                } while (false);
             }
-            catch { }
-            finally
+            catch (AccessViolationException)
             {
-                if (initialized)
+                faulted = true;
+                _amdFaulted = true;
+            }
+            catch (SEHException)
+            {
+                faulted = true;
+                _amdFaulted = true;
+            }
+            catch
+            {
+                faulted = true;
+                _amdFaulted = true;
+            }
+
+            if (!faulted && !_amdFaulted)
+            {
+                if (pFs != IntPtr.Zero) AdlxReleaseObj(pFs);
+                if (pDisp != IntPtr.Zero) AdlxReleaseObj(pDisp);
+                if (pDispList != IntPtr.Zero) AdlxReleaseObj(pDispList);
+                if (pDispSvc != IntPtr.Zero) AdlxReleaseObj(pDispSvc);
+                if (initialized && !_amdFaulted)
                 {
-                    try { AdlxTerminate(); } catch { }
+                    try { AdlxTerminate(); }
+                    catch { _amdFaulted = true; }
                 }
             }
         }
@@ -40570,7 +42116,7 @@ namespace ZeroHook
 
             string priDevId = "";
             string priName = "";
-            int priW = 0, priH = 0, priHz = 0;
+            int priHz = 0;
             for (uint i = 0; i < 32; i++)
             {
                 DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
@@ -40582,14 +42128,11 @@ namespace ZeroHook
                 {
                     priDevId = dd.DeviceID ?? "";
                     priName = dd.DeviceName ?? "";
-                    priW = 0; priH = 0; priHz = 0;
+                    priHz = 0;
                     DEVMODE cur = new DEVMODE();
                     cur.dmSize = (short)Marshal.SizeOf(cur);
                     if (EnumDisplaySettings(dd.DeviceName, -1, ref cur))
                     {
-                        bool rot90 = ((cur.dmFields & 0x80) != 0) && (cur.dmDisplayOrientation == 1 || cur.dmDisplayOrientation == 3);
-                        priW = rot90 ? cur.dmPelsHeight : cur.dmPelsWidth;
-                        priH = rot90 ? cur.dmPelsWidth : cur.dmPelsHeight;
                         priHz = cur.dmDisplayFrequency;
                     }
                     if (isPri) break;
@@ -40606,12 +42149,29 @@ namespace ZeroHook
                 else if (priDevId.IndexOf("VEN_1002", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     if (File.Exists(Path.Combine(Environment.SystemDirectory, "amdadlx64.dll")))
-                        QueryAmdVrr(info, priW, priH, priHz);
+                    {
+                        int natW = 0, natH = 0;
+                        if (priName.Length > 0)
+                        {
+                            Dictionary<string, string> amdConnectors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            Dictionary<string, int> activePathCounts;
+                            bool allSourcesRead;
+                            Dictionary<string, List<int[]>> prefMap = GetPreferredModesByDevice(amdConnectors, out activePathCounts, out allSourcesRead);
+                            int priPathCount;
+                            List<int[]> priPrefs;
+                            if (allSourcesRead && activePathCounts.TryGetValue(priName, out priPathCount) && priPathCount == 1 && prefMap.TryGetValue(priName, out priPrefs) && priPrefs != null && priPrefs.Count == 1 && priPrefs[0].Length >= 2)
+                            {
+                                natW = priPrefs[0][0];
+                                natH = priPrefs[0][1];
+                            }
+                        }
+                        QueryAmdVrr(info, priHz, natW, natH);
+                    }
                 }
             }
             info.DeviceName = priName;
             // A monitor with NVIDIA's G-SYNC module has a way of its own to go below its range
-            if (info.ActiveOnPrimary && !info.IsTrueGsync) info.MinHz = ReadVrrFloor(priName, info.Vendor == "AMD", priHz);
+            if (info.ActiveOnPrimary && !info.StateUnknown && !info.IsTrueGsync) info.MinHz = ReadVrrFloor(priName, info.Vendor == "AMD", priHz);
             return info;
         }
 
@@ -41445,6 +43005,9 @@ if ($AutoBlock) {
         } catch { $abNonOverlayChanged = $true; $errCount++; & $abStepFailed $_ }
         if ($abExitCode -ne 1 -and $abTargetsFound) {
             $abStage = "apply blocks"
+            # What couldn't be read, and so was left as it is (see Update-AutoRunUnreadItems)
+            $abUnread = @{}
+            $abStoppedEarly = $false
             foreach ($t in $abTargets) {
                 try {
                     if ($t.Kind -eq "SHORTCUT" -and $t.IsBlocked -and -not $t.KeptWith) { continue }
@@ -41494,6 +43057,7 @@ if ($AutoBlock) {
                         }
                         if ($Script:RunningAutoRunTaskName -and (Test-AutoRunTaskRemoved)) {
                             Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Auto-Run was turned off while this run was working, so it blocks nothing more."
+                            $abStoppedEarly = $true
                             break
                         }
                         Set-TargetBlocked -Target $t
@@ -41517,6 +43081,12 @@ if ($AutoBlock) {
                             Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[NOT AVAILABLE] $($t.Kind) | $($t.LogName) - $(Get-ProtectedSettingMessage $_)"
                             continue
                         }
+                        if ("$($_.FullyQualifiedErrorId)" -like "ZhStateUnread*") {
+                            $skippedCount++
+                            $abUnread["$($t.Id)"] = "$(Get-ChangeJournalItemText $t) | $($_.Exception.Message)"
+                            Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[NOT BLOCKED] $($t.Kind) | $($t.LogName) - $($_.Exception.Message)"
+                            continue
+                        }
                         $errCount++
                         [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Block $($t.Kind)" -Target $t.Id -ErrorRecord $_)
                     }
@@ -41526,6 +43096,8 @@ if ($AutoBlock) {
                     [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Look at one item before its block" -Target "$($t.Id)" -ErrorRecord $_)
                 }
             }
+            try { foreach ($abLine in @(if (-not $abStoppedEarly) { Update-AutoRunUnreadItems -Items $abUnread })) { $errCount++; Add-ChangeJournalLine -Text "FAILED TO BLOCK | $abLine" } }
+            catch { Write-DiagnosticSkip -Source "AUTOBLOCK" -Context "Say which items couldn't be read" -Target "Auto-Run" -ErrorRecord $_ }
         }
         # Secure DNS in the browsers ZeroHook set policies on (logged by Sync-BrowserSecureDns). Not after Block Overlay
         # Hooks Only (which leaves Windows and browser settings alone), and in SelectedOnly only when a browser policy is selected.
@@ -43564,6 +45136,9 @@ $ThemeResources
                             <StackPanel>
                                 <DockPanel x:Name="PnlOptionsHead" Margin="0,0,0,12" LastChildFill="False">
                                     <TextBlock DockPanel.Dock="Left" Text="What to block" FontSize="14.5" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                                    <Button x:Name="BtnHomeFpsCost" DockPanel.Dock="Left" Content="FPS cost" Style="{StaticResource LinkButton}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                            AutomationProperties.Name="Overlay and app FPS cost"
+                                            ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                         <Button x:Name="BtnBlockOverlaysOnly" Content="Block Overlay Hooks Only" Style="{StaticResource QuietButton}"
                                                 ToolTip="Block only overlay DLLs, Vulkan layers, Game Bar/DVR and RivaTuner's own start with Windows (respects the Exclusions List). Auto-Run then re-applies only these at sign-in, until you click Block Everything."/>
@@ -43594,7 +45169,7 @@ $ThemeResources
                                         <CheckBox x:Name="ChkBlockSteamOverlay" Style="{StaticResource OptionCheck}" Content="Steam overlay" Tag="Shift+Tab, FPS counter, screenshots" Visibility="Collapsed"
                                                   ToolTip="Blocks Steam's in-game overlay (Shift+Tab, screenshots, FPS counter) and Vulkan layers. Untick to switch it back on at once, tick to block it again at once; restart Steam and the game afterwards. Untick if you use a non-Xbox controller with Steam Input. Achievements still unlock in most games (via steamclient64.dll, which ZeroHook never blocks). A dash: part of it is on (e.g. Steam Input DLLs kept in Controllers)."/>
                                         <CheckBox x:Name="ChkBlockSteamWebHelper" Style="{StaticResource OptionCheck}" Content="Steam web helper" Tag="GPU work of Steam's web pages" Visibility="Collapsed"
-                                                  ToolTip="Turns off GPU accelerated rendering, hardware video decoding and smooth scrolling in Steam's web views (steamwebhelper.exe) to stop background GPU work during games. Restart Steam afterwards. Untick this if you use Steam's Big Picture mode. On by default."/>
+                                                  ToolTip="Turns off GPU accelerated rendering and hardware video decoding in Steam's web views (steamwebhelper.exe) to stop background GPU work during games. Leaves smooth scrolling alone. Restart Steam afterwards. Untick this if you use Steam's Big Picture mode. On by default."/>
                             <!-- Its link follows the words. Where there is little room, the words give way, not the link. -->
                                         <Grid HorizontalAlignment="Left">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -43735,7 +45310,7 @@ $ThemeResources
                                         <TextBlock x:Name="TxtLogSearchHint" Text="Search items or apps" FontSize="12.5" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="31,0,22,0"/>
                                         <Button x:Name="BtnLogSearchClear" Style="{StaticResource ClearSearchButton}" Visibility="Collapsed" ToolTip="Clear search"/>
                                     </Grid>
-                                    <ComboBox x:Name="CmbAppFilter" AutomationProperties.Name="Filter by app" Width="148" Height="28" FontSize="12" ToolTip="Filter by a single app"/>
+                                    <ComboBox x:Name="CmbAppFilter" AutomationProperties.Name="Filter by app" Width="156" Height="28" FontSize="12" ToolTip="Filter by a single app"/>
                                     <Button x:Name="BtnQuickFilter" Content="Show all" Style="{StaticResource LinkButton}" Margin="10,0,0,0" Visibility="Collapsed"
                                             ToolTip="Clear the search and the filters, and show the whole log again"/>
                                 </StackPanel>
@@ -44848,6 +46423,7 @@ $GrdBlocker           = $Window.FindName("GrdBlocker")
 $GrdBlockerMid        = $Window.FindName("GrdBlockerMid")
 $CardOptions          = $Window.FindName("CardOptions")
 $PnlOptionsHead       = $Window.FindName("PnlOptionsHead")
+$BtnHomeFpsCost       = $Window.FindName("BtnHomeFpsCost")
 $GrdOptions           = $Window.FindName("GrdOptions")
 $OptSteam             = $Window.FindName("OptSteam")
 $OptGraphics          = $Window.FindName("OptGraphics")
@@ -46383,7 +47959,7 @@ function Limit-LogBlocks {
     )
     if (-not $Box -or -not $Box.Document) { return }
     while ($Box.Document.Blocks.Count -gt $MaxBlocks) {
-        $Box.Document.Blocks.Remove($Box.Document.Blocks.FirstBlock)
+        [void]$Box.Document.Blocks.Remove($Box.Document.Blocks.FirstBlock)
     }
 }
 
@@ -46833,7 +48409,6 @@ function Add-SteamClientTipToLog {
     $stillOn = [System.Collections.Generic.List[string]]::new()
     if ($st.GpuAccelOn)     { [void]$stillOn.Add("GPU accelerated rendering") }
     if ($st.HwDecodeOn)     { [void]$stillOn.Add("hardware video decoding") }
-    if ($st.SmoothScrollOn) { [void]$stillOn.Add("smooth scrolling") }
     if ($stillOn.Count -gt 0) {
         $actionHint = if (Get-BlockSteamWebHelper) {
             "Click Block Everything to turn them off automatically (takes effect after restarting Steam)."
@@ -49306,6 +50881,9 @@ $Script:LastHookListingCache = $null
 # What each loaded DLL of the watched process needs before a scan, by DLL path (see Start-HookMonitorStepAsync)
 $Script:HookModuleNeeds = $null
 $Script:HookModuleNeedsKey = ""
+$Script:HookAcDeniedKey = ""
+$Script:HookAcDeniedSnap = $null
+$Script:HookAcDeniedAt = $null
 
 # Non-blocking Live DLL Hooks scan: pre-warms uncached Authenticode signatures for unrecognised external DLLs
 # in parallel off the UI thread (up to 3 workers), populates $Script:ModuleInfoCache, then finishes synchronously.
@@ -49330,6 +50908,58 @@ function Start-HookMonitorStepAsync {
     # 0 = nothing, 1 = signature (NVIDIA NGX / proxy DLL), 2 = signature + game sig (unrecognised external DLL),
     # 3 = FileVersionInfo only (non-system DLL next to game exe so Get-ModFeatureFromVersionInfo never blocks UI)
     $needsKey = "$($target.Id)|$($target.StartedUtc)|$($target.Path)"
+    if ($ForceLogSnapshot) {
+        $Script:HookAcDeniedKey = ""
+        $Script:HookAcDeniedSnap = $null
+    } elseif ($Script:HookAcDeniedKey -and $Script:HookAcDeniedKey -eq $needsKey -and
+        -not ($Script:HookAcDeniedAt -is [DateTime] -and ([DateTime]::UtcNow - $Script:HookAcDeniedAt).TotalSeconds -ge 30)) {
+        if (Test-HookTargetAlive $target) {
+            if ($Script:HookAcDeniedSnap) { $Script:LastHookSnapshot = $Script:HookAcDeniedSnap }
+            $Script:LastHookTargetInfo = $target
+            if ($HookTimer -and $HookTimer.IsEnabled -and $Script:HookLastNotice -and [object]::ReferenceEquals($Script:HookLastNotice, $Script:HookNoticeShown) -and $Script:HookNoticeSince -and ([DateTime]::UtcNow - $Script:HookNoticeSince).TotalSeconds -ge 15) {
+                $Script:HookLastNotice = $null
+                if (Get-Command -Name 'Update-HookOverviewDisplay' -ErrorAction SilentlyContinue) { Update-HookOverviewDisplay }
+            }
+            $blocksChanged = $false
+            if (-not $Script:UiBusy) {
+                $blocksChanged = ($null -ne $Script:LastHookSnapshot -and [int]$Script:HookDrawnScanVersion -ne [int]$Script:ScanDataVersion)
+                $Script:HookDrawnScanVersion = [int]$Script:ScanDataVersion
+            }
+            if ($blocksChanged) {
+                if ($Script:DiskStateCache) { $Script:DiskStateCache.Clear() }
+                $Script:LiveExclusionsCache = $null
+                $Script:LastHookListingCache = $null
+                if (Get-Command -Name 'Update-HookSnapshotCapture' -ErrorAction SilentlyContinue) {
+                    Update-HookSnapshotCapture -Snapshot $Script:LastHookSnapshot
+                }
+            }
+            $liveTimelineAdded = $false
+            if ($HookTimer -and $HookTimer.IsEnabled -and (Get-Command -Name 'Receive-HookLiveModuleEvents' -ErrorAction SilentlyContinue)) {
+                $liveRes = Receive-HookLiveModuleEvents -Target $target
+                if ($liveRes -and $liveRes.TimelineAdded) { $liveTimelineAdded = $true }
+            }
+            if (Get-Command -Name 'Update-HookGameMode' -ErrorAction SilentlyContinue) {
+                Update-HookGameMode -Target $target -Refresh:$false
+            }
+            if ($liveTimelineAdded -or $blocksChanged) {
+                # As after a list that was asked for and refused (Invoke-HookMonitorStep)
+                $Script:HookOverviewCleared = $false
+                $Script:HookLastNotice = $null
+                $Script:HookOverviewExitedState = $null
+                if (Get-Command -Name 'Update-HookOverviewDisplay' -ErrorAction SilentlyContinue) { Update-HookOverviewDisplay }
+                if ($blocksChanged -and $Script:HookViewMode -eq "Log" -and -not $Script:HookLogEmptied -and (Get-Command -Name 'Render-HookLogFromState' -ErrorAction SilentlyContinue)) { Render-HookLogFromState -ForceSnapshot }
+                if ($liveTimelineAdded -and $Script:HookViewMode -eq "Log") { $HookLogBox.ScrollToEnd() }
+            }
+            return
+        }
+        $Script:HookAcDeniedKey = ""
+        $Script:HookAcDeniedSnap = $null
+        Invoke-HookMonitorStep
+        return
+    } elseif ($Script:HookAcDeniedKey) {
+        $Script:HookAcDeniedKey = ""
+        $Script:HookAcDeniedSnap = $null
+    }
     if ($null -eq $Script:HookModuleNeeds -or $Script:HookModuleNeedsKey -ne $needsKey) {
         $Script:HookModuleNeeds = New-Object 'System.Collections.Generic.Dictionary[string,int]' ([System.StringComparer]::OrdinalIgnoreCase)
         $Script:HookModuleNeedsKey = $needsKey
@@ -49541,6 +51171,7 @@ function Start-HookMonitorStepAsync {
         param($out, $st)
         $Script:LiveHookAsyncBusy = $false
         if ($Script:WindowClosed) { return }
+        if (-not $Script:LiveHookTarget -or $Script:LiveHookTarget.Id -ne $st.TargetId -or "$($Script:LiveHookTarget.StartedUtc)" -ne "$($st.StartedUtc)") { return }
         if ($Script:ModuleInfoCache.Count -gt 2048) { $Script:ModuleInfoCache.Clear() }
         foreach ($info in @($out)) {
             if ($info -and $info.Path) {
@@ -49559,7 +51190,6 @@ function Start-HookMonitorStepAsync {
                 }
             }
         }
-        if (-not $Script:LiveHookTarget -or $Script:LiveHookTarget.Id -ne $st.TargetId -or "$($Script:LiveHookTarget.StartedUtc)" -ne "$($st.StartedUtc)") { return }
         try {
             Invoke-HookMonitorStep -ForceLogSnapshot:$st.ForceLogSnapshot -PreloadedListing $st.Listing -PreloadedListingKeys $st.ListingKeys
         } catch {
@@ -49631,6 +51261,48 @@ function Update-HookViewAfterBlocks {
     if ($Script:LastHookSnapshot -and -not $Script:HookLogEmptied) { Render-HookLogFromState -ForceSnapshot; return }
     Update-HookOverviewDisplay
     if (-not $Script:LastHookSnapshot -and -not $Script:HookLogEmptied) { Render-HookLogAfterExit }
+}
+
+# Drains Win32_ModuleLoadTrace live DLL load events for $Target and appends recognized hooks to the timeline.
+function Receive-HookLiveModuleEvents {
+    param($Target)
+    $liveEventCount = 0
+    $liveTimelineAdded = $false
+    $liveKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($Target -and (Get-Command -Name 'Register-ModuleLoadEvents' -ErrorAction SilentlyContinue) -and (Get-Command -Name 'Read-ModuleLoadEvents' -ErrorAction SilentlyContinue)) {
+        Register-ModuleLoadEvents -TargetPid $Target.Id
+        $liveEventsArr = @(Read-ModuleLoadEvents -TargetPid $Target.Id)
+        $liveGameRoot = if ($liveEventsArr.Count -gt 0 -and $Target.Path) { Get-GameRootForPath -GamePath $Target.Path } else { "" }
+        foreach ($loadedPath in $liveEventsArr) {
+            $loadedName = [IO.Path]::GetFileName($loadedPath)
+            $feat = Get-LiveHookFeatureKey -ModuleName $loadedName -ModulePath $loadedPath -GamePath $Target.Path
+            $fromGame = $null
+            if (-not $feat -or $feat -eq "GenericOverlay" -or ($OverlayHookCategories -notcontains $feat -and $DriverComponentHookCategories -notcontains $feat)) {
+                try { $fromGame = Get-HookForeignGame -Path $loadedPath -GamePath $Target.Path } catch { }
+            }
+            if ($fromGame -and (-not $feat -or $feat -eq "GenericOverlay")) { $feat = "ForeignGame" }
+            if (-not $feat) { continue }
+            $liveEventCount++
+            $key = "$loadedName|$loadedPath"
+            [void]$liveKeys.Add($key)
+            if ($Script:SeenModuleKeys.Contains($key)) { continue }
+            [void]$Script:SeenModuleKeys.Add($key)
+            $diskState = Get-HookDiskState -Path $loadedPath -CategoryId $feat
+            $disp = Get-HookDiskStateDisplay $diskState -Path $loadedPath
+            $loadedLinks = @(if ($diskState -eq "OPTIONAL") { New-OptionalHookTurnOnLink -Path $loadedPath })
+            $liveOrigin = Get-HookModuleOrigin -CategoryId $feat -Path $loadedPath -GameRoot $liveGameRoot
+            $liveFrom = if ($fromGame) { " - $(if ($feat -ne 'ForeignGame') { "$($LiveHookFeatures[$feat].Label), " })from the folder of $($fromGame.Name)" } else { "" }
+            $liveTimelineAdded = $true
+            Add-HookTimeline -Badge "[$(Get-Date -Format 'HH:mm:ss')] $(Get-HookOriginBadge $liveOrigin 'LOADED') $($LiveHookFeatures[$feat].Label): " `
+                -Message "$loadedName$liveFrom" -Detail "   $(Format-HookModuleFolder -Path $loadedPath -GameRoot $liveGameRoot) - $(Format-SinceStart -StartedUtc $Target.StartedUtc) after it started" `
+                -DiagMessage "[HOOK LOADED][$feat][$liveOrigin] $loadedName$liveFrom -> $(Hide-Username $loadedPath) (live event, $(Format-SinceStart -StartedUtc $Target.StartedUtc) after start)" `
+                -BadgeColor (Get-HookOriginColor $liveOrigin) -MsgColor "Gray" -ToggleCategoryId $feat -NoOverviewRefresh `
+                -StatusText $(if ($disp) { $disp.Text } else { "" }) -StatusColor $(if ($disp) { $disp.Color } else { "Muted" }) `
+                -BlockPath $(if ($diskState -eq "ACTIVE") { $loadedPath } else { "" }) `
+                -OptionalTurnOnPath $(if ($diskState -eq "OPTIONAL") { $loadedPath } else { "" }) -ExtraInlines $loadedLinks
+        }
+    }
+    return [PSCustomObject]@{ EventCount = $liveEventCount; TimelineAdded = $liveTimelineAdded; LiveKeys = $liveKeys }
 }
 
 function Invoke-HookMonitorStep {
@@ -49706,6 +51378,8 @@ function Invoke-HookMonitorStep {
         $Script:LastHookListingCache = $null
         $Script:HookModuleNeeds = $null
         $Script:HookBaseline = $null
+        $Script:HookAcDeniedKey = ""
+        $Script:HookAcDeniedSnap = $null
         $Script:SeenModuleKeys.Clear(); $Script:HookTimeline.Clear()
         Unregister-ModuleLoadEvents
         $exNoticeMsg = if ($hadPrevScan) { "$exMsg Showing the last scan from this session." } else { $exMsg }
@@ -49742,39 +51416,10 @@ function Invoke-HookMonitorStep {
     $liveTimelineAdded = $false
     $liveKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     if ($HookTimer.IsEnabled) {
-        Register-ModuleLoadEvents -TargetPid $target.Id
-        $liveEventsArr = @(Read-ModuleLoadEvents -TargetPid $target.Id)
-        $liveGameRoot = if ($liveEventsArr.Count -gt 0 -and $target.Path) { Get-GameRootForPath -GamePath $target.Path } else { "" }
-        foreach ($loadedPath in $liveEventsArr) {
-            $loadedName = [IO.Path]::GetFileName($loadedPath)
-            $feat = Get-LiveHookFeatureKey -ModuleName $loadedName -ModulePath $loadedPath -GamePath $target.Path
-            $fromGame = $null
-            if (-not $feat -or $feat -eq "GenericOverlay" -or ($OverlayHookCategories -notcontains $feat -and $DriverComponentHookCategories -notcontains $feat)) {
-                try { $fromGame = Get-HookForeignGame -Path $loadedPath -GamePath $target.Path } catch { }
-            }
-            if ($fromGame -and (-not $feat -or $feat -eq "GenericOverlay")) { $feat = "ForeignGame" }
-            if (-not $feat) { continue }
-            # Only these make the full look below necessary: Windows' own DLLs come and go all the time, and any other DLL that
-            # stays changes the list
-            $liveEventCount++
-            $key = "$loadedName|$loadedPath"
-            [void]$liveKeys.Add($key)
-            if ($Script:SeenModuleKeys.Contains($key)) { continue }
-            [void]$Script:SeenModuleKeys.Add($key)
-            $diskState = Get-HookDiskState -Path $loadedPath -CategoryId $feat
-            $disp = Get-HookDiskStateDisplay $diskState -Path $loadedPath
-            $loadedLinks = @(if ($diskState -eq "OPTIONAL") { New-OptionalHookTurnOnLink -Path $loadedPath })
-            $liveOrigin = Get-HookModuleOrigin -CategoryId $feat -Path $loadedPath -GameRoot $liveGameRoot
-            $liveFrom = if ($fromGame) { " - $(if ($feat -ne 'ForeignGame') { "$($LiveHookFeatures[$feat].Label), " })from the folder of $($fromGame.Name)" } else { "" }
-            $liveTimelineAdded = $true
-            Add-HookTimeline -Badge "[$(Get-Date -Format 'HH:mm:ss')] $(Get-HookOriginBadge $liveOrigin 'LOADED') $($LiveHookFeatures[$feat].Label): " `
-                -Message "$loadedName$liveFrom" -Detail "   $(Format-HookModuleFolder -Path $loadedPath -GameRoot $liveGameRoot) - $(Format-SinceStart -StartedUtc $target.StartedUtc) after it started" `
-                -DiagMessage "[HOOK LOADED][$feat][$liveOrigin] $loadedName$liveFrom -> $(Hide-Username $loadedPath) (live event, $(Format-SinceStart -StartedUtc $target.StartedUtc) after start)" `
-                -BadgeColor (Get-HookOriginColor $liveOrigin) -MsgColor "Gray" -ToggleCategoryId $feat -NoOverviewRefresh `
-                -StatusText $(if ($disp) { $disp.Text } else { "" }) -StatusColor $(if ($disp) { $disp.Color } else { "Muted" }) `
-                -BlockPath $(if ($diskState -eq "ACTIVE") { $loadedPath } else { "" }) `
-                -OptionalTurnOnPath $(if ($diskState -eq "OPTIONAL") { $loadedPath } else { "" }) -ExtraInlines $loadedLinks
-        }
+        $liveRes = Receive-HookLiveModuleEvents -Target $target
+        $liveEventCount = $liveRes.EventCount
+        $liveTimelineAdded = $liveRes.TimelineAdded
+        $liveKeys = $liveRes.LiveKeys
     }
 
     # Fast path for unchanged 2s watch ticks: if no overlay, mod or known component was reported and the loaded module set is identical
@@ -49823,8 +51468,16 @@ function Invoke-HookMonitorStep {
         if ($null -ne $listingPathSet) {
             $Script:LastHookListingCache = [PSCustomObject]@{ Pid = $target.Id; StartedKey = "$($target.StartedUtc)"; Set = $listingPathSet }
         }
+        $Script:HookAcDeniedKey = ""
+        $Script:HookAcDeniedSnap = $null
     } else {
         $Script:LastHookListingCache = $null
+        if ($snap.State -eq "INCONCLUSIVE" -and $snap.ErrorCode -in @(5, 299) -and @($snap.AntiCheat | Where-Object { $_ -and $_.PSObject.Properties['IsGameLocal'] -and $_.IsGameLocal }).Count -gt 0) {
+            $Script:HookAcDeniedKey = "$($target.Id)|$($target.StartedUtc)|$($target.Path)"
+            $Script:HookAcDeniedSnap = $snap
+            # One refusal can be a moment's, also with anti-cheat files in the folder: asked again after 30 seconds (Start-HookMonitorStepAsync)
+            $Script:HookAcDeniedAt = [DateTime]::UtcNow
+        }
     }
     $Script:HookTargetNoun = Get-HookTargetNoun -Path $target.Path
     $Script:HookWatchPaused = $false
@@ -50091,6 +51744,8 @@ function Reset-LiveHookTargetState {
     $Script:HookBaseline = $null
     $Script:HookModuleNeeds = $null
     $Script:HookModuleNeedsKey = ""
+    $Script:HookAcDeniedKey = ""
+    $Script:HookAcDeniedSnap = $null
     $Script:LiveHookTarget = $Target
     $Script:SeenModuleKeys.Clear()
     $Script:HookTimeline.Clear()
@@ -51599,7 +53254,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     )
     Add-GuideCard $how "Quick start (recommended)" @(
         "Want to see the difference? Optional, before you block anything: open a game, set Runs to 3 on the FPS & Latency Check tab, click Start check and play, then click Save as baseline. Run the check again in the same scene after step 3, and it shows what changed.",
-        "1. Click Block Everything. The first time, it asks which overlays and apps you want to keep, and there you can also turn on more options in the same run, each with what you'd miss. You don't have to tick anything first. Click FPS cost there (or Overlay & app FPS cost on the Tools tab) to see typical FPS, frame-time and memory cost. The options are under What to block on the first tab: leave AMD Software unticked if you tune your graphics card in it. NVIDIA telemetry is fine to tick as long as you don't need to open the NVIDIA app: while it's ticked, the app shows an error; untick it to open the app again.",
+        "1. Click Block Everything. The first time, it asks which overlays and apps you want to keep, and there you can also turn on more options in the same run, each with what you'd miss. You don't have to tick anything first. Click FPS cost there (or beside What to block, or Overlay & app FPS cost on the Tools tab) to see typical FPS, frame-time and memory cost. The options are under What to block on the first tab: leave AMD Software unticked if you tune your graphics card in it. NVIDIA telemetry is fine to tick as long as you don't need to open the NVIDIA app: while it's ticked, the app shows an error; untick it to open the app again.",
         "2. Auto-Run turns on with it. About a minute after every sign-in it blocks again whatever an update turned back on, and when Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect or Discord (including Discord Phoenix) is installed, a lightweight companion task also re-applies their overlay and Vulkan layer blocks 20 seconds after they start.",
         "3. Restart Windows, then check that your RGB lighting, mouse and keyboard software and controllers still work.",
         "4. Something stopped working? Restore Selected brings back just that item; add it to the Exclusions List so it stays. Restore Everything undoes it all.",
@@ -51615,7 +53270,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "At the top right:", "Settings has three tick boxes (Check for updates on start, Install updates automatically, Start menu shortcut). Guide is this window. Help & logs has Patch notes, Save Report, Open Logs, Debug Mode and Share System Scan.",
         "The tabs:", "Bloat & Overlay Blocker does the blocking, and Tools has every tool without a tab of its own. After them come FPS & Latency Check, Live DLL Hooks, Interrupt Affinity, PC Health Check, Defender Exclusions and Windows Errors, where a small red number counts the kinds of problem that are new since you last looked. Tabs & tools in this Guide goes through all of them.",
         "The card at the top:", "a big number and one sentence say how things are, such as 254 blocked: Everything is blocked, or 3 still on: Almost everything is blocked. When something is on, it says what, Show them lists only that, and Choose what to block above that list opens Block Selected. Click one of the numbers to see only those items in the list, and click it again for everything; the last one, what you kept on purpose, opens the Exclusions List. The small round arrow beside the Vulkan layers (Reapply Vulkan) blocks them again right away when Steam, Epic or GOG Galaxy switched them back on. What you keep on the Exclusions List and options you haven't ticked aren't counted.",
-        "Auto-Run:", "the line under the numbers says whether it is on and what it covers. Turn on is there while it's off, from your first Block on (Block Everything turns it on by itself, unless you turned it off yourself). Details opens its page: when it runs, what it did last, and a button to turn it on or off. It is a sign-in task (ZeroHook_AutoBlock) that runs once, about a minute after you sign in, and then exits. It follows your chosen scope: everything under your ticked options after Block Everything, only the overlay hooks after Block Overlay Hooks Only, or selected items only if you turned Auto-Run on after Block Selected and chose to keep only your blocked items. When Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect or Discord (including Discord Phoenix) is installed, it also registers a lightweight companion task (ZeroHook_LauncherReapply) that re-applies their overlay and Vulkan layer blocks 20 seconds after they start or self-update (respecting your Exclusions List and selected-items scope). Turning it off asks first and lists what stops (launcher relaunch task, RGB protector, OC / UV auto-close, or sign-in updates if enabled) while keeping your current blocks and any selected-items list saved. If Auto-Run was on and its scheduled task or ProgramData copy later disappears unexpectedly (for example if antivirus quarantined it), ZeroHook alerts you at launch with a read-only Protection history link to Windows Security so you can review or restore it yourself. If Auto-Run blocks something for the first time while ZeroHook is closed, a line above the list names it once, the next time you open ZeroHook. Each Windows account that uses ZeroHook has its own.",
+        "Auto-Run:", "the line under the numbers says whether it is on and what it covers. Turn on is there while it's off, from your first Block on (Block Everything turns it on by itself, unless you turned it off yourself). Details opens its page: when it runs, what it did last, what to know for your next sign-in (only when there is something), and a button to turn it on or off. It is a sign-in task (ZeroHook_AutoBlock) that runs once, about a minute after you sign in, and then exits. It follows your chosen scope: everything under your ticked options after Block Everything, only the overlay hooks after Block Overlay Hooks Only, or selected items only if you turned Auto-Run on after Block Selected and chose to keep only your blocked items. When Steam, Epic / EOS, GOG Galaxy, EA app, Ubisoft Connect or Discord (including Discord Phoenix) is installed, it also registers a lightweight companion task (ZeroHook_LauncherReapply) that re-applies their overlay and Vulkan layer blocks 20 seconds after they start or self-update (respecting your Exclusions List and selected-items scope). Turning it off asks first and lists what stops (launcher relaunch task, RGB protector, OC / UV auto-close, or sign-in updates if enabled) while keeping your current blocks and any selected-items list saved. If Auto-Run was on and its scheduled task or ProgramData copy later disappears unexpectedly (for example if antivirus quarantined it), ZeroHook alerts you at launch with a read-only Protection history link to Windows Security so you can review or restore it yourself. If Auto-Run blocks something for the first time while ZeroHook is closed, a line above the list names it once, the next time you open ZeroHook. Each Windows account that uses ZeroHook has its own.",
         "Block Everything:", "blocks every listed item that isn't on your Exclusions List, plus what the ticked options cover.",
         "Restore Everything:", "puts everything ZeroHook blocked back the way it was before and turns Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in its window. If you chose another plan in the Power plan window, yours comes back too. The button shows up once ZeroHook has blocked something.",
         "What to block:", "the options, in four groups: Steam & games, Graphics card, Windows, and AI & other programs. Each one applies as soon as you tick or untick it (Steam Fossilize, once ticked, with the next Block or Auto-Run); the Options tab explains them.",
@@ -51761,7 +53416,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     ) -Pill (New-GuideStatePill { (Get-CapFrameXBlockState) -in @("Blocked", "Forced", "Needed", "") })
     $Script:GuideCardOnThisPc = [bool](-not $ChkBlockSteamWebHelper -or $ChkBlockSteamWebHelper.Visibility -eq [System.Windows.Visibility]::Visible)
     Add-GuideTerms $opt "Steam web helper (on by default, Steam only)" @(
-        "Turns off:", "GPU accelerated rendering (GPUAccelWebViewsV3), hardware video decoding (H264HWAccel) and smooth scrolling (SmoothScrollWebViews) in Steam's Chromium web views (HKCU\Software\Valve\Steam).",
+        "Turns off:", "GPU accelerated rendering (GPUAccelWebViewsV3) and hardware video decoding (H264HWAccel) in Steam's Chromium web views (HKCU\Software\Valve\Steam). Smooth scrolling (SmoothScrollWebViews) is left alone.",
         "Why:", "in a test, GPU accelerated rendering made steamwebhelper.exe do GPU work on every game frame (about 0.24 ms each, 2.55% of GPU time at 104 FPS).",
         "Keep in mind:", "takes effect after restarting Steam. Steam's Store and Library may scroll slightly less smoothly on software rendering; untick this if you prefer GPU-accelerated Steam menus. Untick this too if you use Steam's Big Picture mode: the CPU would then draw all of it, so it can scroll less smoothly and use more power."
     ) -Pill (New-GuideStatePill { Get-OptionalCategoryEnabled "STEAMWEBHELPER" })
@@ -51909,15 +53564,15 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     ) -Pill (New-GuideStatePill { @(Get-GameModeAddedGuids).Count -gt 0 })
     Add-GuideTerms $opt "RGB protector (off by default)" @(
         "What it does:", "your RGB apps stay blocked, but about a minute after you sign in, Auto-Run starts the ones you choose, waits while they set your lighting, then closes them again. A blocked service that an app switched back on meanwhile is blocked again. Needs Auto-Run.",
-        "Works with:", "$(@($RgbProtectorProfiles.Values | ForEach-Object { if ($_.Tested) { "$($_.Name) (tested)" } else { $_.Name } }) -join ', ').",
+        "Works with:", "$(@($RgbProtectorProfiles.Values | ForEach-Object { $_.Name }) -join ', ').",
         "MSI Mystic Light:", $RgbMsiNote,
         "Keep in mind:", "lighting your devices can hold on their own stays, usually static colours, and that is also how it looks until RGB protector starts your apps after sign-in. Animated effects, and devices that need their app running, go back to their default. NZXT CAM also runs fans and pumps, so it is only blocked if you tick Block NZXT CAM in this window.",
         "Set it up:", "click RGB protector on the Tools tab, choose apps, set how long each one gets, and use Test now. An RGB app that is on your Exclusions List shows [Move to RGB protector] to take it off the list, block it and tick it there in one step."
     ) -Pill (New-GuideStatePill { Get-RgbProtectorEnabled })
     Add-GuideTerms $opt "OC / UV & GPU tools (off by default)" @(
         "What it does:", "dedicated window for GPU/CPU overclocking, undervolting and monitoring tools. Offers opt-in passive sign-in auto-close during Auto-Run (~60 s after sign-in, configurable min wait) for MSI Afterburner, ASUS GPU Tweak III and EVGA Precision X1, so a static overclock or undervolt stays applied with zero background polling. It can close NV-UV Play too, but Play applies game profiles only while it runs: for one static curve, choose 'Use as startup profile' in Play and turn its Autostart off instead.",
-        "MSI Afterburner:", "shows live GPU Power percent polling status and a 1-click Disable / Restore GPU Power percent polling button (reduces microstutter from 10+ ms GPU driver stalls). While Afterburner's own fan curve is on (SwAutoFanControl=1), ZeroHook leaves it open after sign-in.",
-        "Safety & other tools:", "never modifies startup entries and never closes manual launches or during Block Everything. Warns about ASUS GPU Tweak III Power Detector+ per-pin alerts / custom fan curves (and turning OSD off if kept open) and NV-UV Play UV Pilot / DCC / Stabilizer features. Also shows live status and tips for mVolt+, Silicon Tuner, AMD Ryzen Master, HYDRA, Intel XTU, FanControl, Argus Monitor, ThrottleStop and HWiNFO / HWMonitor / GPU-Z / AIDA64, and warns when 2+ hardware monitors run together."
+        "MSI Afterburner:", "shows live GPU Power percent polling status and a 1-click Disable / Restore GPU Power percent polling button (reduces microstutter from 10+ ms GPU driver stalls). While Afterburner's own fan curve is on (SwAutoFanControl=1), or when Profiles\MSIAfterburner.cfg is missing or unreadable, ZeroHook leaves it open after sign-in and says so in the card and prompt (with the rare fallback interactive Auto-Run task, ZeroHook only asks Afterburner to close normally, never by force, and leaves it open if it doesn't exit).",
+        "Safety & other tools:", "never modifies startup entries and never closes manual launches or during Block Everything. Warns about ASUS GPU Tweak III Power Detector+ per-pin alerts / custom fan curves (and turning OSD off if kept open) and NV-UV Play UV Pilot / DCC / Stabilizer features. Also shows live status and tips for mVolt+, Silicon Tuner, AMD Ryzen Master, HYDRA, Intel XTU, FanControl, Argus Monitor, ThrottleStop and HWiNFO / HWMonitor / GPU-Z / AIDA64, and warns when 2+ hardware monitors or 2+ RGB/vendor suites run together."
     ) -Pill (New-GuideStatePill { (Get-CloseAfterburnerAtStartup) -or (Get-CloseGpuTweakAtStartup) -or (Get-ClosePrecisionX1AtStartup) -or (Get-CloseNvUvPlayAtStartup) })
     [void](Add-GuideSectionHeading $opt "Settings (top right)")
     Add-GuideTerms $opt "Updates (under Settings)" @(
@@ -52007,7 +53662,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Power plan:", "shows what your plan's settings mean for games, and offers a plan made for games, which you can measure against yours in your own game.",
         "CFG & Core isolation:", "two security features that can cost FPS. ZeroHook turns them off only when you tick them, and the window says what you give up.",
         "OC / UV & GPU tools:", "keep your overclock or undervolt with less polling: Afterburner's Power percent, and closing your tuning tool after sign-in.",
-        "NVIDIA App DLSS:", "DLSS overrides for every DLSS game (shown only when NVIDIA App is installed). Stops the NVIDIA App resetting DLSS Super Resolution, Frame Generation and Ray Reconstruction presets on non-whitelisted games by clearing Disable_*_Override flags in ApplicationStorage.json and fingerprint.db (with automatic backup, fingerprint.db Read-Only protection, 1-click Unlock for driver update, and Restore defaults, which only puts the override flags back, game by game, in a file the NVIDIA app wrote anew since the backup). A file it doesn't recognize is left alone. Run again after a driver or NVIDIA App update.",
+        "NVIDIA App DLSS:", "DLSS overrides for every DLSS game (shown only when NVIDIA App is installed). Stops the NVIDIA App resetting DLSS Super Resolution, Frame Generation and Ray Reconstruction presets on non-whitelisted games by clearing Disable_*_Override flags in ApplicationStorage.json and fingerprint.db (with automatic backup, fingerprint.db Read-Only protection, 1-click Unlock for driver update, and Restore defaults, which only puts the override flags back, game by game, in a file the NVIDIA app wrote anew since the backup). Its tile shows Limits off, Partial, Unlocked, Limits are back when the NVIDIA App has set them again, or Driver updated when the GPU driver changes while locked, and Drivers & Firmware adds a 1-click Unlock reminder next to NVIDIA Graphics while fingerprint.db is Read-Only. A file it doesn't recognize is left alone. Run again after a driver or NVIDIA App update.",
         "Shader Cache:", "on-demand handle-verified cleanup of DirectX, NVIDIA, AMD and Intel game shader caches after driver or game updates, plus optional (unticked by default) NVIDIA Compute & OptiX and Steam caches; skips locked files, symlinks and junctions and never touches game saves or configs. To keep the shaders of the games you play, untick all the other rows and clear only the caches of programs that are gone. The window also shows NVIDIA's size limit and AMD's setting, says when less than 10 GB are free on the Windows drive, and its tick box at the bottom keeps Windows from emptying the DirectX Shader Cache by itself (the same setting as in the Windows tweaks, so unticking it or Restore Everything puts it back).",
         "More about the first four:", "each has a card at the end of this Guide's Options tab."
     )
@@ -52028,7 +53683,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "On the Tools tab and under Help & logs. Saves a zip on your Desktop for GS: services, background programs and their CPU use, scheduled tasks, startup entries (with Enabled/Disabled state), Store apps' startup tasks, Vulkan layers (with Always vs Env-gated activation), non-Microsoft Winsock, AppInit_DLLs and OpenXR implicit layers, installed apps (games from the stores ZeroHook knows are only counted) and drivers, and which of them ZeroHook already handles. Also the problems Windows recorded in the last 30 days (.NET errors keep only the exception type or hex code, no file paths or messages; noting when Windows Error Reporting is disabled) and what blue screens' crash files say (names and codes only; the files stay on your PC), your PC's main parts (displays, page file, power plan with Fast Startup and AC core parking, any non-default timer tweaks, device driver health, sound devices with a driver problem, and privacy-safe audio output type/format/APO vendors with no personal Bluetooth device names), Core isolation / VBS (Memory integrity, and what keeps VBS running without it), Control Flow Guard (CFG) and Fault Tolerant Heap (FTH) status, whether Windows' boot-time kernel logger (GlobalLogger) is switched on, Windows Defender's status and how many exclusions it has (numbers only), the graphics card's memory, PC Health Check's results, and your ZeroHook options.",
         "GS uses scans to add new bloat and hooks and to find faults. A bar above the list on the first tab shows the progress, and Cancel next to it stops the scan without saving anything. A scan usually takes 10 to 30 seconds. When Windows doesn't answer, that part is left out and summary.txt says so.",
         "Add ZeroHook's own report, a tick box in the question, puts what Save Report writes into the same zip. GS needs it when something doesn't work. It can name games; untick it to leave it out.",
-        "Your user name, display name, email, cloud organization (%ORG%), UNC server (%SERVER%) and PC name, VPN tunnel names, MAC addresses and network addresses that begin with 192.168 are hidden. No command lines of your programs, documents, browser data or passwords are included, and nothing is uploaded: you send the zip yourself. A random PC ID tells GS which scans came from the same PC; it isn't based on your hardware or account."
+        "Your user name, display name, email, cloud organization (%ORG%), UNC server (%SERVER%) and PC name, VPN tunnel names, MAC addresses, home network addresses (192.168.x.x, 10.x.x.x and so on), IPv6 addresses and Steam IDs are hidden. No command lines of your programs, documents, browser data or passwords are included, and nothing is uploaded: you send the zip yourself. A random PC ID tells GS which scans came from the same PC; it isn't based on your hardware or account."
     )
     Add-GuideTerms $tools "FPS & Latency Check" @(
         "Read-only:", "ZeroHook only measures here and changes no settings.",
@@ -52089,8 +53744,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     Add-GuideTerms $tools "PC Health Check" @(
         "Read-only:", "ZeroHook changes nothing here. Only the link Restart to BIOS does something: on cards that name a BIOS setting it restarts your PC straight into the BIOS, and it asks first. The card at the top says how many things look good, or how many to check and which ones. Each card has an icon and says what was found and what it means.",
         "Hardware & power:", "checks 23 common gaming PC settings at a glance (plus cards that only show up on some PCs, see below) - RAM speed (XMP/EXPO) and channel layout (also when two modules seem to sit in the same channel or don't match), Resizable BAR (ReBAR / SAM; a card that can't use it gets a note, not a warning), Hardware Accelerated GPU Scheduling (HAGS; the card also says how much video memory a game may use right now, how much Windows keeps back and how much is in use), GPU PCIe link width and generation (catches x8/x4 lane drops on desktops; there is no card for it where Windows doesn't give the slot's link, as on most Radeon cards from the RX 5000 series on and on Intel Arc), NVMe PCIe link width and generation (catches x2/x1 drops and slower M.2 slots, and says on desktops whether an SSD's slot belongs to the CPU or to the chipset; for games that makes no difference), Windows Game Mode, your power plan's settings that count for games (a capped clock, boost off, a slow clock check, core parking, CPU sleep, Windows' power mode and energy saver), desktop AC USB Selective Suspend, USB 3 Link Power Management, PCIe ASPM and Windows Fast Startup, and Wi-Fi power saving while plugged in (shown only while Wi-Fi is connected).",
-        "Monitors:", "each monitor's refresh rate against its max and EDID preferred Hz; what each monitor gets (HDR, automatic color management, full color or the reduced 4:2:2 and 4:2:0 that make small colored text blurry, bits per color), and whether a virtual screen from a remote play, streaming or VR program is still on; Windowed games optimizations plus live NVIDIA G-SYNC / AMD FreeSync and Windows VRR status, the range in which your main monitor can do it, and whether overlay planes (MPO) are available or turned off in the registry.",
-        "Input, audio, network & security:", "checks how each mouse and game controller is plugged in (straight in, through a hub, on a USB controller shared with a webcam, capture card, drive or audio device, on an older USB controller, or over Bluetooth), whether Windows' mouse acceleration is on and whether the pointer speed is above Windows' default, audio output (the default playback device: how it is connected, its format, with a tip for a sample rate above 96 kHz, and whether the sound effects that came with its driver are on; Bluetooth is flagged because it usually plays 0.1 to 0.3 seconds behind the game, and an app's virtual audio device gets a gray note; with USB sound on an Intel 500, 600 or 700 series board that has a separate TPM chip, the card links to Microsoft's fix for crackling), your network connection (a cable that runs below 1 Gbps although your network adapter can do more, or your Wi-Fi's band and signal; never the network's name), Core isolation (VBS / Memory integrity), Control Flow Guard (CFG; whole system - on globally is only a gray note, like Core isolation, green when kept on globally with specific programs off), what anti-cheats ask for (Secure Boot, TPM 2.0, UEFI, IOMMU and Memory integrity, and Control Flow Guard when it is turned off, with the games that need them; a gray note at most, because most games need none of it), Fault Tolerant Heap (FTH) and Windows Error Reporting (WerSvc).",
+        "Monitors:", "each monitor's refresh rate against its max and EDID preferred Hz (shown as calm info on laptops/handhelds running on battery at 60 Hz); what each monitor gets (HDR, automatic color management, full color or the reduced 4:2:2 and 4:2:0 that make small colored text blurry, bits per color), and whether a virtual screen from a remote play, streaming or VR program is still on; Windowed games optimizations plus live NVIDIA G-SYNC / AMD FreeSync and Windows VRR status, the range in which your main monitor can do it, and whether overlay planes (MPO) are available or turned off in the registry.",
+        "Input, audio, network & security:", "checks how each mouse and game controller is plugged in (straight in, through a hub, on a USB controller shared with a webcam, capture card, drive or audio device, on an older USB controller, or over Bluetooth), whether Windows' mouse acceleration is on and whether the pointer speed is above Windows' default, audio output (the default playback device: how it is connected, its format, with a tip for a sample rate above 96 kHz, and whether the sound effects that came with its driver are on; Bluetooth is flagged because it usually plays 0.1 to 0.3 seconds behind the game, and notes when the default or communications mic also uses the same headset's Hands-Free profile; and an app's virtual audio device gets a gray note; with USB sound on an Intel 500, 600 or 700 series board that has a separate TPM chip, the card links to Microsoft's fix for crackling), your network connection (a cable that runs below 1 Gbps although your network adapter can do more, or your Wi-Fi's band and signal; never the network's name), Core isolation (VBS / Memory integrity), Control Flow Guard (CFG; whole system - on globally is only a gray note, like Core isolation, green when kept on globally with specific programs off), what anti-cheats ask for (Secure Boot, TPM 2.0, UEFI, IOMMU and Memory integrity, and Control Flow Guard when it is turned off, with the games that need them; a gray note at most, because most games need none of it), Fault Tolerant Heap (FTH) and Windows Error Reporting (WerSvc).",
         "Memory, drives & drivers:", "checks the Windows page file (also when it is on a hard disk although an SSD has room, when memory nearly ran out, and when drivers hold unusually much of it), Drive health (SMART, the bugs in NVIDIA's and AMD's drivers that write far too much to a drive, too little free space, TRIM turned off, SSDs that get no memory from Windows any more because of an old way around blue screens, and a driver that blocks BypassIO, the shorter way to read that only games with DirectStorage use), shader cache (NVIDIA's or AMD's own one turned off or nearly full, and how big they and Windows' DirectX Shader Cache are), Windows Search (how big its index is, which folder fills it and how to take that one out, and a policy that has it index at full speed while you play; Copy summary leaves the folder's name out), and device drivers (devices on the motherboard and its cards with no driver or a failing one, the yellow marks in Device Manager, a graphics card that runs on Windows' basic driver, and on AMD PCs whether AMD Chipset Software or the drivers it brings are installed).",
         "Cards that only some PCs get:", "monitor connection (desktop PCs that use a graphics card and the CPU's built-in graphics at once: whether each monitor is plugged into the graphics card or into the motherboard, where every frame from the graphics card has to be copied over first, which costs FPS and adds delay) and Dual-CCD Ryzen X3D core parking (verifies amd3dvcacheSvc, Windows' AMD Processor Driver, Balanced power plan, Game Mode, and Xbox Game Bar with its list of games on X3D CPUs: AMD's driver learns from them that a game runs. A 9950X3D2 has 3D V-Cache on both CCDs, so neither the service nor Game Bar is asked for there). The others only show up when there is something to say: a restart that Windows waits for; virus protection that is off, out of date or paused; Windows' desktop compositor (dwm.exe) with 2 GB of memory or more, or a program that has kept a CPU core busy at a very high priority; an old WinRing0 driver (Defender can remove it, and its sensor or RGB program then stops working); and leftover program settings (Windows was told to give a program another priority, or to start another program in its place that is gone by now, or a tweak pack changed values for all of Windows that do harm, such as processor threads that programs are kept off; the card links to Windows tweaks, which can undo those)."
     )
@@ -52110,7 +53765,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "The card at the top says how many problems there are, how many are new, and of which kinds. Below it, a row of days shows when they happened: a small square for each problem, or a number per day when you look at 30 days. Point at one to see what it was. Red is for crashes and blue screens, blue for the graphics driver, amber for freezes, bad shutdowns, hardware, drives, network resets and low memory, and gray for Windows services and CPU slowdowns. Repeats of the same problem share one card that says how many times it happened. Each crash shows how long the program had been running, so a crash at launch stands out from one after hours of play; busy 30-day logs show the first 30 groups immediately with a Show more button. CPU slowed: Windows writes it once for each thread of the CPU and once a day at most, so its time and count don't say when or how often the PC was slow. The FPS & Latency Check shows how fast the CPU ran.",
         "Click a kind at the top (crashes, freezes ...) to show only that kind, and click it again to show everything, or use the search box (Ctrl+F, with an inline x clear button) to filter by app, game, DLL or error code. A card says in one sentence what happened. The area with the colored edge says where it happened and what helps: amber means you can do something, green that ZeroHook blocks that file already, gray that only the usual causes are known. Show details opens the whole explanation and what Windows recorded, Copy copies it, Copy All copies the visible filtered groups, Open Event Viewer opens Windows Event Viewer, Hide this app stops showing a program you don't care about, and New marks problems since you last looked.",
         "Repair Windows files, beside Open Event Viewer, has Windows check its own files and replace damaged ones with its originals (DISM, then sfc). It's worth a try when crashes point at Windows' own files. It usually takes 10 to 30 minutes, can download files from Windows Update, and says at the end in one sentence what came of it. It can't be undone: what Windows has replaced stays replaced, also after Restore Everything.",
-        "When a modded game crashes, ZeroHook reads the ReLimiter, UE4SS (noting active Ultra+ mods), REFramework and ReShade logs in its folder and lists them under Mods in this game, one row per mod that says whether its log has warnings. Show lines opens the warnings and errors from that session, the mods or installed plugins/scripts found and the log file, and Show dump shows a crash dump that UE4SS or REFramework saved.",
+        "When a modded game crashes, ZeroHook reads the ReLimiter, UE4SS (noting active Ultra+ mods), REFramework and ReShade logs in its folder and lists them under Mods in this game, one row per mod that says whether its log has warnings. For RHI crashes, freezes or .NET errors, it reads RHI's crash and session logs in %LOCALAPPDATA%\RHI\logs under App log (redacting user names, SIDs and tokens). Copy, Copy All and Save Report take only the type of the error, RHI's version, the log's file name and counts from it; its messages and activity stay on your PC. Show lines opens the warnings and errors from that session, the mods or installed plugins/scripts found and the log file, and Show dump shows a crash dump that UE4SS or REFramework saved.",
         "GPU reset: the graphics card or a part of it didn't answer in time, so Windows had it reset. One reset is one entry, also when Windows and NVIDIA's driver both noted it. Where the event logs have none, ZeroHook takes it from Windows' own reports about it (C:\Windows\LiveKernelReports) and reads only their code and time.",
         "Snipping Tool, NVIDIA's RTX Dynamic Vibrance plugin (sl.deepdvc.dll), the copies of DLSS and Streamline files that the NVIDIA driver downloads (160_E658700.bin, 1B0_E658703.dll), SCSKiller's recorder, Microsoft GameInput, Xbox Service and XBoxStat.exe get notes on what they are and what helps. For a copy of the RTX Dynamic Vibrance plugin that you allowed, the card points to Choose games. Snipping Tool's card can close the copies it leaves running in the background. A crash in crashhandler64.dll is one that Steam's crash reporter only wrote down: the cause is usually the game itself or something loaded into it, and the card says so. Crashes of Windows' desktop (dwm.exe), of sound drivers and effects in Windows' audio engine, in Microsoft's toolkit for app windows, in ReShade add-ons and Special K, and in files a program had already unloaded are explained too, and so are freezes of Store apps that Windows was only pausing.",
         "When Explorer crashes in a Windows file that draws the taskbar, the card names the program that changes the taskbar from inside Explorer, if there is one (TranslucentTB, Windhawk, ExplorerPatcher, StartAllBack, StartIsBack, Start11, Start10 or Open-Shell), and says what to try. ZeroHook looks at what Explorer has loaded now, not at the time of the crash, so a program you removed since then isn't named.",
@@ -52125,7 +53780,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Help & logs:", "Patch notes, Save Report, Open Logs, Debug Mode and Share System Scan.",
         "Open Logs:", "opens the folder with ZeroHook's logs.",
         "Debug Mode:", "detailed logging for $DebugModeHours hours, including the Auto-Run task at the next sign-in, then it switches itself off. Turn it on, reproduce the problem, then click Save Report. Its details stay in the log until you close ZeroHook, also when you switch it off first. The Help & logs button is yellow and says (debug on) while it is on.",
-        "Your user name:", "on screen, ZeroHook shows %USERNAME% in place of your Windows user name. Click it in the activity log, the Live DLL Hooks log or a list on the Defender Exclusions tab to see the real name and paths (the computer name stays %COMPUTERNAME%), and click again to hide them. It's hidden again every time ZeroHook starts, and the log file, reports, copied diagnostic summaries and scans always hide it (along with your display name, email, personal Bluetooth device names, cloud organization and UNC server names, VPN tunnel names, MAC addresses and network addresses that begin with 192.168)."
+        "Your user name:", "on screen, ZeroHook shows %USERNAME% in place of your Windows user name. Click it in the activity log, the Live DLL Hooks log or a list on the Defender Exclusions tab to see the real name and paths (the computer name stays %COMPUTERNAME%), and click again to hide them. It's hidden again every time ZeroHook starts, and the log file, reports, copied diagnostic summaries and scans always hide it (along with your display name, email, personal Bluetooth device names, cloud organization and UNC server names, VPN tunnel names, MAC addresses, home network addresses (192.168.x.x, 10.x.x.x and so on), IPv6 addresses and Steam IDs)."
     )
     Add-GuideCard $tools "Updates and patch notes" @(
         "The link next to the version at the top (Check for updates, or Up to date once a check found nothing newer) asks GitHub for a newer ZeroHook right away. Every download validates HTTPS GitHub redirects, checks the release's SHA-256 checksum (refusing releases without one) and verifies the swapped binary before starting it.",
@@ -52230,7 +53885,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     }
     Add-GuideTerms $block "Option: Windows tweaks (none by default)" ($tweakTerms.ToArray()) -Pill (New-GuideStatePill { @(Get-EnabledWindowsTweaks).Count -gt 0 -or ($ManualOnlyWindowsTweaks -and @(Get-ManualWindowsTweaksOn).Count -gt 0) })
     Add-GuideCard $block "Option: RGB protector" @(
-        "Never blocks anything itself. Starts these apps at sign-in, then closes them (including orphaned ASUS Aura HAL helpers spawned by LightingService after it stops): $(@($RgbProtectorProfiles.Values | ForEach-Object { if ($_.Tested) { "$($_.Name) (tested)" } else { $_.Name } }) -join ', ').",
+        "Never blocks anything itself. Starts these apps at sign-in, then closes them (including orphaned ASUS Aura HAL helpers spawned by LightingService after it stops): $(@($RgbProtectorProfiles.Values | ForEach-Object { $_.Name }) -join ', ').",
         "Not started, with the reason in the RGB protector window: $(@($RgbInfoOnlyApps | ForEach-Object { $_.Name }) -join ', ')."
     ) -Pill (New-GuideStatePill { Get-RgbProtectorEnabled })
     }
@@ -52322,7 +53977,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $Script:GuideDefaultExpanded = $false
     $Script:GuideCardOnThisPc = $true
     Add-GuideCard $tips "Steam client settings worth turning off" @(
-        "ZeroHook's 'Steam web helper' option (on by default) automatically turns off Steam's 3 Interface > Advanced web-view flags (GPU accelerated rendering, hardware video decoding and smooth scrolling) in HKCU\Software\Valve\Steam. Restart Steam afterwards so steamwebhelper applies them.",
+        "ZeroHook's 'Steam web helper' option (on by default) automatically turns off Steam's 2 Interface > Advanced GPU web-view flags (GPU accelerated rendering and hardware video decoding) in HKCU\Software\Valve\Steam, leaving smooth scrolling alone. Restart Steam afterwards so steamwebhelper applies them.",
         "What GPU accelerated rendering costs: in a test, Steam's web helper (steamwebhelper.exe) did GPU work for every frame the game showed, 104.5 times a second uncapped and 90.2 at a 90 FPS cap, about 0.24 ms each. That is 2.55% of the GPU's time uncapped.",
         "Extra settings inside Steam to cut steamwebhelper RAM & CPU usage further: Settings > Library > turn on Low Performance Mode, Low Bandwidth Mode and Disable Community Content; Settings > Friends & Chat > turn off Enable Animated Avatars & Animated Avatar Frames; or switch to View > Small Mode while playing demanding games.",
         "Steam turns its Vulkan layers back on every time it starts. With Auto-Run on, ZeroHook turns them off again after sign-in and 20 seconds after Steam starts (even when you restart Steam later or don't start it with Windows)."
@@ -56387,67 +58042,385 @@ function Get-ReShadeLogForProblem {
     return $null
 }
 
+# Classifies a log line's explicit severity prefix: "Error", "Warn", "Info", or "" when untagged.
+# Strips at most one leading timestamp and scans up to 3 leading bracketed tokens before checking unbracketed prefixes.
+function Get-LogLineSeverity {
+    param([string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return "" }
+    $s = $Line.TrimStart()
+    $tsPatterns = @(
+        '^\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]\s*[\|\-:]?\s*',
+        '^\[\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]\s*[\|\-:]?\s*',
+        '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s*[\|\-:]?\s*',
+        '^\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s*[\|\-:]?\s*'
+    )
+    foreach ($tp in $tsPatterns) {
+        if ($s -match $tp) { $s = $s.Substring($Matches[0].Length); break }
+    }
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($s -match '^\[([^\]]+)\]\s*[\|\-:]?\s*') {
+            $tok = $Matches[1].Trim()
+            $s = $s.Substring($Matches[0].Length)
+            if ($tok -match '^(?i)(?:ERR|ERROR|FATAL|CRIT|CRITICAL|FTL)$') { return "Error" }
+            if ($tok -match '^(?i)(?:WARN|WARNING|WRN)$') { return "Warn" }
+            if ($tok -match '^(?i)(?:INFO|INF|DBG|DEBUG|TRACE|TRC|VERB|VERBOSE|OK)$') { return "Info" }
+        } else {
+            break
+        }
+    }
+    if ($s -match '^(?i)(?:ERR|ERROR|FATAL|CRIT|CRITICAL|FTL)(?=\s*[:\|\-])' -or $s -cmatch '^(?:ERR|ERROR|FATAL|CRIT|CRITICAL|FTL)(?=\s|$)') { return "Error" }
+    if ($s -match '^(?i)(?:WARN|WARNING|WRN)(?=\s*[:\|\-])' -or $s -cmatch '^(?:WARN|WARNING|WRN)(?=\s|$)') { return "Warn" }
+    if ($s -match '^(?i)(?:INFO|INF|DBG|DEBUG|TRACE|TRC|VERB|VERBOSE)(?=\s*[:\|\-])' -or $s -cmatch '^(?:INFO|INF|DBG|DEBUG|TRACE|TRC|VERB|VERBOSE)(?=\s|$)') { return "Info" }
+    return ""
+}
+
+# RHI app logs (%LOCALAPPDATA%\RHI\logs): crash_YYYY-MM-DD_HH-MM-SS.txt and session_YYYY-MM-DD_HH-MM-SS[_N].txt.
+function Hide-RhiLogLine {
+    param([string]$Line)
+    if ([string]::IsNullOrEmpty($Line)) { return "" }
+    $s = [regex]::Replace($Line, '(?i)S-1-5-21-\d+-\d+-\d+-\d+', 'S-1-5-21-x-x-x-x')
+    $s = Hide-Username $s
+    $s = [regex]::Replace($s, '\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+\b', '[token]')
+    $s = [regex]::Replace($s, '(?i)(Bearer\s+)\S+', '$1[token]')
+    return $s
+}
+
+function Get-RhiLogForProblem {
+    param([DateTime]$Time, [string]$LogsDir = "", $StartTime = $null)
+    if (-not $LogsDir) {
+        $localApp = if ($UserLocalAppData) {
+            [string]$UserLocalAppData
+        } elseif ($Script:RunsAsSystem -and $Script:UserContext -and $Script:UserContext.ProfilePath) {
+            Join-Path ([string]$Script:UserContext.ProfilePath) "AppData\Local"
+        } else { [string]$env:LOCALAPPDATA }
+        if ([string]::IsNullOrWhiteSpace($localApp)) { return $null }
+        $rhiDir = Join-Path $localApp "RHI"
+        if (-not [System.IO.Directory]::Exists($rhiDir) -or (Test-PathHasReparsePoint -Path $rhiDir)) { return $null }
+        $LogsDir = Join-Path $rhiDir "logs"
+    }
+    if (-not [System.IO.Directory]::Exists($LogsDir) -or (Test-PathHasReparsePoint -Path $LogsDir)) { return $null }
+    # RHI writes "2.9.7.4 beta 7". Three digits at most behind the word, so that no other number passes as a version
+    $safeVerRe = '^v?\d+(?:\.\d+){0,3}(?:[- ](?:alpha|beta|rc|preview|dev|nightly|pre|hotfix)(?:[. ]?\d{1,3})?)?$'
+    $parseTs = {
+        param([string]$Name)
+        if ($Name -match '^(?:crash|session)_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})(?:_\d+)?\.txt$') {
+            $dt = [DateTime]::MinValue
+            if ([DateTime]::TryParseExact("$($Matches[1]) $($Matches[2]):$($Matches[3]):$($Matches[4])", 'yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeLocal, [ref]$dt)) {
+                return $dt
+            }
+        }
+        return $null
+    }
+    $files = @(Get-ChildItem -LiteralPath $LogsDir -File -ErrorAction SilentlyContinue | Where-Object { -not (Test-IsReparsePoint -Path $_.FullName) })
+    $sessionEntries = [System.Collections.Generic.List[object]]::new()
+    foreach ($sf in @($files | Where-Object { $_.Name -like 'session_*.txt' })) {
+        $sTs = & $parseTs $sf.Name
+        if ($null -ne $sTs) { [void]$sessionEntries.Add([PSCustomObject]@{ File = $sf; Ts = $sTs }) }
+    }
+    $hasSessionBetween = {
+        param([DateTime]$A, [DateTime]$B)
+        $lo = if ($A -le $B) { $A } else { $B }
+        $hi = if ($A -le $B) { $B } else { $A }
+        foreach ($se in $sessionEntries) {
+            if ($se.Ts -gt $lo -and $se.Ts -le $hi) { return $true }
+        }
+        return $false
+    }
+    $bestCrash = $null; $bestCrashGapSec = [double]::MaxValue; $bestCrashTerm = $false; $bestCrashInterv = $true
+    foreach ($f in @($files | Where-Object { $_.Name -like 'crash_*.txt' })) {
+        $ts = & $parseTs $f.Name
+        if ($null -eq $ts) { continue }
+        $gapSec = [Math]::Abs(($ts - $Time).TotalSeconds)
+        if ($gapSec -gt 180.0) { continue }
+        $txt = Read-ModLogText $f.FullName
+        if (-not $txt) { continue }
+        $isTerm = ($txt -match '(?im)^Terminating\s*:\s*True\b')
+        $interv = [bool](& $hasSessionBetween $Time $ts)
+        $take = $false
+        if ($null -eq $bestCrash) {
+            $take = $true
+        } elseif ($interv -ne $bestCrashInterv) {
+            $take = (-not $interv)
+        } elseif ($isTerm -ne $bestCrashTerm -and $gapSec -le 15.0 -and $bestCrashGapSec -le 15.0 -and [Math]::Abs($gapSec - $bestCrashGapSec) -le 15.0 -and -not $interv -and -not $bestCrashInterv) {
+            $take = $isTerm
+        } elseif ($gapSec -lt $bestCrashGapSec) {
+            $take = $true
+        } elseif ($gapSec -eq $bestCrashGapSec -and $isTerm -and -not $bestCrashTerm) {
+            $take = $true
+        } elseif ($gapSec -eq $bestCrashGapSec -and $isTerm -eq $bestCrashTerm -and $f.LastWriteTime -gt $bestCrash.File.LastWriteTime) {
+            $take = $true
+        }
+        if ($take) {
+            $bestCrash = [PSCustomObject]@{ File = $f; Text = $txt; Ts = $ts; Term = $isTerm; GapSec = $gapSec; Intervening = $interv }
+            $bestCrashGapSec = $gapSec; $bestCrashTerm = $isTerm; $bestCrashInterv = $interv
+        }
+    }
+    $hasStart = ($StartTime -is [DateTime] -and $StartTime -gt [DateTime]::MinValue)
+    # A crash log of another launch, or of an error that RHI survived some time before, gives way to the log of the launch that crashed
+    if ($bestCrash -and ($bestCrash.Intervening -or (-not $bestCrash.Term -and $bestCrash.GapSec -gt 30.0))) {
+        foreach ($se in $sessionEntries) {
+            if ($se.Ts -le $Time -and ($se.File.LastWriteTime -ge $Time.AddMinutes(-2) -or ($hasStart -and [Math]::Abs(($se.Ts - $StartTime).TotalSeconds) -le 30.0))) { $bestCrash = $null; break }
+        }
+    }
+    if ($bestCrash) {
+        $rawVer = if ($bestCrash.Text -match '(?im)^App version\s*:\s*(.+)$') { $Matches[1].Trim() } else { "" }
+        $ver = Hide-RhiLogLine $rawVer
+        $repVer = if ($rawVer.Length -le 32 -and $rawVer -match $safeVerRe) { $rawVer } else { "" }
+        $notes = [System.Collections.Generic.List[string]]::new()
+        $outLines = [System.Collections.Generic.List[string]]::new()
+        $repLines = [System.Collections.Generic.List[string]]::new()
+        $msgCnt = 0; $actCnt = 0
+        $inActivity = $false; $actLines = [System.Collections.Generic.List[string]]::new()
+        foreach ($rawLn in @($bestCrash.Text -split '\r?\n')) {
+            $ln = $rawLn.Trim()
+            if (-not $ln) { continue }
+            if ($ln -match '(?i)^Recent Activity Log') { $inActivity = $true; continue }
+            # Behind its activity RHI lists the assemblies and names the file. Lines of box characters only part the sections
+            if ($ln -match '^(?:Loaded Assemblies|End of report)\b') { break }
+            if ($ln -match '^[\u2500-\u257F=-]{5,}$') { continue }
+            if ($inActivity) { $actCnt++; [void]$actLines.Add((Hide-RhiLogLine $ln)); continue }
+            if ($ln -match '(?i)^(Source|Exception|Message|Inner Exception)\s*:\s*(.+)$') {
+                $fld = $Matches[1]
+                $val = $Matches[2].Trim()
+                $clean = Hide-RhiLogLine "${fld}: $val"
+                if ($fld -ieq 'Source') {
+                    [void]$notes.Add($clean)
+                } else {
+                    [void]$outLines.Add("[ERROR] $clean")
+                    if ($fld -ieq 'Exception' -or $fld -ieq 'Inner Exception') {
+                        $scrubbed = if (Get-Command Format-ScanDotNetExceptionCode -ErrorAction SilentlyContinue) { Format-ScanDotNetExceptionCode -RawCode $val } else { "" }
+                        if ($scrubbed) { [void]$repLines.Add("${fld}: $scrubbed") }
+                    } else {
+                        $msgCnt++
+                    }
+                }
+            }
+        }
+        foreach ($al in @($actLines | Select-Object -Last 6)) { [void]$notes.Add("Activity: $al") }
+        [void]$repLines.Add("Left out here, Windows Errors > Show lines has them. Messages: $msgCnt, activity lines: $actCnt")
+        $matchTxt = if ($bestCrash.Term -and $bestCrash.GapSec -le 30.0 -and -not $bestCrash.Intervening) {
+            "caught this crash ($($bestCrash.Ts.ToString('HH:mm:ss')))"
+        } elseif (-not $bestCrash.Term -and $bestCrash.GapSec -le 30.0 -and -not $bestCrash.Intervening) {
+            "logged at $($bestCrash.Ts.ToString('HH:mm:ss'))"
+        } else {
+            $sign = if ($bestCrash.Ts -gt $Time) { "+" } else { "-" }
+            "nearby crash log ($($bestCrash.Ts.ToString('HH:mm:ss')), ${sign}$([Math]::Round($bestCrash.GapSec))s; may be another launch)"
+        }
+        $item = New-ModLogItem -Tool "RHI" -Version $ver -File $bestCrash.File.FullName -Match $matchTxt -Lines (Compress-ModLogLines $outLines.ToArray()) -Notes $notes.ToArray()
+        Add-Member -InputObject $item -NotePropertyName IsAppLog -NotePropertyValue $true -Force
+        Add-Member -InputObject $item -NotePropertyName ReportVersion -NotePropertyValue $repVer -Force
+        Add-Member -InputObject $item -NotePropertyName ReportLines -NotePropertyValue $repLines.ToArray() -Force
+        Add-Member -InputObject $item -NotePropertyName ErrorCount -NotePropertyValue $outLines.Count -Force
+        Add-Member -InputObject $item -NotePropertyName WarnCount -NotePropertyValue 0 -Force
+        return $item
+    }
+    $bestSess = $null; $bestTier = 99; $bestGapSec = [double]::MaxValue
+    foreach ($se in $sessionEntries) {
+        $f = $se.File; $ts = $se.Ts
+        # The launch whose start Windows names. RHI's file is written for the last time before Windows notes the crash
+        $isLaunch = ($hasStart -and $ts -le $Time -and [Math]::Abs(($ts - $StartTime).TotalSeconds) -le 30.0)
+        # Two minutes: an idle RHI writes one line a minute, and Windows notes the crash some seconds later
+        if ($ts -gt $Time.AddMinutes(1) -or ($f.LastWriteTime -lt $Time.AddMinutes(-2) -and -not $isLaunch)) { continue }
+        $tier = 99; $gapSec = [double]::MaxValue
+        if ($isLaunch -or ($hasStart -and [Math]::Abs(($ts - $StartTime).TotalMinutes) -le 3.0 -and $ts -le $Time -and $f.LastWriteTime -ge $Time)) {
+            $tier = 0; $gapSec = [Math]::Abs(($ts - $StartTime).TotalSeconds)
+        } elseif ($ts -le $Time -and $f.LastWriteTime -ge $Time) {
+            $tier = 1; $gapSec = [Math]::Abs(($f.LastWriteTime - $Time).TotalSeconds)
+        } elseif ($ts -le $Time -and $f.LastWriteTime -ge $Time.AddMinutes(-2) -and $f.LastWriteTime -lt $Time) {
+            $tier = 2; $gapSec = ($Time - $f.LastWriteTime).TotalSeconds
+        } elseif ($ts -gt $Time -and $ts -le $Time.AddMinutes(1) -and $f.LastWriteTime -ge $Time.AddMinutes(-1)) {
+            $tier = 3; $gapSec = ($ts - $Time).TotalSeconds
+        } else { continue }
+        $take = $false
+        if ($tier -lt $bestTier) { $take = $true }
+        elseif ($tier -eq $bestTier -and $gapSec -lt $bestGapSec) { $take = $true }
+        elseif ($tier -eq $bestTier -and $gapSec -eq $bestGapSec -and $ts -gt $bestSess.Ts) { $take = $true }
+        if ($take) {
+            $bestSess = [PSCustomObject]@{ File = $f; Ts = $ts; Tier = $tier }
+            $bestTier = $tier; $bestGapSec = $gapSec
+        }
+    }
+    if ($bestSess) {
+        $txt = Read-ModLogText $bestSess.File.FullName
+        if (-not $txt) { return $null }
+        $ver = if ($txt -match '(?i)RHI\s+v(\d[\d.]*(?:[- ](?:alpha|beta|rc|preview|dev|nightly|pre|hotfix)(?:[. ]?\d{1,3}(?!\d))?)?)') { $Matches[1] } else { "" }
+        $repVer = if ($ver.Length -le 32 -and $ver -match $safeVerRe) { $ver } else { "" }
+        $winStart = $Time.AddMinutes(-2)
+        $winEnd = $Time.AddSeconds(30)
+        $curDate = $bestSess.Ts.Date
+        $prevTod = $bestSess.Ts.TimeOfDay
+        $lastInWindow = $false
+        $sawAnyTs = $false
+        $seenErrs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $errs = [System.Collections.Generic.List[string]]::new()
+        $errCount = 0; $warnCount = 0
+        $outsideErrs = 0
+        foreach ($rawLn in @($txt -split '\r?\n')) {
+            $trimmed = $rawLn.Trim()
+            if (-not $trimmed) { continue }
+            $inWin = $true
+            if ($trimmed -match '^\[?(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,]\d+)?(Z|[+-]\d{2}:?\d{2})?\]?') {
+                $ldt = [DateTime]::MinValue
+                $tsOk = $false
+                if ($Matches[3]) {
+                    $dto = [DateTimeOffset]::MinValue
+                    if ([DateTimeOffset]::TryParse("$($Matches[1])T$($Matches[2])$($Matches[3])", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$dto)) {
+                        $ldt = $dto.LocalDateTime
+                        $tsOk = $true
+                    }
+                } elseif ([DateTime]::TryParseExact("$($Matches[1]) $($Matches[2])", 'yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeLocal, [ref]$ldt)) {
+                    $tsOk = $true
+                }
+                if ($tsOk) {
+                    $curDate = $ldt.Date; $prevTod = $ldt.TimeOfDay; $sawAnyTs = $true
+                    $lastInWindow = ($ldt -ge $winStart -and $ldt -le $winEnd)
+                    $inWin = $lastInWindow
+                }
+            } elseif ($trimmed -match '^\[?(\d{2}):(\d{2}):(\d{2})(?:[.,]\d+)?\]?') {
+                $hh = [int]$Matches[1]; $mm = [int]$Matches[2]; $ss = [int]$Matches[3]
+                if ($hh -lt 24 -and $mm -lt 60 -and $ss -lt 60) {
+                    $tod = [TimeSpan]::new($hh, $mm, $ss)
+                    # The lines are in order, so an earlier time of day is another day: a PC that slept from one evening to the next as well.
+                    # Not when the clock was set back, as for winter time: no line is from after the last change of its file
+                    if ($tod -lt $prevTod -and ($prevTod - $tod).TotalMinutes -ge 5.0) {
+                        if ($curDate.AddDays(1).Add($tod) -le $bestSess.File.LastWriteTime.AddMinutes(5)) { $curDate = $curDate.AddDays(1) }
+                        $prevTod = $tod
+                    } elseif ($tod -ge $prevTod) {
+                        $prevTod = $tod
+                    }
+                    $ldt = $curDate.Add($tod)
+                    $sawAnyTs = $true
+                    $lastInWindow = ($ldt -ge $winStart -and $ldt -le $winEnd)
+                    $inWin = $lastInWindow
+                }
+            } elseif ($sawAnyTs) {
+                $inWin = $lastInWindow
+            }
+            $sev = Get-LogLineSeverity $trimmed
+            $isHit = $false
+            $isErrSev = $false
+            if ($sev -eq "Info") { continue }
+            elseif ($sev -eq "Error") { $isHit = $true; $isErrSev = $true }
+            elseif ($sev -eq "Warn") { $isHit = $true; $isErrSev = $false }
+            else {
+                $probe = [regex]::Replace($trimmed, '(?i)\b0\s+(?:fail(?:ed|ures?)|errors?|warnings?|exceptions?|crash(?:es)?)\b', ' ')
+                $probe = [regex]::Replace($probe, '(?i)\b(?:no|zero|without)\s+(?:errors?|warnings?|failures?|exceptions?|crash(?:es)?)\b', ' ')
+                $probe = [regex]::Replace($probe, '(?i)\b(?:errors?|warnings?|fail(?:ed|ures?))\s*(?:count)?\s*[:=]\s*0\b', ' ')
+                $probe = [regex]::Replace($probe, '(?i)\b(?:crash|exception|error)\s+(?:reporting|handler|telemetry|uploader|dialog|watcher|logger|monitor)s?\b', ' ')
+                if ($probe -match '(?i)\b(?:unhandled\s+exception|fatal|critical|crashed|crash|failed|exception|error)\b') {
+                    $isHit = $true
+                    $isErrSev = ($probe -match '(?i)\b(?:unhandled\s+exception|fatal|critical|crashed|exception)\b')
+                }
+            }
+            if (-not $isHit) { continue }
+            if (-not $inWin) { $outsideErrs++; continue }
+            $cleaned = Hide-RhiLogLine $trimmed
+            if ($seenErrs.Add($cleaned)) {
+                [void]$errs.Add($cleaned)
+                if ($isErrSev) { $errCount++ } else { $warnCount++ }
+            }
+        }
+        $sessMatch = if ($bestSess.Ts -gt $Time) {
+            "nearby session started $($bestSess.Ts.ToString('HH:mm:ss')) (after event time; may be a later launch)"
+        } elseif ($bestSess.Tier -eq 2) {
+            "session started $($bestSess.Ts.ToString('HH:mm:ss')) (ended shortly before event)"
+        } else {
+            "session started $($bestSess.Ts.ToString('HH:mm:ss'))"
+        }
+        $notes = @()
+        if ($errs.Count -eq 0 -and $outsideErrs -gt 0) {
+            $notes = @("Other errors exist outside this event's time window")
+        }
+        $repLines = if (($errCount + $warnCount) -gt 0) {
+            @("Errors: $errCount, Warnings: $warnCount. The lines are left out here, Windows Errors > Show lines has them")
+        } else {
+            @("No warnings or errors that say anything about the crash")
+        }
+        $item = New-ModLogItem -Tool "RHI" -Version $ver -File $bestSess.File.FullName -Match $sessMatch -Lines (Compress-ModLogLines $errs.ToArray()) -Notes $notes
+        Add-Member -InputObject $item -NotePropertyName IsAppLog -NotePropertyValue $true -Force
+        Add-Member -InputObject $item -NotePropertyName ReportVersion -NotePropertyValue $repVer -Force
+        Add-Member -InputObject $item -NotePropertyName ReportLines -NotePropertyValue $repLines -Force
+        Add-Member -InputObject $item -NotePropertyName ErrorCount -NotePropertyValue $errCount -Force
+        Add-Member -InputObject $item -NotePropertyName WarnCount -NotePropertyValue $warnCount -Force
+        return $item
+    }
+    return $null
+}
+
 # Mod logs for one crash or freeze (cached; Refresh clears the cache)
 function Get-ModLogsForProblem {
     param($Problem)
-    if (-not $Problem -or $Problem.Kind -notin @("Crash", "Hang") -or -not $Problem.AppPath) { return @() }
-    $key = "$($Problem.AppPath)|$($Problem.Time.Ticks)|$($Problem.ProcessId)"
+    if (-not $Problem) { return @() }
+    # Not [IO.Path]: it throws on a quote or a pipe, and a service can have one in its name
+    $appName = if ($Problem.PSObject.Properties['AppPath'] -and $Problem.AppPath) { "$($Problem.AppPath)" -replace '^.*[\\/]', '' }
+               elseif ($Problem.PSObject.Properties['App'] -and $Problem.App) { "$($Problem.App)" -replace '^.*[\\/]', '' } else { "" }
+    $isRhi = ($appName -ieq "RHI.exe" -and $Problem.Kind -in @("Crash", "Hang", "DotNet"))
+    if (-not $isRhi -and ($Problem.Kind -notin @("Crash", "Hang") -or -not $Problem.AppPath)) { return @() }
+    $key = "$($Problem.AppPath)|$appName|$($Problem.Kind)|$($Problem.Time.Ticks)|$($Problem.ProcessId)"
     if ($Script:ModLogCache.ContainsKey($key)) { return @($Script:ModLogCache[$key]) }
     $result = @()
     try {
-        $folder = Get-ModLogFolder $Problem.AppPath
-        if ($folder) {
-            $exeName = [IO.Path]::GetFileName($Problem.AppPath)
-            $exeBase = [IO.Path]::GetFileNameWithoutExtension($Problem.AppPath)
-            $result = @(
-                (Get-ReLimiterLogForProblem -Folder $folder -ExeBase $exeBase -ProcId $Problem.ProcessId -Time $Problem.Time)
-                (Get-UE4SSLogForProblem -Folder $folder -Time $Problem.Time -StartTime $Problem.StartTime)
-                (Get-REFrameworkLogForProblem -Folder $folder -Time $Problem.Time -StartTime $Problem.StartTime)
-                (Get-ReShadeLogForProblem -Folder $folder -ExeName $exeName -Time $Problem.Time -StartTime $Problem.StartTime)
-            ) | Where-Object { $_ }
+        if ($isRhi) {
+            $pStart = if ($Problem.PSObject.Properties['StartTime']) { $Problem.StartTime } else { $null }
+            $rhiLog = Get-RhiLogForProblem -Time $Problem.Time -StartTime $pStart
+            if ($rhiLog) { $result = @($rhiLog) }
+        } else {
+            $folder = Get-ModLogFolder $Problem.AppPath
+            if ($folder) {
+                $exeName = [IO.Path]::GetFileName($Problem.AppPath)
+                $exeBase = [IO.Path]::GetFileNameWithoutExtension($Problem.AppPath)
+                $result = @(
+                    (Get-ReLimiterLogForProblem -Folder $folder -ExeBase $exeBase -ProcId $Problem.ProcessId -Time $Problem.Time)
+                    (Get-UE4SSLogForProblem -Folder $folder -Time $Problem.Time -StartTime $Problem.StartTime)
+                    (Get-REFrameworkLogForProblem -Folder $folder -Time $Problem.Time -StartTime $Problem.StartTime)
+                    (Get-ReShadeLogForProblem -Folder $folder -ExeName $exeName -Time $Problem.Time -StartTime $Problem.StartTime)
+                ) | Where-Object { $_ }
+            }
         }
     } catch {
-        Write-DiagnosticSkip -Source "EVENTS" -Context "Read mod logs" -Target (Hide-Username $Problem.AppPath) -ErrorRecord $_
+        Write-DiagnosticSkip -Source "EVENTS" -Context "Read mod logs" -Target (Hide-Username $(if ($Problem.AppPath) { $Problem.AppPath } else { $appName })) -ErrorRecord $_
     }
     $Script:ModLogCache[$key] = @($result)
     return @($result)
 }
 
-# ReLimiter (a ReShade add-on) works with DLSS Frame Generation and Reflex, and with it some games crash in a
-# DLSS / Streamline file when they close, which is harmless. A note for such a crash when ReLimiter was loaded
-# in the session that crashed (its own log or ReShade's list of add-ons), or is in the game's folder now.
+# ReLimiter's quit-crash note was retired once ReLimiter fixed its exit crash (keep stub for callers/tests).
 function Get-ReLimiterCrashNote {
     param($Problem, [object[]]$ModLogs)
-    if (-not $Problem -or $Problem.Kind -ne "Crash" -or -not $Problem.Module) { return "" }
-    Ensure-LiveHookTables
-    $dllName = "$($Problem.Module)".ToLowerInvariant()
-    if (-not $LiveHookMap.ContainsKey($dllName) -or $LiveHookMap[$dllName] -ne "DLSSStreamline") { return "" }
-    $state = ""
-    foreach ($ml in @($ModLogs)) {
-        if (-not $ml) { continue }
-        if ($ml.Tool -eq "ReLimiter") {
-            if (-not $ml.NoLog) { $state = "loaded"; break }
-            if (-not $state) { $state = "installed" }
-            continue
-        }
-        if ($ml.Tool -ne "ReShade") { continue }
-        foreach ($n in @($ml.Notes)) {
-            if ("$n" -match '(?i)^Add-ons: .*\bReLimiter\b') { $state = "loaded" }
-            elseif (-not $state -and "$n" -match '(?i)^Add-ons in the game folder now: .*\bReLimiter\b') { $state = "installed" }
-        }
-    }
-    if (-not $state) { return "" }
-    $first = if ($state -eq "loaded") { "ReLimiter was loaded in this session." } else { "ReLimiter is installed for this game." }
-    return "$first With it, some games crash in $($Problem.Module) when they close. If it happened when you quit the game, it's harmless."
+    return ""
 }
 
-# Text for Copy, Copy All and bug reports
+# Text for Copy, Copy All and bug reports, all of which leave the PC. RHI's logs tell what the user did, with names of games and folders:
+# only the types of the errors, the version, the file's name and counts are taken from them. The page and its Show lines have the lines.
 function Format-ModLogText {
     param([object[]]$Logs, [string]$Indent = "    ")
     $lines = [System.Collections.Generic.List[string]]::new()
     if (-not @($Logs).Count) { return @() }
-    $lines.Add("$($Indent)Mod logs:")
+    $safeVerRe = '^v?\d+(?:\.\d+){0,3}(?:[- ](?:alpha|beta|rc|preview|dev|nightly|pre|hotfix)(?:[. ]?\d{1,3})?)?$'
+    $safeFileRe = '^(?:crash|session)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?\.txt$'
+    $allApp = (@($Logs | Where-Object { -not ($_.PSObject.Properties['IsAppLog'] -and $_.IsAppLog) }).Count -eq 0)
+    $lines.Add("$($Indent)$(if ($allApp) { 'App log:' } else { 'Mod logs:' })")
     foreach ($l in $Logs) {
+        $isApp = [bool]($l.PSObject.Properties['IsAppLog'] -and $l.IsAppLog)
+        if ($isApp) {
+            $rawV = if ($l.PSObject.Properties['ReportVersion']) { "$($l.ReportVersion)" } else { "$($l.Version)" }
+            $safeV = if ($rawV.Length -le 32 -and $rawV -match $safeVerRe) { $rawV } else { "" }
+            $leaf = try { [System.IO.Path]::GetFileName("$($l.File)") } catch { "" }
+            $safeF = if ($leaf -match $safeFileRe) { $leaf } else { "RHI log file" }
+            $lines.Add("$Indent  $($l.Tool)$(if ($safeV) { " $safeV" }) ($($l.Match)): $safeF")
+            if ($l.PSObject.Properties['ReportLines'] -and $null -ne $l.ReportLines) {
+                foreach ($rl in @($l.ReportLines)) { $lines.Add("$Indent    > $rl") }
+            } else {
+                $ec = if ($l.PSObject.Properties['ErrorCount']) { [int]$l.ErrorCount } else { 0 }
+                $wc = if ($l.PSObject.Properties['WarnCount']) { [int]$l.WarnCount } else { 0 }
+                if (($ec + $wc) -gt 0) {
+                    $lines.Add("$Indent    > Errors: $ec, Warnings: $wc. The lines are left out here, Windows Errors > Show lines has them")
+                } elseif (-not $l.NoLog) {
+                    $lines.Add("$Indent    No warnings or errors that say anything about the crash")
+                }
+            }
+            continue
+        }
         $lines.Add("$Indent  $($l.Tool)$(if ($l.Version) { " $($l.Version)" }) ($($l.Match)): $(Hide-Username $l.File)")
         foreach ($n in $l.Notes) { $lines.Add("$Indent    $(Hide-Username $n)") }
         if ($l.Lines.Count) { foreach ($x in $l.Lines) { $lines.Add("$Indent    > $(Hide-Username $x)") } }
@@ -58562,7 +60535,13 @@ function Export-SystemScanForGS {
                 # A list's first line has ZeroHook's own names for the columns: an account called "Module" must not change them
                 # The report's first line is for a program and holds only ZeroHook's own words and numbers (Get-ReportJsonLine)
                 $headEnd = if ($scanFile.Extension -eq ".csv" -or ($scanFile.Name -eq "zerohook-report.txt" -and $scanText.StartsWith('{"zhReport":', [System.StringComparison]::Ordinal))) { $scanText.IndexOf("`n") + 1 } else { 0 }
-                $scanMasked = ($scanText.Substring(0, $headEnd) + (Hide-ScanLeftovers -Text (Hide-Username $scanText.Substring($headEnd)) -Names $scanNames)) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\u2028\u2029]', ''
+                $scanBody = $scanText.Substring($headEnd)
+                if ($scanFile.Extension -eq ".csv") {
+                    # A cell with nothing but 10.1.1.45 is a version, which Hide-Username takes for an address: the word in front keeps it, and goes again
+                    $versionCell = '(?=10(?:\.\d{1,3}){3}"(?:,|\r?$))'
+                    $scanBody = (Hide-Username ($scanBody -replace ('(?m)(?<=,")' + $versionCell), 'version=')) -replace ('(?m)(?<=,")version=' + $versionCell), ''
+                } else { $scanBody = Hide-Username $scanBody }
+                $scanMasked = ($scanText.Substring(0, $headEnd) + (Hide-ScanLeftovers -Text $scanBody -Names $scanNames)) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\u2028\u2029]', ''
                 if ($scanMasked -cne $scanText) {
                     [System.IO.File]::WriteAllText($scanFile.FullName, $scanMasked, (New-Object System.Text.UTF8Encoding($true)))
                     Write-DiagnosticLog -Level "INFO" -Source "SYSTEMSCAN" -Message "User or PC name / control chars scrubbed in $($scanFile.Name) before saving the zip."
@@ -58618,7 +60597,7 @@ function Export-SystemScanForGS {
         $readmeLines.Add("ZeroHookCovers = True means ZeroHook already handles the item. ZeroHookOption names the checkbox that controls it, if any.")
         $readmeLines.Add("PC ID is a random code ZeroHook made at your first scan, so GS can tell which scans came from the same PC. It is not based on your hardware or your account.")
         $readmeLines.Add("Integrity (SHA-256) is a plain checksum of the other files in this zip so GS's checker can tell if anything was changed or corrupted.")
-        $readmeLines.Add("Your Windows username, account display name, email, other local profile names, OneDrive/Dropbox org names, UNC server names and PC name are replaced with placeholders (%USERNAME%, %COMPUTERNAME%, %USEREMAIL%, %OTHERUSER%, %ORG%, %SERVER%), and so are names of VPN tunnels, MAC addresses and network addresses that begin with 192.168 (%TUNNEL%, %MAC%, %IP%).")
+        $readmeLines.Add("Your Windows username, account display name, email, other local profile names, OneDrive/Dropbox org names, UNC server names and PC name are replaced with placeholders (%USERNAME%, %COMPUTERNAME%, %USEREMAIL%, %OTHERUSER%, %ORG%, %SERVER%), and so are names of VPN tunnels, MAC addresses, home network addresses (192.168.x.x, 10.x.x.x and so on), IPv6 addresses and Steam IDs (%TUNNEL%, %MAC%, %IP%, %STEAMID%).")
         $readmeLines.Add("If ZeroHook ran as another account than the one signed in (an admin's password typed when it started), the signed-in account's name is replaced with %SIGNEDINUSER%.")
         $readmeLines.Add("No command lines of your programs, documents, browser data, passwords or files from your folders are included.")
         $readmeLines.Add("Nothing was uploaded; this zip only goes where you send it.")
@@ -58730,7 +60709,7 @@ function Invoke-SystemScanForGS {
             "- What Windows recorded in the last 30 days: crashes, freezes and blue screens, with the names of the programs.`n" +
             "- Your PC's main parts and settings: CPU, graphics card and its memory, RAM, board, displays, power plan, page file, antivirus, core isolation, CFG and PC Health Check's results.`n" +
             "- ZeroHook's options and Exclusions List.`n`n" +
-            "Your user name, display name, email and PC name are replaced, and so are names of servers and VPN tunnels, and MAC addresses. It has no documents, browser data or passwords. Nothing is uploaded: you send the zip yourself.`n`n" +
+            "Your user name, display name, email and PC name are replaced, and so are names of servers and VPN tunnels, MAC addresses, home network addresses (192.168.x.x, 10.x.x.x and so on), IPv6 addresses and Steam IDs. It has no documents, browser data or passwords. Nothing is uploaded: you send the zip yourself.`n`n" +
             "It usually takes 10 to 30 seconds, and you can cancel it. Create the scan now?") `
         -OkText "Yes" -CancelText "No" -CheckState $addReport `
         -CheckText "Add ZeroHook's own report, the same as Save Report makes: its options, changes, errors and log, and your newest FPS & Latency Checks. GS needs it when something doesn't work. It can name games."
@@ -60643,10 +62622,15 @@ function Get-ModLogSummary {
     param($Log, [string]$Note = "")
     $lines = @($Log.Lines)
     $count = 0; $wrong = 0
-    foreach ($l in $lines) {
-        if ("$l" -match '^\.\.\. (\d+) earlier lines? not shown') { $count += [int]$Matches[1]; continue }
-        $count++
-        if ("$l" -match '^\W*(ERROR|FATAL|CRITICAL)\b') { $wrong++ }
+    if ($Log.PSObject.Properties['IsAppLog'] -and $Log.IsAppLog -and $Log.PSObject.Properties['ErrorCount'] -and $Log.PSObject.Properties['WarnCount']) {
+        $wrong = [int]$Log.ErrorCount
+        $count = $wrong + [int]$Log.WarnCount
+    } else {
+        foreach ($l in $lines) {
+            if ("$l" -match '^\.\.\. (\d+) earlier lines? not shown') { $count += [int]$Matches[1]; continue }
+            $count++
+            if ((Get-LogLineSeverity "$l") -eq "Error" -or "$l" -match '^\W*(ERROR|FATAL|CRITICAL)\b') { $wrong++ }
+        }
     }
     $s = if ($count -ne 1) { "s" } else { "" }
     $what = if ($wrong -and $wrong -eq $count) { "error$s" } elseif ($wrong) { "warnings and errors" } else { "warning$s" }
@@ -60727,13 +62711,14 @@ function New-ErrorButton {
     return $btn
 }
 
-# "Mods in this game": a row for each mod whose log ZeroHook found, with what it says in a few words. Its lines open below it.
+# "Mods in this game" (or "App log" when only app-own logs such as RHI's were found): a row for each log. Its lines open below it.
 function Add-ErrorMods {
     param($Body, [object[]]$Logs, [string]$ReLimiterNote = "")
-    [void]$Body.Children.Add((New-UiText -Text "Mods in this game" -Color "#8E8E9C" -Margin "0,10,0,0"))
+    $allApp = (@($Logs).Count -gt 0 -and @($Logs | Where-Object { -not ($_.PSObject.Properties['IsAppLog'] -and $_.IsAppLog) }).Count -eq 0)
+    [void]$Body.Children.Add((New-UiText -Text $(if ($allApp) { "App log" } else { "Mods in this game" }) -Color "#8E8E9C" -Margin "0,10,0,0"))
     $first = $true
     foreach ($log in $Logs) {
-        $about = Get-ModLogSummary -Log $log -Note $(if ($log.Tool -eq "ReLimiter" -and $ReLimiterNote) { "With it, some games crash here when you quit. Then it's harmless." })
+        $about = Get-ModLogSummary -Log $log
         if (-not $first) {
             $rule = [System.Windows.Controls.Border]::new()
             $rule.Height = 1; $rule.Background = Get-CachedBrush "#1B1B24"
@@ -60782,7 +62767,7 @@ function Add-ErrorMods {
         }
         $btnLines = New-ErrorButton -Text "Show lines" -Help $log.Tool -Tag ([PSCustomObject]@{ EvAction = "Lines"; Box = $box; Log = $log })
         $btnLines.MinWidth = 78
-        $btnLines.ToolTip = "What ZeroHook read from this mod's log"
+        $btnLines.ToolTip = "What ZeroHook read from this $(if ($log.PSObject.Properties['IsAppLog'] -and $log.IsAppLog) { 'app' } else { 'mod' })'s log"
         [void]$buttons.Children.Add($btnLines)
         $at = 0
         foreach ($part in $name, $mark, $words, $buttons) { [System.Windows.Controls.Grid]::SetColumn($part, $at); $at++; [void]$row.Children.Add($part) }
@@ -63126,10 +65111,6 @@ function Refresh-WindowsErrorsTab {
             }
             $modLogs = @(Get-ModLogsForProblem $e)
             $reLimiterNote = Get-ReLimiterCrashNote -Problem $e -ModLogs $modLogs
-            # It stands in ReLimiter's own row; without one (only ReShade's log names it) in an area
-            if ($reLimiterNote -and -not @($modLogs | Where-Object { $_.Tool -eq "ReLimiter" }).Count) {
-                [void]$body.Children.Add((New-ErrorNote -Heading "$(("$reLimiterNote" -split '\. ')[0])" -Lines @("With it, some games crash here when you quit. Then it's harmless.")))
-            }
             $btnDetails.Tag.Texts = @(if ($e.Explain -and "$($e.Explain)" -ne $say) { "$($e.Explain)" }; if ($hintNow -and $hintNow.Text) { "$($hintNow.Text)" }; if ($reLimiterNote) { "$reLimiterNote" })
             if ($isSnipCard) {
                 $ps.SnipRowShown = $true
@@ -63949,7 +65930,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 # Evaluates Monitor refresh rate card status, treating a display's EDID preferred high-Hz mode (> 60 Hz at the
 # current resolution, e.g. 160 Hz 10-bit on a 170 Hz DP 1.4 panel) as intentional while still flagging 60 Hz defaults.
 function Get-MonitorRefreshSummary {
-    param($Displays)
+    param($Displays, [bool]$OnBattery = $false)
     $list = @($Displays | Where-Object { $_ })
     if ($list.Count -eq 0) {
         return [PSCustomObject]@{
@@ -63959,6 +65940,7 @@ function Get-MonitorRefreshSummary {
         }
     }
     $warnCount = 0
+    $warnAtBattery60Count = 0
     $preferredOnlyCount = 0
     $descParts = [System.Collections.Generic.List[string]]::new()
     foreach ($d in $list) {
@@ -63970,8 +65952,11 @@ function Get-MonitorRefreshSummary {
         $belowMax = ($curHz -gt 0 -and $maxHz -gt ($curHz + 5))
         $atPreferredHighHz = ($belowMax -and $prefHz -gt 60 -and $prefW -eq [int]$d.Width -and $prefH -eq [int]$d.Height -and $curHz -ge ($prefHz - 2))
         $pTag = if ($d.IsPrimary) { " [Primary]" } else { "" }
+        $connector = if ($d.PSObject.Properties['Connector']) { [string]$d.Connector } else { "" }
+        $isBuiltIn = ($connector -ceq "Built-in")
         if ($belowMax -and -not $atPreferredHighHz) {
             $warnCount++
+            if ($isBuiltIn -and $curHz -ge 58 -and $curHz -le 62) { $warnAtBattery60Count++ }
             [void]$descParts.Add("$($d.Width)x$($d.Height) @ $curHz Hz (supports up to $maxHz Hz!)$pTag")
         } elseif ($atPreferredHighHz) {
             $preferredOnlyCount++
@@ -63982,6 +65967,12 @@ function Get-MonitorRefreshSummary {
     }
     $summary = $descParts -join "  |  "
     if ($warnCount -gt 0) {
+        if ($OnBattery -and $warnAtBattery60Count -eq $warnCount) {
+            return [PSCustomObject]@{
+                Status = "On battery (60 Hz)"; Level = "Info"; Summary = $summary
+                Tip = "This PC is running on battery, and laptops or handhelds often step the screen down to 60 Hz to save power. Plug in AC power to check your gaming refresh rate."
+            }
+        }
         return [PSCustomObject]@{
             Status = "Below max Hz"; Level = "Warn"; Summary = $summary
             Tip = "Windows is running at least one monitor below its highest supported refresh rate. Open Settings > System > Display > Advanced display > Choose a refresh rate. If you intentionally chose a lower rate (for example 10-bit color over DisplayPort, avoiding DSC, or skipping a monitor overclock mode), you can ignore this."
@@ -64616,8 +66607,16 @@ function Get-DeviceDriverHealthSummary {
 # FxProperties; a maker other than Microsoft, from each DLL's version info, is named). The Health Check's background read
 # runs a copy of this code (it can't call script functions): keep the two the same.
 function Get-AudioOutputState {
-    $audSt = [PSCustomObject]@{ Ok = $false; HasDefault = $false; EndpointName = ""; AdapterName = ""; Enumerator = ""; DevicePath = ""; FormFactor = -1; SampleRate = 0; Bits = 0; EffectsOff = $false; EffectCount = 0; EffectCompanies = @() }
+    $audSt = [PSCustomObject]@{ Ok = $false; HasDefault = $false; EndpointName = ""; AdapterName = ""; Enumerator = ""; DevicePath = ""; FormFactor = -1; SampleRate = 0; Bits = 0; EffectsOff = $false; EffectCount = 0; EffectCompanies = @(); BtHfpMicAmbush = $false; BtHfpMicDefault = $false; BtHfpMicComms = $false }
     $audDefId = ""
+    # A device's container id, the same one for a headset's sound and for its microphone. Windows keeps it as 24 bytes: a header
+    # whose first number says what follows (72: a GUID), then the GUID. The last one below stands for "no container"
+    $audCidOf = {
+        param($Raw)
+        $cidText = if ($Raw -is [string]) { $Raw.Trim('{}') } elseif ($Raw -is [byte[]] -and $Raw.Length -ge 24 -and [BitConverter]::ToUInt16($Raw, 0) -eq 72) { [guid]::new([byte[]]$Raw[8..23]).ToString() } else { "" }
+        if ($cidText -notmatch '^[0-9a-fA-F-]{36}$' -or $cidText -eq "00000000-0000-0000-FFFF-FFFFFFFFFFFF") { return "" }
+        return $cidText.ToUpperInvariant()
+    }
     try {
         $audType = [Windows.Media.Devices.MediaDevice, Windows.Media.Devices, ContentType = WindowsRuntime]
         $audDefId = [string]$audType::GetDefaultAudioRenderId([Windows.Media.Devices.AudioDeviceRole]::Default)
@@ -64629,6 +66628,7 @@ function Get-AudioOutputState {
             try {
                 $audSt.HasDefault = $true
                 $audPropSfx = $null
+                $audRenderCid = ""
                 $audProps = $audKey.OpenSubKey("Properties")
                 if ($audProps) {
                     try {
@@ -64636,6 +66636,7 @@ function Get-AudioOutputState {
                         $audSt.AdapterName = [string]$audProps.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6", "")
                         $audSt.DevicePath = [string]$audProps.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},2", "")
                         if ($audSt.DevicePath -match '^\{[^}]*\}\.([^\\]+)\\') { $audSt.Enumerator = $Matches[1].ToUpperInvariant() }
+                        $audRenderCid = & $audCidOf ($audProps.GetValue("{8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c},2", $null))
                         $audFf = $audProps.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0", $null)
                         if ($audFf -is [int]) { $audSt.FormFactor = [int]$audFf }
                         $audPropSfx = $audProps.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", $null)
@@ -64650,6 +66651,30 @@ function Get-AudioOutputState {
                             }
                         }
                     } finally { $audProps.Close() }
+                }
+                if ($audRenderCid -match '^[0-9A-F-]{36}$') {
+                    $audRpUp = ([string]$audSt.DevicePath).ToUpperInvariant()
+                    $audIsBtSt = ($audSt.Enumerator.StartsWith("BTH") -or $audRpUp.Contains("BTHENUM") -or $audRpUp.Contains("BTHLE")) -and -not ($audSt.Enumerator -eq "BTHHFENUM" -or $audRpUp.Contains("BTHHFENUM") -or $audRpUp.Contains("0000111E-") -or $audRpUp.Contains("00001108-"))
+                    if ($audIsBtSt) {
+                        foreach ($audRole in @([Windows.Media.Devices.AudioDeviceRole]::Default, [Windows.Media.Devices.AudioDeviceRole]::Communications)) {
+                            $audCapId = ""
+                            try { $audCapId = [string]$audType::GetDefaultAudioCaptureId($audRole) } catch { }
+                            if ($audCapId -match '\}\.(\{[0-9a-fA-F-]{36}\})#') {
+                                $audCapKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\" + $Matches[1] + "\Properties")
+                                if ($audCapKey) {
+                                    try {
+                                        $audCapCid = & $audCidOf ($audCapKey.GetValue("{8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c},2", $null))
+                                        $audCapPath = ([string]$audCapKey.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},2", "")).ToUpperInvariant()
+                                        if ($audCapCid -eq $audRenderCid -and ($audCapPath.Contains("BTHHFENUM") -or $audCapPath.Contains("0000111E-") -or $audCapPath.Contains("00001108-"))) {
+                                            $audSt.BtHfpMicAmbush = $true
+                                            if ($audRole -eq [Windows.Media.Devices.AudioDeviceRole]::Default) { $audSt.BtHfpMicDefault = $true }
+                                            else { $audSt.BtHfpMicComms = $true }
+                                        }
+                                    } finally { $audCapKey.Close() }
+                                }
+                            }
+                        }
+                    }
                 }
                 $audFx = $audKey.OpenSubKey("FxProperties")
                 if ($audFx) {
@@ -64753,6 +66778,17 @@ function Get-AudioOutputHealthSummary {
     if ($isBt) {
         $btTip = "Bluetooth audio usually plays 0.1 to 0.3 seconds behind the game, so footsteps and shots arrive late. For games, use a wired or USB headset, or a wireless one with its own 2.4 GHz USB dongle."
         if ($isHf) { $btTip += " Hands-Free is the mode Windows switches a Bluetooth headset to while an app uses its microphone: mono, phone-call quality sound. A separate microphone keeps the headset in stereo." }
+        elseif ($State.PSObject.Properties['BtHfpMicAmbush'] -and [bool]$State.BtHfpMicAmbush) {
+            $btDef = [bool]($State.PSObject.Properties['BtHfpMicDefault'] -and $State.BtHfpMicDefault)
+            $btCom = [bool]($State.PSObject.Properties['BtHfpMicComms'] -and $State.BtHfpMicComms)
+            if ($btDef -and $btCom) {
+                $btTip += " Your default microphone and default communications microphone are also set to this Bluetooth headset's Hands-Free mic - opening voice chat or Discord drops game audio into mono phone-call quality. Pick a separate microphone for both in Sound settings and Control Panel > Sound > Recording to stay in stereo."
+            } elseif ($btCom) {
+                $btTip += " Your default communications microphone is also set to this Bluetooth headset's Hands-Free mic - opening voice chat or Discord drops game audio into mono phone-call quality. Change the Default Communications Device under Control Panel > Sound > Recording to a separate microphone to stay in stereo."
+            } else {
+                $btTip += " Your default microphone is also set to this Bluetooth headset's Hands-Free mic - opening voice chat or Discord drops game audio into mono phone-call quality. Pick a separate microphone as default input to stay in stereo."
+            }
+        }
         return [PSCustomObject]@{ Status = $pill; Level = "Warn"; Summary = $summary; Tip = $btTip }
     }
     if ($isVirtual) {
@@ -66737,7 +68773,14 @@ function Get-PcHealthCheckData {
             $realOnes = @($displays | Where-Object { -not (Test-IsVirtualScreen -Display $_ -Signals $Preloaded.Signals) })
             if ($realOnes.Count -gt 0) { $displays = $realOnes }
         }
-        $monRes = Get-MonitorRefreshSummary -Displays $displays
+        $hcOnBattery = $false
+        try {
+            if ($isDesktop -eq $false) {
+                if (-not ('ZeroHook.PowerPlanNative' -as [type]) -and (Get-Command Ensure-PowerPlanNative -ErrorAction SilentlyContinue)) { Ensure-PowerPlanNative }
+                if ('ZeroHook.PowerPlanNative' -as [type]) { $hcOnBattery = [bool][ZeroHook.PowerPlanNative]::OnBattery() }
+            }
+        } catch { }
+        $monRes = Get-MonitorRefreshSummary -Displays $displays -OnBattery $hcOnBattery
         & $addCard "Monitor refresh rate" $monRes.Status $monRes.Level $monRes.Summary $monRes.Tip "" $(if ($monRes.Level -in "Warn", "Unknown") { "displayadvanced" })
     } catch {
         & $addCard "Monitor refresh rate" "Unknown" "Unknown" "Could not read display refresh rates." "Check Settings > System > Display > Advanced display." "" "displayadvanced"
@@ -66947,12 +68990,13 @@ function Get-PcHealthCheckData {
             $widthLow = @()
             $genVeryLow = @()
             $genSlotLower = @()
+            $genUnknown = $false
             $onChipset = $false
             $nParts = @()
             foreach ($nl in $nvmeLinks) {
                 $cw = [int]$nl.CurrentLinkWidth; $mw = [int]$nl.MaxLinkWidth
                 $cs = [int]$nl.CurrentLinkSpeed; $ms = [int]$nl.MaxLinkSpeed
-                $genStr = if ($cs -gt 0 -and $ms -gt 0) { "Gen $cs (max Gen $ms)" } elseif ($ms -gt 0) { "max Gen $ms" } else { "" }
+                $genStr = if ($cs -gt 0 -and $ms -gt 0) { "Gen $cs (max Gen $ms)" } elseif ($ms -gt 0) { "max Gen $ms" } elseif ($cs -gt 0) { "Gen $cs" } else { "" }
                 # Which slot it is in: only on a desktop, where the way through the PCI tree says it
                 $slotText = ""
                 if ($isDesktop -eq $true -and $nl.PSObject.Properties['BusPath'] -and $nl.BusPath) {
@@ -66967,6 +69011,8 @@ function Get-PcHealthCheckData {
                 elseif ($cs -gt 0 -and $ms -gt 0 -and $cs -lt $ms) {
                     if ($cs -le 2 -and $ms -ge 3) { $genVeryLow += $nl }
                     else { $genSlotLower += $nl }
+                } elseif ($cs -le 0 -or $ms -le 0) {
+                    $genUnknown = $true
                 }
             }
             if ($widthLow.Count -gt 0 -and $isDesktop -eq $false) {
@@ -66986,8 +69032,13 @@ function Get-PcHealthCheckData {
                 & $addCard "NVMe PCIe link" "Gen $($s0.CurrentLinkSpeed) slot (max Gen $($s0.MaxLinkSpeed))" "Info" ($nParts -join "  |  ") "Full x$($s0.CurrentLinkWidth) width, running at Gen $($s0.CurrentLinkSpeed) (drive supports Gen $($s0.MaxLinkSpeed)). Normal for a Gen $($s0.CurrentLinkSpeed) motherboard or chipset M.2 slot; move to a faster CPU-attached M.2 slot if you have one.$(if ($onChipset) { " For games a chipset slot makes no real difference: loading times are about the same." })"
             } else {
                 $ok0 = $nvmeLinks[0]
-                $pillStr = if ($nvmeLinks.Count -eq 1 -and [int]$ok0.CurrentLinkSpeed -gt 0) { "Full (x$($ok0.CurrentLinkWidth) Gen $($ok0.CurrentLinkSpeed))" } else { "Full speed" }
-                & $addCard "NVMe PCIe link" $pillStr "Good" ($nParts -join "  |  ") "NVMe SSD(s) negotiated at full PCIe lane width and generation.$(if ($onChipset) { " A chipset slot is fine for games: loading times are about the same." })"
+                if ($genUnknown) {
+                    $pillStr = if ($nvmeLinks.Count -eq 1) { "Full width (x$($ok0.CurrentLinkWidth))" } else { "Full width" }
+                    & $addCard "NVMe PCIe link" $pillStr "Good" ($nParts -join "  |  ") "NVMe SSD(s) negotiated at full PCIe lane width (generation was not reported by Windows).$(if ($onChipset) { " A chipset slot is fine for games: loading times are about the same." })"
+                } else {
+                    $pillStr = if ($nvmeLinks.Count -eq 1 -and [int]$ok0.CurrentLinkSpeed -gt 0) { "Full (x$($ok0.CurrentLinkWidth) Gen $($ok0.CurrentLinkSpeed))" } else { "Full speed" }
+                    & $addCard "NVMe PCIe link" $pillStr "Good" ($nParts -join "  |  ") "NVMe SSD(s) negotiated at full PCIe lane width and generation.$(if ($onChipset) { " A chipset slot is fine for games: loading times are about the same." })"
+                }
             }
         }
     } catch { }
@@ -67020,8 +69071,11 @@ function Get-PcHealthCheckData {
     # On Windows 11 (22H2+), Windows' Variable refresh rate toggle defaults to ON on VRR-capable displays without
     # writing VRROptimizeEnable=1 to DirectXUserGlobalSettings (only writing VRROptimizeEnable=0 when turned off).
     $displayHasVrr = [bool]($gpuVrr -and $gpuVrr.Detected -and ($gpuVrr.ActiveOnPrimary -or $gpuVrr.MonitorSupportsVrr))
+    $vrrUnknown = [bool]($gpuVrr -and $gpuVrr.PSObject.Properties['StateUnknown'] -and $gpuVrr.StateUnknown)
+    $vrrNotAsked = [bool]($gpuVrr -and $gpuVrr.PSObject.Properties['NotAsked'] -and $gpuVrr.NotAsked)
+    $notAskedWhy = "ZeroHook didn't check FreeSync: it can't tell whether the drivers of the two AMD graphics chips in this PC belong to the same Adrenalin version, and asking AMD's driver isn't safe otherwise. You can see it in AMD Software under Gaming > Display."
     $winVrrOn = $vrrExplicitOn -or (-not $vrrExplicitOff -and $build -ge 22621 -and $displayHasVrr)
-    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message ("PC Health VRR probe: detected=$([bool]($gpuVrr -and $gpuVrr.Detected)) | vendor=$(if ($gpuVrr -and $gpuVrr.Vendor) { $gpuVrr.Vendor } else { 'none' }) | tech=$(if ($gpuVrr -and $gpuVrr.TechName) { $gpuVrr.TechName } else { 'none' }) | supportsVrr=$([bool]($gpuVrr -and $gpuVrr.MonitorSupportsVrr)) | active=$([bool]($gpuVrr -and $gpuVrr.ActiveOnPrimary)) | nvMode=$(if ($gpuVrr) { $gpuVrr.NvVrrMode } else { -1 }) | winVrr=$winVrrOn")
+    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message ("PC Health VRR probe: detected=$([bool]($gpuVrr -and $gpuVrr.Detected)) | vendor=$(if ($gpuVrr -and $gpuVrr.Vendor) { $gpuVrr.Vendor } else { 'none' }) | tech=$(if ($gpuVrr -and $gpuVrr.TechName) { $gpuVrr.TechName } else { 'none' }) | supportsVrr=$([bool]($gpuVrr -and $gpuVrr.MonitorSupportsVrr)) | active=$([bool]($gpuVrr -and $gpuVrr.ActiveOnPrimary)) | stateUnknown=$vrrUnknown$(if ($vrrNotAsked) { ' | notAsked=True' }) | nvMode=$(if ($gpuVrr) { $gpuVrr.NvVrrMode } else { -1 }) | winVrr=$winVrrOn")
 
     $dxParts = @()
     $gpuVrrWarn = $false
@@ -67040,6 +69094,9 @@ function Get-PcHealthCheckData {
             } else {
                 $dxParts += "$($gpuVrr.TechName): ON"
             }
+        } elseif ($vrrUnknown) {
+            $lbl = if ($gpuVrr.Vendor -eq "NVIDIA") { "G-SYNC" } else { "FreeSync" }
+            $dxParts += "${lbl}: Unknown (could not read setting)"
         } elseif ($gpuVrr.MonitorSupportsVrr) {
             $gpuVrrWarn = $true
             if ($gpuVrr.Vendor -eq "NVIDIA") {
@@ -67063,6 +69120,7 @@ function Get-PcHealthCheckData {
             $dxParts += "Win VRR: $(if ($winVrrOn) { 'ON' } else { 'Off' })"
         }
     } else {
+        if ($vrrNotAsked) { $dxParts += "FreeSync: Not checked" }
         $dxParts += "Windowed optimizations: $(if ($swapOff) { 'OFF' } elseif ($build -ge 22621) { 'ON' } else { 'Windows 11 feature' })"
         $winVrrLabel = if ($vrrExplicitOn) { 'ON' } elseif ($vrrExplicitOff) { 'Off' } elseif ($build -ge 22621) { 'Default (ON on VRR displays)' } else { 'Off (default)' }
         $dxParts += "Windows VRR: $winVrrLabel"
@@ -67089,8 +69147,13 @@ function Get-PcHealthCheckData {
     } else {
         if ($gpuVrr -and $gpuVrr.Detected -and $gpuVrr.ActiveOnPrimary) {
             $vrrNote = "$($gpuVrr.TechName) is active on your primary display; borderless Flip Model settings look good."
+        } elseif ($gpuVrr -and $gpuVrr.Detected -and $vrrUnknown) {
+            $lbl = if ($gpuVrr.Vendor -eq "NVIDIA") { "G-SYNC" } else { "FreeSync" }
+            $vrrNote = "Borderless windowed presentation looks good. ZeroHook could not read whether $lbl is turned on in your graphics driver."
         } elseif ($gpuVrr -and $gpuVrr.Detected) {
             $vrrNote = "Borderless windowed presentation looks good. Primary display does not report VRR support (check your monitor's OSD if it supports Adaptive-Sync / G-SYNC / FreeSync)."
+        } elseif ($vrrNotAsked) {
+            $vrrNote = "Borderless windowed presentation looks good. $notAskedWhy"
         } elseif ($winVrrOn -or (-not $vrrExplicitOff -and $build -ge 22621)) {
             $vrrNote = "Borderless windowed presentation looks good for low-latency Flip Model and VRR."
         } else {
@@ -67100,7 +69163,12 @@ function Get-PcHealthCheckData {
             # Only Windows 11 22H2 and newer give older games in a window the flip model
             $vrrNote = "$(if ($build -lt 22000) { 'Windows 10' } else { 'This version of Windows 11' }) can't upgrade older DX10/DX11 games to Flip Model: use exclusive fullscreen in those. DX12 games already use it."
             if ($gpuVrr -and $gpuVrr.Detected -and $gpuVrr.ActiveOnPrimary) { $vrrNote += " $($gpuVrr.TechName) is active on your primary display." }
+            if ($vrrNotAsked) { $vrrNote += " $notAskedWhy" }
             & $addCard "Windowed games & VRR" "Depends on the game" "Info" ($dxParts -join "  |  ") $vrrNote
+        } elseif ($vrrUnknown) {
+            & $addCard "Windowed games & VRR" "VRR unknown" "Unknown" ($dxParts -join "  |  ") $vrrNote
+        } elseif ($vrrNotAsked) {
+            & $addCard "Windowed games & VRR" "FreeSync not checked" "Info" ($dxParts -join "  |  ") $vrrNote
         } else {
             & $addCard "Windowed games & VRR" "Good" "Good" ($dxParts -join "  |  ") $vrrNote
         }
@@ -67635,12 +69703,27 @@ function Get-PcHealthCheckData {
                 try { $wmiDisks = @(Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction Stop) } catch { }
             }
             if ($wmiDisks.Count -gt 0) {
-                $badWmi = @($wmiDisks | Where-Object { "$($_.Status)" -and "$($_.Status)" -ine "OK" })
+                $wmiNonNull = @($wmiDisks | Where-Object { $_ })
+                $okWmi = [System.Collections.Generic.List[object]]::new()
+                $unknownWmi = [System.Collections.Generic.List[object]]::new()
+                $badWmi = [System.Collections.Generic.List[object]]::new()
+                foreach ($wd in $wmiNonNull) {
+                    $ws = if ($wd.PSObject.Properties['Status'] -and $null -ne $wd.Status) { "$($wd.Status)".Trim() } else { "" }
+                    if (-not $ws -or $ws -ieq "Unknown") { [void]$unknownWmi.Add($wd) }
+                    elseif ($ws -ieq "OK") { [void]$okWmi.Add($wd) }
+                    else { [void]$badWmi.Add($wd) }
+                }
                 if ($badWmi.Count -gt 0) {
                     $bNames = ($badWmi | ForEach-Object { "$($_.Model) ($($_.Status))" }) -join "; "
-                    & $addCard "Drive health (SMART)" "Check drive" "Warn" "Windows reported a non-OK drive status: $bNames." "Back up important data and check SMART details with CrystalDiskInfo or your drive's vendor utility."
+                    $unkNote = if ($unknownWmi.Count -gt 0) { " ($($unknownWmi.Count) other drive(s) reported no status.)" } else { "" }
+                    & $addCard "Drive health (SMART)" "Check drive" "Warn" "Windows reported a non-OK drive status: $bNames.$unkNote" "Back up important data and check SMART details with CrystalDiskInfo or your drive's vendor utility."
+                } elseif ($okWmi.Count -eq 0) {
+                    & $addCard "Drive health (SMART)" "Unknown" "Unknown" "Windows did not report a health status for $($unknownWmi.Count) disk drive(s)." "Some RAID controllers, drivers and VMs hide SMART health from Windows. Check with your drive's vendor tool or CrystalDiskInfo."
+                } elseif ($unknownWmi.Count -gt 0) {
+                    $totWmi = $okWmi.Count + $unknownWmi.Count
+                    & $addCard "Drive health (SMART)" "$($okWmi.Count) of $totWmi healthy" "Info" "$($okWmi.Count) disk drive(s) report Status = OK; $($unknownWmi.Count) reported no status." "Check the unreported drive(s) with CrystalDiskInfo or your drive's vendor utility."
                 } else {
-                    & $addCard "Drive health (SMART)" "All healthy" "Good" "$($wmiDisks.Count) disk drive(s) report Status = OK." "Windows reports all drives healthy (detailed SMART counters were not exposed by the storage controller)."
+                    & $addCard "Drive health (SMART)" "All healthy" "Good" "$($okWmi.Count) disk drive(s) report Status = OK." "Windows reports all drives healthy (detailed SMART counters were not exposed by the storage controller)."
                 }
             } else {
                 & $addCard "Drive health (SMART)" "Unknown" "Unknown" "Could not read physical drive health from Windows Storage." "Some RAID controllers and VMs hide SMART health from Windows. Check with your drive's vendor tool."
@@ -68520,8 +70603,16 @@ function Refresh-PcHealthCheckTab {
 
                 # Audio output: the same code as Get-AudioOutputState (this job can't call script functions)
                 try {
-                    $audSt = [PSCustomObject]@{ Ok = $false; HasDefault = $false; EndpointName = ""; AdapterName = ""; Enumerator = ""; DevicePath = ""; FormFactor = -1; SampleRate = 0; Bits = 0; EffectsOff = $false; EffectCount = 0; EffectCompanies = @() }
+                    $audSt = [PSCustomObject]@{ Ok = $false; HasDefault = $false; EndpointName = ""; AdapterName = ""; Enumerator = ""; DevicePath = ""; FormFactor = -1; SampleRate = 0; Bits = 0; EffectsOff = $false; EffectCount = 0; EffectCompanies = @(); BtHfpMicAmbush = $false; BtHfpMicDefault = $false; BtHfpMicComms = $false }
                     $audDefId = ""
+                    # A device's container id, the same one for a headset's sound and for its microphone. Windows keeps it as 24 bytes: a header
+                    # whose first number says what follows (72: a GUID), then the GUID. The last one below stands for "no container"
+                    $audCidOf = {
+                        param($Raw)
+                        $cidText = if ($Raw -is [string]) { $Raw.Trim('{}') } elseif ($Raw -is [byte[]] -and $Raw.Length -ge 24 -and [BitConverter]::ToUInt16($Raw, 0) -eq 72) { [guid]::new([byte[]]$Raw[8..23]).ToString() } else { "" }
+                        if ($cidText -notmatch '^[0-9a-fA-F-]{36}$' -or $cidText -eq "00000000-0000-0000-FFFF-FFFFFFFFFFFF") { return "" }
+                        return $cidText.ToUpperInvariant()
+                    }
                     try {
                         $audType = [Windows.Media.Devices.MediaDevice, Windows.Media.Devices, ContentType = WindowsRuntime]
                         $audDefId = [string]$audType::GetDefaultAudioRenderId([Windows.Media.Devices.AudioDeviceRole]::Default)
@@ -68533,6 +70624,7 @@ function Refresh-PcHealthCheckTab {
                             try {
                                 $audSt.HasDefault = $true
                                 $audPropSfx = $null
+                                $audRenderCid = ""
                                 $audProps = $audKey.OpenSubKey("Properties")
                                 if ($audProps) {
                                     try {
@@ -68540,6 +70632,7 @@ function Refresh-PcHealthCheckTab {
                                         $audSt.AdapterName = [string]$audProps.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6", "")
                                         $audSt.DevicePath = [string]$audProps.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},2", "")
                                         if ($audSt.DevicePath -match '^\{[^}]*\}\.([^\\]+)\\') { $audSt.Enumerator = $Matches[1].ToUpperInvariant() }
+                                        $audRenderCid = & $audCidOf ($audProps.GetValue("{8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c},2", $null))
                                         $audFf = $audProps.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0", $null)
                                         if ($audFf -is [int]) { $audSt.FormFactor = [int]$audFf }
                                         $audPropSfx = $audProps.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", $null)
@@ -68554,6 +70647,30 @@ function Refresh-PcHealthCheckTab {
                                             }
                                         }
                                     } finally { $audProps.Close() }
+                                }
+                                if ($audRenderCid -match '^[0-9A-F-]{36}$') {
+                                    $audRpUp = ([string]$audSt.DevicePath).ToUpperInvariant()
+                                    $audIsBtSt = ($audSt.Enumerator.StartsWith("BTH") -or $audRpUp.Contains("BTHENUM") -or $audRpUp.Contains("BTHLE")) -and -not ($audSt.Enumerator -eq "BTHHFENUM" -or $audRpUp.Contains("BTHHFENUM") -or $audRpUp.Contains("0000111E-") -or $audRpUp.Contains("00001108-"))
+                                    if ($audIsBtSt) {
+                                        foreach ($audRole in @([Windows.Media.Devices.AudioDeviceRole]::Default, [Windows.Media.Devices.AudioDeviceRole]::Communications)) {
+                                            $audCapId = ""
+                                            try { $audCapId = [string]$audType::GetDefaultAudioCaptureId($audRole) } catch { }
+                                            if ($audCapId -match '\}\.(\{[0-9a-fA-F-]{36}\})#') {
+                                                $audCapKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\" + $Matches[1] + "\Properties")
+                                                if ($audCapKey) {
+                                                    try {
+                                                        $audCapCid = & $audCidOf ($audCapKey.GetValue("{8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c},2", $null))
+                                                        $audCapPath = ([string]$audCapKey.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},2", "")).ToUpperInvariant()
+                                                        if ($audCapCid -eq $audRenderCid -and ($audCapPath.Contains("BTHHFENUM") -or $audCapPath.Contains("0000111E-") -or $audCapPath.Contains("00001108-"))) {
+                                                            $audSt.BtHfpMicAmbush = $true
+                                                            if ($audRole -eq [Windows.Media.Devices.AudioDeviceRole]::Default) { $audSt.BtHfpMicDefault = $true }
+                                                            else { $audSt.BtHfpMicComms = $true }
+                                                        }
+                                                    } finally { $audCapKey.Close() }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 $audFx = $audKey.OpenSubKey("FxProperties")
                                 if ($audFx) {
@@ -77565,7 +79682,18 @@ function Merge-DpcFrameRecords {
     $avg = { param([string]$Name) ($ok | ForEach-Object { [double]$_.Rec.$Name } | Measure-Object -Average).Average }
     $sum = { param([string]$Name) ($ok | ForEach-Object { [double]$_.Rec.$Name } | Measure-Object -Sum).Sum }
     $m = New-DpcFrameRecord -Missing
-    $m.State = "Ok"; $m.Tool = $first.Rec.Tool; $m.Game = $first.Rec.Game; $m.Program = $first.Rec.Program; $m.Apps = @($ok[$ok.Count - 1].Rec.Apps)
+    $m.State = "Ok"; $m.Tool = $first.Rec.Tool; $m.Game = $first.Rec.Game; $m.Program = $first.Rec.Program
+    $appSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $appUnion = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in $ok) {
+        if ($r.Rec.PSObject.Properties['Apps']) {
+            foreach ($ap in @($r.Rec.Apps)) {
+                $apStr = [string]$ap
+                if (-not [string]::IsNullOrWhiteSpace($apStr) -and $appSeen.Add($apStr)) { [void]$appUnion.Add($apStr) }
+            }
+        }
+    }
+    $m.Apps = $appUnion.ToArray()
     $m.Runs = $ok.Count; $m.RunRecords = $runs
     $m.Seconds = & $sum "Seconds"; $m.Frames = [int](& $sum "Frames"); $m.EmptySec = & $sum "EmptySec"
     if ((& $sum "OtherSec") -ge 1.0) { Add-Member -InputObject $m -NotePropertyName OtherSec -NotePropertyValue (& $sum "OtherSec") }
@@ -77642,7 +79770,9 @@ function Merge-DpcFrameRecords {
     foreach ($r in $ok) { foreach ($h in @($r.Rec.Readers)) { if ($h) { $readBy[[string]$h.Name] = [double]$readBy[[string]$h.Name] + [double]$h.MB } } }
     $m.Readers = @(@(foreach ($k in $readBy.Keys) { [PSCustomObject]@{ Name = $k; MB = [double]$readBy[$k] } }) | Sort-Object -Property @{ Expression = { [double]$_.MB }; Descending = $true }, @{ Expression = { [string]$_.Name } })
     $wayRuns = @($ok | Where-Object { [double]$_.Rec.WayScreenMs -gt 0.0 })
-    if ($wayRuns.Count -gt 0) { foreach ($n in @("WayGameMs", "WayGpuMs", "WayScreenMs")) { $m.$n = ($wayRuns | ForEach-Object { [double]$_.Rec.$n } | Measure-Object -Average).Average } }
+    $pclIds = (@($pclRuns | ForEach-Object { [int]$_.Run } | Sort-Object) -join ',')
+    $wayIds = (@($wayRuns | ForEach-Object { [int]$_.Run } | Sort-Object) -join ',')
+    if ($wayRuns.Count -gt 0 -and $wayIds -ceq $pclIds) { foreach ($n in @("WayGameMs", "WayGpuMs", "WayScreenMs")) { $m.$n = ($wayRuns | ForEach-Object { [double]$_.Rec.$n } | Measure-Object -Average).Average } }
     # Of all frames of these runs, not the average of the shares: with the average FPS it then still gives what the screen got
     $shownRuns = @($ok | Where-Object { [double]$_.Rec.NotShownPct -ge 0.0 })
     $drawn = [double]($shownRuns | ForEach-Object { [double]$_.Rec.AvgFps } | Measure-Object -Sum).Sum
@@ -77656,6 +79786,7 @@ function Merge-DpcFrameRecords {
     # Video memory: the run that came closest to what Windows gave the game. When it was full in some (as Format-DpcVramLine has
     # it), the worst of those, with the seconds of all of them together, as the runs' stutters are counted.
     $vramRuns = @($ok | Where-Object { [double]$_.Rec.VramBudgetMB -gt 0.0 } | Sort-Object -Property @{ Expression = { [double]$_.Rec.VramUsageMB / [double]$_.Rec.VramBudgetMB }; Descending = $true }, @{ Expression = { [int]$_.Run } })
+    Add-Member -InputObject $m -NotePropertyName VramRuns -NotePropertyValue $vramRuns.Count -Force
     if ($vramRuns.Count -gt 0) {
         $vramFull = @($vramRuns | Where-Object { [double]$_.Rec.VramFullSec -ge 1.0 -and ([double]$_.Rec.VramOutMB -ge 64.0 -or [double]$_.Rec.VramUsageMB -gt [double]$_.Rec.VramBudgetMB) } | Sort-Object -Property @{ Expression = { [double]$_.Rec.VramOutMB }; Descending = $true }, @{ Expression = { [double]$_.Rec.VramFullSec }; Descending = $true }, @{ Expression = { [int]$_.Run } })
         $vramWorst = if ($vramFull.Count -gt 0) { $vramFull[0].Rec } else { $vramRuns[0].Rec }
@@ -78150,7 +80281,16 @@ function Get-DpcFrameSnapshot {
     $parts = @(if (@($Record.RunRecords).Count -gt 0) { $Record.RunRecords | Where-Object { $_.Rec.State -eq "Ok" -and $_.Rec.Program -ieq $Record.Program } | ForEach-Object { $_.Rec } } else { $Record })
     $shadersKnown = (@($parts | Where-Object { $null -eq $_.ShaderCount -or [int]$_.ShaderCount -lt 0 -or ([int]$_.ShaderCount -eq 0 -and [string]$_.Api -ne "DirectX 12") -or [double]$_.VramReadSec -gt 0.0 }).Count -eq 0)
     $shaderRows = @($Record.StutterRows | Where-Object { $_ -and $_.Cause -and $_.Cause.Code -eq "Shaders" })
-    $vramFull = ([double]$Record.VramFullSec -ge 1.0 -and ([double]$Record.VramOutMB -ge 64.0 -or [double]$Record.VramUsageMB -gt [double]$Record.VramBudgetMB))
+    $vramStates = @(foreach ($p in $parts) {
+        $pFull = ([double]$p.VramBudgetMB -gt 0.0 -and [double]$p.VramFullSec -ge 1.0 -and ([double]$p.VramOutMB -ge 64.0 -or [double]$p.VramUsageMB -gt [double]$p.VramBudgetMB))
+        if ($pFull) { $true }
+        elseif ([double]$p.VramBudgetMB -le 0.0 -or [double]$p.VramReadSec -gt 0.0) { $null }
+        else { $false }
+    })
+    $hasVramPartial = ($Record.PSObject.Properties['VramRuns'] -and $Record.PSObject.Properties['Runs'] -and [int]$Record.VramRuns -lt [int]$Record.Runs)
+    $vramTri = if (@($vramStates | Where-Object { $_ -eq $true }).Count -gt 0) { $true }
+               elseif (-not $hasVramPartial -and @($vramStates | Where-Object { $null -eq $_ }).Count -eq 0 -and $vramStates.Count -gt 0) { $false }
+               else { $null }
     return [PSCustomObject]@{
         Game           = [string]$Record.Game
         Program        = [string]$Record.Program
@@ -78191,7 +80331,7 @@ function Get-DpcFrameSnapshot {
         # time each of them cost in ms, and whether the game's video memory was full ($null: not known)
         ShaderStutters = $(if ($shadersKnown) { $shaderRows.Count } else { -1 })
         ShaderLostMs   = [double[]]@(if ($shadersKnown) { $shaderRows | ForEach-Object { [math]::Round([math]::Max(0.0, [double]$_.FrameMs - [double]$_.UsualMs), 1) } })
-        VramFull       = $(if ([double]$Record.VramBudgetMB -le 0.0 -or (-not $vramFull -and [double]$Record.VramReadSec -gt 0.0)) { $null } else { $vramFull })
+        VramFull       = $vramTri
     }
 }
 
@@ -78250,26 +80390,73 @@ function Get-DpcFrameComparison {
     )
     $short = { param($F) (Get-DpcFrameLimitText ([PSCustomObject]@{ Limit = $F.Limit; CapFps = 0.0; CapFps2 = 0.0; FrameGen = $false; GpuPct = 0.0; CpuPct = 0.0; CapPct = 0.0 })).Short }
     $bCap = ([string]$b.Limit -in @("CAP", "VSYNC")); $cCap = ([string]$c.Limit -in @("CAP", "VSYNC"))
+    # A game that the graphics card or the CPU held back can still have a menu or a cutscene with a cap in it (CapFps): that didn't
+    # set its pace. Of two caps in a run the higher one is the game's, the other one a menu's.
+    $capOf = { param($F) if ([string]$F.Limit -in @("CAP", "VSYNC", "MIXED")) { [math]::Max([double]$F.CapFps, [double]$F.CapFps2) } else { 0.0 } }
+    # Held by a cap in only some of its runs: Merge-DpcCompareRuns says it, and a check of several runs shows it in them
+    $partOf = {
+        param($F, $Snap)
+        if ($F.PSObject.Properties['CapPartial']) { return [bool]$F.CapPartial }
+        $itsProg = if ($F.PSObject.Properties['Program']) { [string]$F.Program } else { "" }
+        $heldRuns = @(if ($Snap -and $Snap.PSObject.Properties['RunSnapshots']) {
+            foreach ($rs in @($Snap.RunSnapshots)) {
+                $rf = Get-DpcSnapshotFrames $rs
+                if ($rf -and (-not $itsProg -or -not $rf.PSObject.Properties['Program'] -or [string]$rf.Program -ieq $itsProg)) { [bool]([string]$rf.Limit -in @("CAP", "VSYNC") -or (& $capOf $rf) -gt 0.0) }
+            }
+        })
+        return ($heldRuns -contains $true -and $heldRuns -contains $false)
+    }
+    $bPartial = [bool](& $partOf $b $Baseline); $cPartial = [bool](& $partOf $c $Current)
+    $bCapAny = $bCap -or $bPartial -or (& $capOf $b) -gt 0.0
+    $cCapAny = $cCap -or $cPartial -or (& $capOf $c) -gt 0.0
     # Two caps at different FPS, as the game renders and as the screen shows them (with the generated frames). Up to 2% apart
     # they count as one, as in Merge-DpcFrameRecords.
     $capNote = ""; $capAt = -1
-    if ($bCap -and $cCap -and [bool]$b.FrameGen -eq [bool]$c.FrameGen) {
-        $caps = @(foreach ($f in @($b, $c)) {
-            $cap = [math]::Max([double]$f.CapFps, [double]$f.CapFps2)
+    # One of the two at least was held by a cap in all its runs, or each of them in some of its runs
+    if (($bCap -or $cCap -or ($bPartial -and $cPartial)) -and $bCapAny -and $cCapAny -and [bool]$b.FrameGen -eq [bool]$c.FrameGen) {
+        $pairs = @(@($Baseline, $b), @($Current, $c))
+        $caps = @(foreach ($pr in $pairs) {
+            $sn = $pr[0]; $f = $pr[1]
+            $fProg = if ($f.PSObject.Properties['Program']) { [string]$f.Program } else { "" }
+            $vals = @(if ($sn -and $sn.PSObject.Properties['RunSnapshots']) {
+                foreach ($rs in @($sn.RunSnapshots)) {
+                    $rf = Get-DpcSnapshotFrames $rs
+                    if ($rf -and (-not $fProg -or -not $rf.PSObject.Properties['Program'] -or [string]$rf.Program -ieq $fProg)) { & $capOf $rf }
+                }
+            })
+            if ($vals.Count -eq 0) { $vals = @(& $capOf $f) }
+            # A cap whose FPS no run knows isn't compared
+            $vals = @($vals | Where-Object { $_ -gt 0.0 } | Sort-Object)
+            $lo = if ($vals.Count -gt 0) { $vals[0] } else { 0.0 }
+            $hi = if ($vals.Count -gt 0) { $vals[$vals.Count - 1] } else { 0.0 }
             $per = if (-not $f.FrameGen) { 1.0 } elseif ([double]$f.RenderedFps -gt 0.0) { [double]$f.AvgFps / [double]$f.RenderedFps } else { 0.0 }
-            [PSCustomObject]@{ Rendered = $cap; Shown = $cap * $per }
+            [PSCustomObject]@{ Lo = $lo; Hi = $hi; ShownLo = $lo * $per; ShownHi = $hi * $per }
         })
         $apart = { param([double]$One, [double]$Two) $One -gt 0.0 -and $Two -gt 0.0 -and [math]::Max($One, $Two) -gt 1.02 * [math]::Min($One, $Two) }
+        $fmtCap = { param([double]$Lo, [double]$Hi) if ($Hi -gt 1.02 * $Lo) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:0} to {1:0}", [object[]]@($Lo, $Hi)) } else { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:0}", [object[]]@($Hi)) } }
         # An old check doesn't have the rendered frames: then only the game's own FPS can be compared
-        $capShown = ($caps[0].Shown -gt 0.0 -and $caps[1].Shown -gt 0.0)
-        if ((& $apart $caps[0].Rendered $caps[1].Rendered) -and (-not $capShown -or (& $apart $caps[0].Shown $caps[1].Shown))) {
+        $capShown = ($caps[0].ShownLo -gt 0.0 -and $caps[1].ShownLo -gt 0.0)
+        $rDiff = ((& $apart $caps[0].Lo $caps[1].Lo) -or (& $apart $caps[0].Hi $caps[1].Hi))
+        $sDiff = (-not $capShown -or (& $apart $caps[0].ShownLo $caps[1].ShownLo) -or (& $apart $caps[0].ShownHi $caps[1].ShownHi))
+        if ($rDiff -and $sDiff) {
             $capWhat = if ([string]$b.Limit -eq "CAP" -and [string]$c.Limit -eq "CAP") { "the FPS cap" } else { "the FPS cap or VSync" }
             $capFps = if ($capShown) { "FPS" } else { "rendered FPS" }
-            $capNote = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note: $capWhat wasn't the same: about {0:0} $capFps $Was, {1:0} $capFps $Now. So the average FPS shows the cap, not a gain or a loss, and the lows change with it.", [object[]]@($(if ($capShown) { $caps[0].Shown } else { $caps[0].Rendered }), $(if ($capShown) { $caps[1].Shown } else { $caps[1].Rendered })))
+            $bTxt = if ($capShown) { & $fmtCap $caps[0].ShownLo $caps[0].ShownHi } else { & $fmtCap $caps[0].Lo $caps[0].Hi }
+            $cTxt = if ($capShown) { & $fmtCap $caps[1].ShownLo $caps[1].ShownHi } else { & $fmtCap $caps[1].Lo $caps[1].Hi }
+            if ($bPartial) { $bTxt = "$bTxt (some runs)" }
+            if ($cPartial) { $cTxt = "$cTxt (some runs)" }
+            $capNote = "Note: $capWhat wasn't the same: about $bTxt $capFps $Was, $cTxt $capFps $Now. So the average FPS shows the cap, not a gain or a loss, and the lows change with it."
         }
     }
     if ($capNote) { [void]$notes.Add($capNote); $res.OtherCap = $true }
     elseif ($bCap -and $cCap) { $capAt = $notes.Count; [void]$notes.Add("Note: an FPS cap or VSync set the pace in both checks, so the average FPS can't show a gain: go by the lows and the stutters.") }
+    elseif ($bCapAny -and $cCapAny -and ($bPartial -ne $cPartial)) {
+        $pSide = if ($bPartial) { $Was } else { $Now }
+        # Runs without it that were faster than the cap make a higher average, which is no gain. Runs that couldn't hold the same cap are slower: a real loss
+        $noCap = if ($bPartial) { [double]$b.AvgFps -ge 1.02 * [double]$c.AvgFps } else { [double]$c.AvgFps -ge 1.02 * [double]$b.AvgFps }
+        [void]$notes.Add("Note: an FPS cap or VSync set the pace in only some of the runs $pSide$(if ($noCap) { ", so the average FPS isn't like for like" }).")
+        if ($noCap) { $res.OtherCap = $true }
+    }
     elseif ((& $short $b) -ne (& $short $c)) { [void]$notes.Add("Note: limited by: $(& $short $b) $Was, $(& $short $c) $Now.") }
     # Several runs of a side (Merge-DpcCompareRuns) can also differ among themselves
     $fgMixed = @(@($b, $c) | Where-Object { $_.PSObject.Properties['MixedFrameGen'] -and $_.MixedFrameGen })
@@ -78363,8 +80550,27 @@ function Get-DpcFrameComparison {
             [void]$notes.Add("Note: shaders were being compiled during $(& $say $x) $Was and $(& $say $y) $Now. $again")
         }
     }
-    $full = @(foreach ($f in @($b, $c)) { if ($f.PSObject.Properties['VramFull'] -and $f.VramFull -is [bool]) { $f.VramFull } })
-    if ($full.Count -eq 2 -and $full[0] -ne $full[1]) { [void]$notes.Add("Note: the game's video memory $(if ($full[0]) { "was full $Was and not $Now" } elseif ($Now -eq "now") { "wasn't full $Was, but is now" } else { "wasn't full $Was, but was $Now" }), which alone can explain a big difference.") }
+    $sideVram = {
+        param($Snap, $Frm)
+        $prog = if ($Frm -and $Frm.PSObject.Properties['Program']) { [string]$Frm.Program } else { "" }
+        $rs = @(if ($Snap -and $Snap.PSObject.Properties['RunSnapshots']) {
+            @($Snap.RunSnapshots) | Where-Object {
+                $_ -and $_.PSObject.Properties['Frames'] -and $_.Frames -and
+                (-not $prog -or ($_.Frames.PSObject.Properties['Program'] -and [string]$_.Frames.Program -ieq $prog))
+            }
+        })
+        if ($rs.Count -gt 0) {
+            $vals = @(foreach ($r in $rs) { if ($r.Frames.PSObject.Properties['VramFull'] -and $r.Frames.VramFull -is [bool]) { $r.Frames.VramFull } else { $null } })
+            if (@($vals | Where-Object { $_ -eq $true }).Count -gt 0) { return $true }
+            if (@($vals | Where-Object { $null -eq $_ }).Count -eq 0) { return $false }
+            return $null
+        }
+        if ($Frm.PSObject.Properties['VramFull'] -and $Frm.VramFull -is [bool]) { return $Frm.VramFull }
+        return $null
+    }
+    $vB = & $sideVram $Baseline $b
+    $vC = & $sideVram $Current $c
+    if ($vB -is [bool] -and $vC -is [bool] -and $vB -ne $vC) { [void]$notes.Add("Note: the game's video memory $(if ($vB) { "was full $Was and not $Now" } elseif ($Now -eq "now") { "wasn't full $Was, but is now" } else { "wasn't full $Was, but was $Now" }), which alone can explain a big difference.") }
     if ($counts[0].Each -gt 0 -and $counts[1].Each -gt 0 -and ($counts[0].Runs -eq 1 -or $counts[1].Runs -eq 1)) {
         $at = if ($counts[1].Each -lt $counts[0].Each) { 1 } else { 0 }
         $few = $counts[$at].Each
@@ -78669,12 +80875,26 @@ function Save-DpcGameLatest {
     param($Baseline, $Current)
     $c = Get-DpcSnapshotFrames $Current
     if (-not (Get-DpcFrameComparison -Baseline $Baseline -Current $Current).Same) { return }
-    # One on battery, the other plugged in: that isn't what the apps cost
-    if ($Baseline.OnBattery -is [bool] -and $Current.OnBattery -is [bool] -and $Baseline.OnBattery -ne $Current.OnBattery) { return }
+    # One on battery, the other plugged in (or a mixed series): that isn't what the apps cost
+    $powB = @($(if ($Baseline.PSObject.Properties['RunSnapshots']) { foreach ($rs in @($Baseline.RunSnapshots)) { if ($rs -and $rs.PSObject.Properties['OnBattery'] -and $rs.OnBattery -is [bool]) { $rs.OnBattery } } }))
+    if ($powB.Count -eq 0 -and $Baseline.PSObject.Properties['OnBattery'] -and $Baseline.OnBattery -is [bool]) { $powB = @($Baseline.OnBattery) }
+    $powC = @($(if ($Current.PSObject.Properties['RunSnapshots']) { foreach ($rs in @($Current.RunSnapshots)) { if ($rs -and $rs.PSObject.Properties['OnBattery'] -and $rs.OnBattery -is [bool]) { $rs.OnBattery } } }))
+    if ($powC.Count -eq 0 -and $Current.PSObject.Properties['OnBattery'] -and $Current.OnBattery -is [bool]) { $powC = @($Current.OnBattery) }
+    if ((@(@($powB) + @($powC) | Select-Object -Unique)).Count -gt 1) { return }
     if ($Baseline.PSObject.Properties['Latest'] -and $Baseline.Latest -and "$($Baseline.Latest.Timestamp)" -eq "$($Current.Timestamp)") { return }
     $runs = if ($Current.PSObject.Properties['Runs'] -and [int]$Current.Runs -gt 1) { [int]$Current.Runs } else { 1 }
-    $each = @(if ($Current.PSObject.Properties['RunSnapshots']) { foreach ($s in @($Current.RunSnapshots)) { $f = Get-DpcSnapshotFrames $s; if ($f) { [PSCustomObject]@{ Frames = $f } } } })
+    $each = @(if ($Current.PSObject.Properties['RunSnapshots']) {
+        foreach ($s in @($Current.RunSnapshots)) {
+            $f = Get-DpcSnapshotFrames $s
+            if ($f) {
+                $item = [PSCustomObject]@{ Frames = $f }
+                if ($s.PSObject.Properties['OnBattery'] -and $s.OnBattery -is [bool]) { Add-Member -InputObject $item -NotePropertyName OnBattery -NotePropertyValue $s.OnBattery -Force }
+                $item
+            }
+        }
+    })
     $latest = [PSCustomObject]@{ Timestamp = [string]$Current.Timestamp; Seconds = [int]$Current.Seconds; Runs = $runs; Frames = $c; RunSnapshots = $each }
+    if ($Current.PSObject.Properties['OnBattery'] -and $Current.OnBattery -is [bool]) { Add-Member -InputObject $latest -NotePropertyName OnBattery -NotePropertyValue $Current.OnBattery -Force }
     $Baseline | Add-Member -NotePropertyName Latest -NotePropertyValue $latest -Force
     [void](Save-DpcBaseline -Snapshot $Baseline -InGame)
 }
@@ -78699,17 +80919,24 @@ function Get-DpcMeasuredCostEntry {
         return $entry
     }
     $cf = Get-DpcSnapshotFrames $last
+    $powB = @($(if ($base.PSObject.Properties['RunSnapshots']) { foreach ($rs in @($base.RunSnapshots)) { if ($rs -and $rs.PSObject.Properties['OnBattery'] -and $rs.OnBattery -is [bool]) { $rs.OnBattery } } }))
+    if ($powB.Count -eq 0 -and $base.PSObject.Properties['OnBattery'] -and $base.OnBattery -is [bool]) { $powB = @($base.OnBattery) }
+    $powB = @($powB | Select-Object -Unique)
+    $powC = @($(if ($last.PSObject.Properties['RunSnapshots']) { foreach ($rs in @($last.RunSnapshots)) { if ($rs -and $rs.PSObject.Properties['OnBattery'] -and $rs.OnBattery -is [bool]) { $rs.OnBattery } } }))
+    if ($powC.Count -eq 0 -and $last.PSObject.Properties['OnBattery'] -and $last.OnBattery -is [bool]) { $powC = @($last.OnBattery) }
+    $powC = @($powC | Select-Object -Unique)
+    $otherPower = (@(@($powB) + @($powC) | Select-Object -Unique).Count -gt 1)
     $entry.Label = "Measured on your PC: $($bf.Game)"
     $len = { param($S) if ($S.PSObject.Properties['Runs'] -and [int]$S.Runs -gt 1) { "$([int]$S.Runs) x $($S.Seconds) s" } else { "$($S.Seconds) s" } }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $rows = [System.Collections.Generic.List[object]]::new()
     foreach ($r in $cmp.Rows) {
         $apart = Get-DpcRunDifference -Before @(Get-DpcRunValues -Runs $base.RunSnapshots -Name $r.Name -Program $bf.Program) -After @(Get-DpcRunValues -Runs $last.RunSnapshots -Name $r.Name -Program $cf.Program) -Least ([double]$r.LeastChance)
-        $chg = Format-DpcFrameChange -Row $r -Runs $apart -NotAlike:($cmp.NotAlike -or $cmp.OtherCap) -ByShaders:($cmp.ByShaders -contains $r.Name)
+        $chg = Format-DpcFrameChange -Row $r -Runs $apart -NotAlike:($cmp.NotAlike -or $cmp.OtherCap -or $otherPower) -ByShaders:($cmp.ByShaders -contains $r.Name)
         [void]$rows.Add(@{ K = $r.Label; V = [string]::Format($inv, "{0:0.0} before, {1:0.0} after: {2}", [object[]]@($r.B, $r.C, $chg.Text)) })
         if ($r.Name -eq "AvgFps") {
             $pct = if ($r.B -gt 0.0) { 100.0 * ($r.C - $r.B) / $r.B } else { 0.0 }
-            if ($cmp.NotAlike -or $cmp.OtherCap) { $entry.Badge = "Not comparable"; $entry.BadgeBg = "#2A2410"; $entry.BadgeBorder = "#854D0E"; $entry.BadgeFg = "#FBBF24" }
+            if ($cmp.NotAlike -or $cmp.OtherCap -or $otherPower) { $entry.Badge = "Not comparable"; $entry.BadgeBg = "#2A2410"; $entry.BadgeBorder = "#854D0E"; $entry.BadgeFg = "#FBBF24" }
             elseif ($chg.Tag -eq "better") { $entry.Badge = [string]::Format($inv, "+{0:0}% average FPS", [object[]]@($pct)); $entry.BadgeBg = "#14351F"; $entry.BadgeBorder = "#226B44"; $entry.BadgeFg = "#4ADE80" }
             elseif ($chg.Tag -eq "worse") { $entry.Badge = [string]::Format($inv, "{0:0}% average FPS", [object[]]@($pct)); $entry.BadgeBg = "#2B1418"; $entry.BadgeBorder = "#7F1D1D"; $entry.BadgeFg = "#F87171" }
             elseif ($chg.Tag -eq "chance") { $entry.Badge = "Average FPS: could be chance" }
@@ -78717,11 +80944,13 @@ function Get-DpcMeasuredCostEntry {
             else { $entry.Badge = "Same average FPS" }
         }
     }
-    $ran = Get-DpcAppsDifference -Before $bf -After $cf
+    $ran = Get-DpcAppsDifference -Before $bf -After $cf -BeforeRuns $base.RunSnapshots -AfterRuns $last.RunSnapshots
     $onlyB = $ran.OnlyB; $onlyC = $ran.OnlyC
+    $partialRan = @(if ($ran.PSObject.Properties['Partial']) { $ran.Partial })
     $parts = @(
         if ($onlyB.Count -gt 0) { "only before: $($onlyB -join ', ')" }
         if ($onlyC.Count -gt 0) { "only after: $($onlyC -join ', ')" }
+        if ($partialRan.Count -gt 0) { "in only some runs: $($partialRan -join ', ')" }
     )
     [void]$rows.Add(@{ K = "Known apps that ran"; V = $(if ($parts.Count -gt 0) { $parts -join "; " } else { "the same ones in both checks" }) })
     $changed = if ($ChangeJournalFile) { (Get-DpcChangesLineFor -From $base.Timestamp -To $last.Timestamp) -replace '^Changed in ZeroHook in between(?: \([^)]*\))?: ', '' -replace '^nothing\.$', 'nothing' } else { "" }
@@ -78729,7 +80958,15 @@ function Get-DpcMeasuredCostEntry {
     [void]$rows.Add(@{ K = "Checks compared"; V = "$($base.Timestamp) ($(& $len $base)) and $($last.Timestamp) ($(& $len $last))" })
     $entry.Rows = $rows.ToArray()
     $entry.Why = "the numbers come from your in-game baseline and your last check of the same game. They show one app's cost only if that app was all you changed and you played the same scene."
-    $entry.Tip = if (@($cmp.Notes).Count -gt 0) { (@($cmp.Notes | ForEach-Object { $say = $_ -replace '^Note: ', ''; $say.Substring(0, 1).ToUpperInvariant() + $say.Substring(1) }) -join " ") } else { "Change one thing at a time, and use 3 or 5 runs for a difference of a few percent." }
+    $tipNotes = @($cmp.Notes | ForEach-Object { $say = $_ -replace '^Note: ', ''; $say.Substring(0, 1).ToUpperInvariant() + $say.Substring(1) })
+    if ($otherPower) {
+        if ($powB.Count -eq 1 -and $powC.Count -eq 1) {
+            $tipNotes += "One check was on battery and the other plugged in, so the two runs aren't like for like."
+        } else {
+            $tipNotes += "Some of these runs were on battery and others plugged in, so the two runs aren't like for like."
+        }
+    }
+    $entry.Tip = if ($tipNotes.Count -gt 0) { $tipNotes -join " " } else { "Change one thing at a time, and use 3 or 5 runs for a difference of a few percent." }
     return $entry
 }
 
@@ -80212,10 +82449,69 @@ function Get-DpcSidesChangesLine {
 }
 
 # The known apps (Get-DpcRunningApps) that ran in only one of two checks. Before, After: their frame times (Get-DpcSnapshotFrames)
+# When BeforeRuns/AfterRuns are supplied, unions Apps across matching-program runs that carry the Apps property and labels partial coverage.
 function Get-DpcAppsDifference {
-    param($Before, $After)
-    $b = @($Before.Apps | Where-Object { $_ }); $c = @($After.Apps | Where-Object { $_ })
-    return [PSCustomObject]@{ OnlyB = @($b | Where-Object { $c -notcontains $_ }); OnlyC = @($c | Where-Object { $b -notcontains $_ }) }
+    param($Before, $After, $BeforeRuns = $null, $AfterRuns = $null, [string]$BeforeLabel = "before", [string]$AfterLabel = "after")
+    $collectSide = {
+        param($Frame, $Runs)
+        $prog = if ($Frame -and $Frame.PSObject.Properties['Program']) { [string]$Frame.Program } else { "" }
+        $matched = @(if ($Runs) {
+            foreach ($rs in @($Runs)) {
+                if ($rs -and $rs.PSObject.Properties['Frames'] -and $rs.Frames -and $rs.Frames.PSObject.Properties['Apps']) {
+                    $rProg = if ($rs.Frames.PSObject.Properties['Program']) { [string]$rs.Frames.Program } else { "" }
+                    if (-not $prog -or $rProg -ieq $prog) { $rs.Frames }
+                }
+            }
+        })
+        $counts = [ordered]@{}
+        $names = @{}
+        if ($matched.Count -gt 0) {
+            foreach ($rf in $matched) {
+                $seenRun = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($a in @($rf.Apps)) {
+                    $s = [string]$a
+                    if (-not [string]::IsNullOrWhiteSpace($s) -and $seenRun.Add($s)) {
+                        $k = $s.ToUpperInvariant()
+                        if (-not $counts.Contains($k)) { $counts[$k] = 0; $names[$k] = $s }
+                        $counts[$k] = [int]$counts[$k] + 1
+                    }
+                }
+            }
+            return [PSCustomObject]@{ Total = $matched.Count; Counts = $counts; Names = $names }
+        }
+        foreach ($a in @($Frame.Apps)) {
+            $s = [string]$a
+            if (-not [string]::IsNullOrWhiteSpace($s)) {
+                $k = $s.ToUpperInvariant()
+                if (-not $counts.Contains($k)) { $counts[$k] = 1; $names[$k] = $s }
+            }
+        }
+        return [PSCustomObject]@{ Total = 1; Counts = $counts; Names = $names }
+    }
+    $bs = & $collectSide $Before $BeforeRuns
+    $cs = & $collectSide $After $AfterRuns
+    $onlyB = @(foreach ($k in $bs.Counts.Keys) {
+        if (-not $cs.Counts.Contains($k)) {
+            $cnt = [int]$bs.Counts[$k]
+            if ($bs.Total -gt 1 -and $cnt -lt $bs.Total) { "$($bs.Names[$k]) ($cnt of $($bs.Total) runs)" } else { $bs.Names[$k] }
+        }
+    })
+    $onlyC = @(foreach ($k in $cs.Counts.Keys) {
+        if (-not $bs.Counts.Contains($k)) {
+            $cnt = [int]$cs.Counts[$k]
+            if ($cs.Total -gt 1 -and $cnt -lt $cs.Total) { "$($cs.Names[$k]) ($cnt of $($cs.Total) runs)" } else { $cs.Names[$k] }
+        }
+    })
+    $partial = @(foreach ($k in $bs.Counts.Keys) {
+        if ($cs.Counts.Contains($k) -and ($bs.Total -gt 1 -or $cs.Total -gt 1)) {
+            $bCnt = [int]$bs.Counts[$k]
+            $cCnt = [int]$cs.Counts[$k]
+            if ($bCnt * $cs.Total -ne $cCnt * $bs.Total) {
+                "$($bs.Names[$k]) ($bCnt of $($bs.Total) $BeforeLabel, $cCnt of $($cs.Total) $AfterLabel)"
+            }
+        }
+    })
+    return [PSCustomObject]@{ OnlyB = $onlyB; OnlyC = $onlyC; Partial = $partial }
 }
 
 # Section 7 of the report: the check against the saved baseline, or with Versus ($Script:DpcCtx.Versus) two past checks
@@ -80265,9 +82561,19 @@ function Format-DpcBaselineComparison {
         if ([double]$sl[0].SleptSec -ge 1.0) { [void]$out.Add("   Note: the PC slept or stood still for $(Format-DpcSlept ([double]$sl[0].SleptSec)) during $($sl[1]), so the two $($w.Run)s can't be compared.") }
     }
     # Laptops and handhelds save power on battery. A check from before ZeroHook kept that gets no note.
-    $otherPower = ($Baseline.OnBattery -is [bool] -and $Current.OnBattery -is [bool] -and $Baseline.OnBattery -ne $Current.OnBattery)
+    $powB = @($(if ($Baseline.PSObject.Properties['RunSnapshots']) { foreach ($rs in @($Baseline.RunSnapshots)) { if ($rs -and $rs.PSObject.Properties['OnBattery'] -and $rs.OnBattery -is [bool]) { $rs.OnBattery } } }))
+    if ($powB.Count -eq 0 -and $Baseline.PSObject.Properties['OnBattery'] -and $Baseline.OnBattery -is [bool]) { $powB = @($Baseline.OnBattery) }
+    $powB = @($powB | Select-Object -Unique)
+    $powA = @($(if ($Current.PSObject.Properties['RunSnapshots']) { foreach ($rs in @($Current.RunSnapshots)) { if ($rs -and $rs.PSObject.Properties['OnBattery'] -and $rs.OnBattery -is [bool]) { $rs.OnBattery } } }))
+    if ($powA.Count -eq 0 -and $Current.PSObject.Properties['OnBattery'] -and $Current.OnBattery -is [bool]) { $powA = @($Current.OnBattery) }
+    $powA = @($powA | Select-Object -Unique)
+    $otherPower = (@(@($powB) + @($powA) | Select-Object -Unique).Count -gt 1)
     if ($otherPower) {
-        [void]$out.Add("   Note: $(if ($Current.OnBattery) { $w.InC } else { $w.InB }) was measured on battery and $(if ($Current.OnBattery) { $w.InB } else { $w.InC }) plugged in, so the two $($w.Run)s aren't like for like.")
+        if ($powB.Count -eq 1 -and $powA.Count -eq 1) {
+            [void]$out.Add("   Note: $(if ($powA[0]) { $w.InC } else { $w.InB }) was measured on battery and $(if ($powA[0]) { $w.InB } else { $w.InC }) plugged in, so the two $($w.Run)s aren't like for like.")
+        } else {
+            [void]$out.Add("   Note: some of these runs were on battery and others plugged in, so the two $($w.Run)s aren't like for like.")
+        }
     }
     # The rows then only say how far apart the two are, without 'better' and 'worse', as with another FPS cap
     $unlike = ($otherPower -or [double]$Baseline.SleptSec -ge 1.0 -or [double]$Current.SleptSec -ge 1.0)
@@ -80357,10 +82663,12 @@ function Format-DpcBaselineComparison {
     # What else was different: what was changed in ZeroHook (Changes, Get-DpcChangesLineFor), and the known apps that ran
     if ($Changes) { [void]$out.Add("   $Changes") }
     if ($frameCmp -and $frameCmp.Same -and $Baseline.Frames.PSObject.Properties['Apps'] -and $Current.Frames.PSObject.Properties['Apps']) {
-        $ran = Get-DpcAppsDifference -Before $Baseline.Frames -After $Current.Frames
+        $ran = Get-DpcAppsDifference -Before $Baseline.Frames -After $Current.Frames -BeforeRuns $Baseline.RunSnapshots -AfterRuns $Current.RunSnapshots -BeforeLabel $(if ($Versus) { 'before' } else { 'in the baseline' }) -AfterLabel $(if ($Versus) { 'after' } else { 'in the current run' })
+        $ranPartial = @(if ($ran.PSObject.Properties['Partial']) { $ran.Partial })
         $ranOnly = @(
             if ($ran.OnlyB.Count -gt 0) { "only $(if ($Versus) { 'before' } else { 'in the baseline' }): $($ran.OnlyB -join ', ')" }
             if ($ran.OnlyC.Count -gt 0) { "only $(if ($Versus) { 'after' } else { 'in the current run' }): $($ran.OnlyC -join ', ')" }
+            if ($ranPartial.Count -gt 0) { "in only some runs: $($ranPartial -join ', ')" }
         )
         if ($ranOnly.Count -gt 0) { [void]$out.Add("   Known apps that ran: $($ranOnly -join '; ').") }
     }
@@ -81294,6 +83602,33 @@ $Script:DpcViewMode = "Overview"
 
 # Parses any text shown in TxtDpcOutput (Ready guide, multi-run progress, error, or full single/multi-run report)
 # into a structured view model so the visual Overview stays 100% in sync with the exact plain-text report.
+# Parses invariant/US/EU grouped numeric text (e.g. "1,234.5", "1.234,5", "1,000", "12,5", "12.5") without locale surprises.
+function ConvertTo-InvariantNumber {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $s = $Text.Trim()
+    $hasComma = ($s.IndexOf(',') -ge 0)
+    $hasDot = ($s.IndexOf('.') -ge 0)
+    if ($hasComma -and $hasDot) {
+        if ($s.LastIndexOf('.') -gt $s.LastIndexOf(',')) {
+            $s = $s.Replace(',', '')
+        } else {
+            $s = $s.Replace('.', '').Replace(',', '.')
+        }
+    } elseif ($hasComma) {
+        if ($s -match '^[+-]?[1-9]\d{0,2}(?:,\d{3})+$') {
+            $s = $s.Replace(',', '')
+        } else {
+            $s = $s.Replace(',', '.')
+        }
+    }
+    $val = 0.0
+    if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$val)) {
+        return $val
+    }
+    return $null
+}
+
 function ConvertFrom-DpcReportText {
     param([string]$Text)
     $raw = if ($null -eq $Text) { "" } else { [string]$Text }
@@ -81325,8 +83660,23 @@ function ConvertFrom-DpcReportText {
         return [PSCustomObject]@{ Mode = "Empty"; RawText = $raw }
     }
 
-    $inv = [System.Globalization.CultureInfo]::InvariantCulture
-    $parseDbl = { param([string]$s) [double]::Parse(($s -replace ',', '.'), $inv) }
+    # Looked up once: for each of a report's 200 numbers, that took longer than everything else here
+    $hasParser = [bool](Get-Command -Name 'ConvertTo-InvariantNumber' -ErrorAction SilentlyContinue)
+    $parseDbl = {
+        param([string]$s)
+        if ($hasParser) {
+            $n = ConvertTo-InvariantNumber -Text $s
+            if ($null -ne $n) { return [double]$n }
+            return [double]::NaN
+        }
+        $t = "$s".Trim()
+        if ($t.IndexOf(',') -ge 0 -and $t.IndexOf('.') -ge 0) {
+            if ($t.LastIndexOf('.') -gt $t.LastIndexOf(',')) { $t = $t.Replace(',', '') } else { $t = $t.Replace('.', '').Replace(',', '.') }
+        } elseif ($t.IndexOf(',') -ge 0) {
+            if ($t -match '^[+-]?[1-9]\d{0,2}(?:,\d{3})+$') { $t = $t.Replace(',', '') } else { $t = $t.Replace(',', '.') }
+        }
+        [double]::Parse($t, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
     $lines = @($raw -split "`r?`n")
     $m = [PSCustomObject]@{
         Mode              = "Report"
@@ -81547,10 +83897,10 @@ function ConvertFrom-DpcReportText {
             }
             "DPC" {
                 if ($tr -match '^Driver\s+Calls/s' -or $tr -eq '(no DPC events)') { continue }
-                if ($ln -match '^\s*(\S+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)(?:\s+(.*))?$') {
+                if ($ln -match '^\s*(.+?)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)(?:\s+((?:CPU\d+:\d+%(?:,\s*CPU\d+:\d+%)*)(?:\s+\[\d+ of \d+ runs\])?|\[\d+ of \d+ runs\]))?\s*$') {
                     $cpusTxt = if ($Matches[8]) { $Matches[8].Trim() } else { "" }
                     [void]$m.DpcDrivers.Add([PSCustomObject]@{
-                        Driver      = [string]$Matches[1]
+                        Driver      = [string]$Matches[1].Trim()
                         CallsPerSec = (& $parseDbl $Matches[2])
                         AvgUs       = (& $parseDbl $Matches[3])
                         MaxUs       = (& $parseDbl $Matches[4])
@@ -81568,10 +83918,10 @@ function ConvertFrom-DpcReportText {
             }
             "ISR" {
                 if ($tr -match '^Driver\s+Calls/s' -or $tr -eq '(no ISR events)') { continue }
-                if ($ln -match '^\s*(\S+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)(?:\s+(.*))?$') {
+                if ($ln -match '^\s*(.+?)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)\s+([0-9.,]+)(?:\s+((?:CPU\d+:\d+%(?:,\s*CPU\d+:\d+%)*)(?:\s+\[\d+ of \d+ runs\])?|\[\d+ of \d+ runs\]))?\s*$') {
                     $cpusTxtI = if ($Matches[8]) { $Matches[8].Trim() } else { "" }
                     [void]$m.IsrDrivers.Add([PSCustomObject]@{
-                        Driver      = [string]$Matches[1]
+                        Driver      = [string]$Matches[1].Trim()
                         CallsPerSec = (& $parseDbl $Matches[2])
                         AvgUs       = (& $parseDbl $Matches[3])
                         MaxUs       = (& $parseDbl $Matches[4])
@@ -81585,10 +83935,10 @@ function ConvertFrom-DpcReportText {
                 }
             }
             "SPIKES" {
-                if ($ln -match '^\s*([0-9.,]+)\s+us\s+(DPC|ISR)\s+(\S+)\s+CPU\s+(\d+)\s+(.+)$') {
+                if ($ln -match '^\s*([0-9.,]+)\s+us\s+(DPC|ISR)\s+(.+?)\s+CPU\s+(\d+)\s+((?:run \d+,\s+)?at\s+[0-9.,]+\s+s.*)$') {
                     $spUs    = (& $parseDbl $Matches[1])
                     $spKind  = [string]$Matches[2]
-                    $spDrv   = [string]$Matches[3]
+                    $spDrv   = [string]$Matches[3].Trim()
                     $spCpu   = [int]$Matches[4]
                     $whenRaw = [string]$Matches[5].Trim()
                     $preNote = ""
@@ -81637,8 +83987,8 @@ function ConvertFrom-DpcReportText {
         if (-not $joined) { return }
         if ($curKind -eq "Culprit") {
             $cDrv = ""; $cUs = 0.0; $cKind = ""; $cSev = ""; $cHead = $joined; $cTip = ""
-            if ($joined -match '^(\S+)\s+\(([0-9.,]+)\s+us\s+(DPC|ISR),\s+([^)]+)\):\s*(.+)$') {
-                $cDrv = $Matches[1]; $cUs = (& $parseDbl $Matches[2]); $cKind = $Matches[3]; $cSev = $Matches[4]
+            if ($joined -match '^(.+?)\s+\(([0-9.,]+)\s+us\s+(DPC|ISR),\s+([^)]+)\):\s*(.+)$') {
+                $cDrv = $Matches[1].Trim(); $cUs = (& $parseDbl $Matches[2]); $cKind = $Matches[3]; $cSev = $Matches[4]
                 $rest = $Matches[5]
                 if ($hasDpcDriverHint) {
                     $h = Get-DpcDriverHint -DriverName $cDrv
@@ -84091,14 +86441,26 @@ function Get-DpcChartFpsRows {
     param($Frames, $Runs = $null)
     if (-not $Frames) { return $null }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $hasParser = [bool](Get-Command -Name 'ConvertTo-InvariantNumber' -ErrorAction SilentlyContinue)
     $readNum = {
         param($Obj, [string[]]$Names)
         foreach ($n in $Names) {
             if (-not $Obj.PSObject.Properties[$n]) { continue }
             $raw = [string]$Obj.$n
             if (-not $raw -or $raw -eq "-") { continue }
-            $v = 0.0
-            if ([double]::TryParse(($raw -replace ',', '.'), [System.Globalization.NumberStyles]::Float, $inv, [ref]$v) -and $v -gt 0.0) { return $v }
+            if ($hasParser) {
+                $v = ConvertTo-InvariantNumber -Text $raw
+                if ($null -ne $v -and $v -gt 0.0) { return [double]$v }
+            } else {
+                $t = "$raw".Trim()
+                if ($t.IndexOf(',') -ge 0 -and $t.IndexOf('.') -ge 0) {
+                    if ($t.LastIndexOf('.') -gt $t.LastIndexOf(',')) { $t = $t.Replace(',', '') } else { $t = $t.Replace('.', '').Replace(',', '.') }
+                } elseif ($t.IndexOf(',') -ge 0) {
+                    if ($t -match '^[+-]?[1-9]\d{0,2}(?:,\d{3})+$') { $t = $t.Replace(',', '') } else { $t = $t.Replace(',', '.') }
+                }
+                $dv = 0.0
+                if ([double]::TryParse($t, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dv) -and $dv -gt 0.0) { return $dv }
+            }
         }
         return 0.0
     }
@@ -85726,8 +88088,8 @@ function Render-DpcOverviewPanel {
             $pre = if ($sp.PSObject.Properties['PreemptNote']) { ([string]$sp.PreemptNote).Trim() } else { "" }
             if ($pre) {
                 $preDrv = ""; $preTip = $pre
-                if ($pre -match '^incl\.\s+([0-9.]+)\s+us\s+(?:(\S+)\s+)?ISR;\s+excl\.\s+([0-9.]+)\s+us$') {
-                    $preDrv = [string]$Matches[2]
+                if ($pre -match '^incl\.\s+([0-9.]+)\s+us\s+(?:(.+?)\s+)?ISR;\s+excl\.\s+([0-9.]+)\s+us$') {
+                    $preDrv = ([string]$Matches[2]).Trim()
                     $preTip = "$($Matches[1]) us of it was $(if ($preDrv) { "$preDrv's ISR" } else { 'an ISR' }), which interrupted this DPC on the same CPU. The DPC's own work took $($Matches[3]) us."
                 }
                 $spRow.Background = [System.Windows.Media.Brushes]::Transparent
@@ -86043,7 +88405,7 @@ function Get-DpcShareTexts {
         & $tile 1.3 "TIMER JITTER (99% / WORST)" $Cards.Timer $Cards.TimerBrush $(if ($f) { "how late Windows' timer fires" } else { [string]$Model.TimerDelaysLine }) "Timer wake-up P99" "99% was {0}"
         # "nvlddmkm.sys (900 us DPC)": the length goes next to the name, what it is under it
         $drv = [string]$Cards.Driver; $what = ""
-        if ($drv -match '^(\S+) \((\d+ us) (\w+)(?:, (\d+ of \d+))?\)$') {
+        if ($drv -match '^(.+?) \((\d+ us) (\w+)(?:, (\d+ of \d+))?\)$') {
             $drv = "$($Matches[1])  $($Matches[2])"
             $what = "$(if ($Matches[4]) { "average, worst in $($Matches[4]) runs" } elseif ($Matches[3] -eq "avg") { "average of the runs" } else { $Matches[3] }), $([string](Get-DpcDriverHint -DriverName $Matches[1]).Label)"
         }
@@ -86269,7 +88631,7 @@ function New-DpcSharePage {
     if ($bars.Count -gt 0) {
         & $add 1.75 $(if ($bl.PastChecks) { "Before and after" } else { "Against the baseline" }) "This check in blue, $(if ($bl.PastChecks) { 'the earlier one' } else { 'the baseline' }) in grey: $($say.Earlier)" $bars "Update-DpcBaselineChart" (36.0 * $bars.Count - 8.0)
         $down = 36.0 * $bars.Count + 4.0
-        if ($ch - $down -ge 34.0) { $row[0].Charts += [PSCustomObject]@{ Canvas = (New-ChartCanvas -Height ($ch - $down) -Data (& $table 2) -Draw "Update-DpcTableChart"); Down = $down } }
+        if ($ch - $down -ge 68.0) { $row[0].Charts += [PSCustomObject]@{ Canvas = (New-ChartCanvas -Height ($ch - $down) -Data (& $table 2) -Draw "Update-DpcTableChart"); Down = $down } }
     }
     $causes = @(if ($Model.Frames -and $Model.Frames.PSObject.Properties['Causes']) { $Model.Frames.Causes })
     if ($causes.Count -gt 0) { & $add 1.0 "What was behind the stutters" "Time lost, by what happened in them" $causes "Update-DpcCausesChart" }
@@ -87370,19 +89732,31 @@ function Merge-DpcCompareRuns {
     # Only when all runs have the same one
     $chips = @($all | ForEach-Object { [string]$_.ChipName } | Select-Object -Unique)
     $secs = 0.0; foreach ($f in $all) { $secs += [double]$f.Seconds }
-    # For the notes about caps, screens and VSync: only what all runs of the side had, else unknown
-    $caps = @($all | ForEach-Object { [math]::Max([double]$_.CapFps, [double]$_.CapFps2) } | Where-Object { $_ -gt 0.0 } | Sort-Object)
+    # For the notes about caps, screens and VSync: the lowest and the highest cap of the runs whose pace one set, and of each run its
+    # higher one (the lower one is a menu's). A run can be held by a cap whose FPS aren't known: it counts as capped too.
+    $capOf = { param($F) if ([string]$F.Limit -in @("CAP", "VSYNC", "MIXED")) { [math]::Max([double]$F.CapFps, [double]$F.CapFps2) } else { 0.0 } }
+    $capRates = @($all | ForEach-Object { & $capOf $_ } | Where-Object { $_ -gt 0.0 } | Sort-Object)
+    $cappedCount = @($all | Where-Object { [string]$_.Limit -in @("CAP", "VSYNC") -or (& $capOf $_) -gt 0.0 }).Count
+    $capOut = 0.0; $cap2Out = 0.0
+    if ($capRates.Count -gt 0) {
+        if ($cappedCount -eq $all.Count -and $capRates[$capRates.Count - 1] -le 1.02 * $capRates[0]) {
+            $capOut = ($capRates | Measure-Object -Average).Average
+        } else {
+            $capOut = $capRates[0]
+            if ($capRates[$capRates.Count - 1] -gt 1.02 * $capRates[0]) { $cap2Out = $capRates[$capRates.Count - 1] }
+        }
+    }
     $each = { param([string]$Name, [int]$Unknown) foreach ($f in $all) { if ($f.PSObject.Properties[$Name]) { [int]$f.$Name } else { $Unknown } } }
     # 59 and 60 Hz are one refresh rate, and VSync is on whether it waits for every refresh or for every second one
     $hz = @(& $each "ScreenHz" 0 | Sort-Object)
     $syncs = @(& $each "SyncInterval" -1 | ForEach-Object { [math]::Min(1, $_) } | Select-Object -Unique)
     $counted = @(& $each "Frames" 0)
     $gens = @($all | ForEach-Object { [bool]$_.FrameGen } | Select-Object -Unique)
-    # Only when all runs of the side know it
+    # Tri-state VRAM fullness: any confirmed full run wins; all known non-full -> false; otherwise unknown ($null)
     $vramKnown = @($all | Where-Object { $_.PSObject.Properties['VramFull'] -and $_.VramFull -is [bool] })
     return [PSCustomObject]@{
         Game = [string]$all[0].Game; Program = [string]$all[0].Program; Seconds = $secs
-        VramFull = $(if ($vramKnown.Count -eq $all.Count) { @($vramKnown | Where-Object { $_.VramFull }).Count -gt 0 } else { $null })
+        VramFull = $(if (@($vramKnown | Where-Object { $_.VramFull }).Count -gt 0) { $true } elseif ($vramKnown.Count -eq $all.Count -and $all.Count -gt 0) { $false } else { $null })
         AvgFps = (& $avg "AvgFps" 0.0); Low1Fps = (& $avg "Low1Fps" 0.0); Low01Fps = (& $avg "Low01Fps" 0.0); StuttersPerMin = (& $avg "StuttersPerMin" 0.0)
         PcLatencyMs = (& $avg "PcLatencyMs" 0.001); TimerUs = (& $avg "TimerUs" 0.001)
         # As Merge-DpcFrameRecords has it for the runs of one check
@@ -87391,8 +89765,9 @@ function Merge-DpcCompareRuns {
         Runs = $all.Count; Frames = $(if (@($counted | Where-Object { $_ -le 0 }).Count -eq 0) { [int]($counted | Measure-Object -Sum).Sum } else { 0 })
         InFront = (@($all | Where-Object { -not [bool]$_.InFront }).Count -eq 0)
         ChipName = $(if ($chips.Count -eq 1) { $chips[0] } else { "" })
-        RenderedFps = (& $avg "RenderedFps" 0.001); CapFps2 = 0.0
-        CapFps = $(if ($caps.Count -eq $all.Count -and $caps[$caps.Count - 1] -le 1.02 * $caps[0]) { ($caps | Measure-Object -Average).Average } else { 0.0 })
+        RenderedFps = (& $avg "RenderedFps" 0.001); CapFps2 = $cap2Out
+        CapFps = $capOut
+        CapPartial = ($cappedCount -gt 0 -and $cappedCount -lt $all.Count)
         ScreenHz = $(if ($hz[0] -gt 0 -and ($hz[$hz.Count - 1] - $hz[0]) -le 1) { $hz[$hz.Count - 1] } else { 0 }); SyncInterval = $(if ($syncs.Count -eq 1) { $syncs[0] } else { -1 })
     }
 }
@@ -88335,7 +90710,7 @@ function Complete-DpcLatencyCapture {
                     if ($frameRes.Ok) {
                         try {
                             $vrrNow = [ZeroHook.DisplayRefreshNative]::GetGpuVrrStatus()
-                            if ($vrrNow.MinHz -gt 0 -and $vrrNow.DeviceName -and $vrrNow.DeviceName -eq $gameScreen[[string]$frameRes.App]) { $found.VrrMinHz = [int]$vrrNow.MinHz }
+                            if ($vrrNow.MinHz -gt 0 -and -not ($vrrNow.PSObject.Properties['StateUnknown'] -and $vrrNow.StateUnknown) -and $vrrNow.DeviceName -and $vrrNow.DeviceName -eq $gameScreen[[string]$frameRes.App]) { $found.VrrMinHz = [int]$vrrNow.MinHz }
                         } catch { }
                     }
                 } catch { $frameProblem = $_.Exception.Message }
@@ -89615,7 +91990,7 @@ function Set-DpcCardLook {
     if (-not $TxtDpcCardDriver -or -not $TxtDpcCardDriverFoot) { return }
     $c = Get-DpcCardState
     $drv = [string]$c.Driver; $drvFoot = " "
-    if ($drv -match '^(\S+) \((\d+ us) (\w+)(?:, (\d+ of \d+))?\)$') {
+    if ($drv -match '^(.+?) \((\d+ us) (\w+)(?:, (\d+ of \d+))?\)$') {
         $drv = "$($Matches[1])  $($Matches[2])"
         # Several runs: "2 of 3" when another driver was the worst in the others
         $kind = if ($Matches[4]) { "average, worst in $($Matches[4]) runs" } elseif ($Matches[3] -eq "avg") { "average of the runs" } else { [string]$Matches[3] }
@@ -89652,7 +92027,7 @@ function Get-DpcLimitFigure {
     $busy = if ($line -match 'GPU busy: ([0-9.]+%)') { [string]$Matches[1] } else { "" }
     $at = if ($line -match ' at (about [0-9][^(|]*)') { "at $(([string]$Matches[1]).Trim())" } else { "" }
     $r = switch ([string]$Frames.LimitBadge) {
-        "GPU-bound"          { @("the graphics card", $(if ($busy) { "GPU busy $busy, so lower settings raise the FPS" } else { "lower settings raise the FPS" })) }
+        "GPU-bound"          { @("the graphics card", $(if ($busy) { "GPU busy $busy, running at full load" } else { "running at full load" })) }
         "Probably GPU-bound" { @("probably the graphics card", $(if ($busy) { "GPU busy $busy" } else { " " })) }
         "CPU-bound"          { @("the CPU", $(if ($busy) { "GPU busy $busy, it waits for the CPU" } else { "the graphics card waits for it" })) }
         "FPS cap"            { @("an FPS cap", $(if ($at) { $at } else { " " })) }
@@ -97105,9 +99480,21 @@ function Get-NetRssLinkSpeedGbps {
     $txt = ""
     if ($Adapter.PSObject.Properties['LinkSpeedText'] -and $Adapter.LinkSpeedText) { $txt = [string]$Adapter.LinkSpeedText }
     elseif ($Adapter.PSObject.Properties['LinkSpeed'] -and $Adapter.LinkSpeed) { $txt = [string]$Adapter.LinkSpeed }
-    if ($txt -match '(?i)^\s*(\d+(?:[\.,]\d+)?)\s*(Gbps|Mbps|Kbps|bps)\b') {
-        $val = [double]0
-        if ([double]::TryParse(($Matches[1] -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$val) -and $val -gt 0) {
+    if ($txt -match '(?i)^\s*(\d+(?:[.,]\d+)*)\s*(Gbps|Mbps|Kbps|bps)\b') {
+        $rawNum = $Matches[1]
+        $val = if (Get-Command ConvertTo-InvariantNumber -ErrorAction SilentlyContinue) {
+            ConvertTo-InvariantNumber -Text $rawNum
+        } else {
+            $t = $rawNum.Trim()
+            if ($t.IndexOf(',') -ge 0 -and $t.IndexOf('.') -ge 0) {
+                if ($t.LastIndexOf('.') -gt $t.LastIndexOf(',')) { $t = $t.Replace(',', '') } else { $t = $t.Replace('.', '').Replace(',', '.') }
+            } elseif ($t.IndexOf(',') -ge 0) {
+                if ($t -match '^[+-]?[1-9]\d{0,2}(?:,\d{3})+$') { $t = $t.Replace(',', '') } else { $t = $t.Replace(',', '.') }
+            }
+            $dv = 0.0
+            if ([double]::TryParse($t, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dv)) { $dv } else { $null }
+        }
+        if ($null -ne $val -and $val -gt 0) {
             switch ($Matches[2].ToLowerInvariant()) {
                 "gbps" { return $val }
                 "mbps" { return ($val / 1000.0) }
@@ -102571,23 +104958,41 @@ namespace ZeroHook
                 if (h.IsInvalid) return null;
                 // IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceProtocolSpecificProperty (50): NVMe (3), a log page (2), page 2,
                 // the answer 40 bytes further on, 512 bytes of it
-                const int At = 8 + 40;
-                var b = new byte[At + 512];
+                var b = new byte[8 + 40 + 512];
                 Buffer.BlockCopy(new int[] { 50, 0, 3, 2, 2, 0, 40, 512 }, 0, b, 0, 32);
                 int got;
-                if (!DeviceIoControl(h, 0x2D1400, b, b.Length, b, b.Length, out got, IntPtr.Zero) || got < b.Length) return null;
-                var log = new DriveLog
-                {
-                    Celsius = BitConverter.ToUInt16(b, At + 1) - 273,
-                    Spare = b[At + 3],
-                    Warning = b[At],
-                    Used = b[At + 5],
-                    Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
-                    Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
-                    Hours = BitConverter.ToUInt64(b, At + 128)
-                };
-                return log.Hours > 0 || log.Written > 0 ? log : null;
+                if (!DeviceIoControl(h, 0x2D1400, b, b.Length, b, b.Length, out got, IntPtr.Zero) || got < 8 + 40 + 512) return null;
+                return ParseHealthReply(b, got);
             }
+        }
+
+        public static DriveLog ParseHealthReply(byte[] b, int got)
+        {
+            if (b == null || b.Length < 8 + 40 + 512 || got < 8 + 40 + 512 || got > b.Length) return null;
+            uint descrVer = BitConverter.ToUInt32(b, 0);
+            uint descrSize = BitConverter.ToUInt32(b, 4);
+            uint protoType = BitConverter.ToUInt32(b, 8);
+            uint dataType = BitConverter.ToUInt32(b, 12);
+            uint dataOff = BitConverter.ToUInt32(b, 24);
+            uint dataLen = BitConverter.ToUInt32(b, 28);
+            if (descrVer < 48u || descrSize < 48u || descrSize > (uint)got ||
+                protoType != 3u || dataType != 2u || dataOff < 40u || dataLen < 512u ||
+                dataLen > (uint)(got - 8) || dataOff > (uint)(got - 8) - dataLen ||
+                dataLen > (uint)(b.Length - 8) || dataOff > (uint)(b.Length - 8) - dataLen) return null;
+            int At = 8 + (int)dataOff;
+            ushort rawK = BitConverter.ToUInt16(b, At + 1);
+            var log = new DriveLog
+            {
+                Celsius = rawK == 0 ? 0 : rawK - 273,
+                Spare = b[At + 3],
+                Warning = b[At],
+                Used = b[At + 5],
+                Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
+                Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
+                Hours = BitConverter.ToUInt64(b, At + 128)
+            };
+            bool hasCriticalWarning = (log.Warning & 0xC0) == 0 && (log.Warning & 0x0D) != 0;
+            return log.Hours > 0 || log.Written > 0 || hasCriticalWarning ? log : null;
         }
     }
 }
@@ -102822,7 +105227,11 @@ function Get-DiskDriveWork {
                         $bus = if ($p) { [int]$p.BusType } else { 0 }
                         $type = if ($p) { [int]$p.MediaType } else { 0 }
                         $log = $null
-                        try { $log = [ZeroHook.DiskWriteReader]::Health([string]$w.DeviceID) } catch { }
+                        # 17: NVMe. 8: RAID, which is what Windows calls a drive behind Intel's RST and VMD or AMD's RAID driver, also an
+                        # NVMe one. The reply's header is checked, so one that has no such log gives none. Never asked: SATA, USB and the rest
+                        if (-not $p -or $bus -in 17, 8) {
+                            try { $log = [ZeroHook.DiskWriteReader]::Health([string]$w.DeviceID) } catch { }
+                        }
                         $d.Kind = if ($log -or $bus -eq 17) { "NVMe" } elseif ($bus -eq 7) { "USB" } elseif ($type -eq 4) { if ($bus -in 3, 11) { "SATA" } else { "SSD" } } elseif ($type -eq 3) { "HDD" } else { "" }
                         if ($log) {
                             $d.Health = [PSCustomObject]@{ Warning = [int]$log.Warning; Spare = [int]$log.Spare; Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
@@ -105284,7 +107693,7 @@ function Update-NetLagChart {
     if ($width -lt 100) { return }
     $Canvas.Children.Clear()
     $left = 52.0
-    $laneH = 72.0
+    $laneH = 58.0
     $plotW = $width - $left - 6
     $top = 0.0
     foreach ($row in @($Router, $Net)) { foreach ($x in $row) { if ($x -gt $top) { $top = $x } } }
@@ -105304,7 +107713,7 @@ function Update-NetLagChart {
         $ln.X1 = $X1; $ln.Y1 = $Y1; $ln.X2 = $X2; $ln.Y2 = $Y2; $ln.Stroke = Get-CachedBrush $Color; $ln.StrokeThickness = $Thick
         [void]$Canvas.Children.Add($ln)
     }
-    foreach ($lane in @(@{ Name = "Router"; Row = $Router; Color = "#D4D4D8"; Y = 14.0 }, @{ Name = "Internet"; Row = $Net; Color = "#38BDF8"; Y = 100.0 })) {
+    foreach ($lane in @(@{ Name = "Router"; Row = $Router; Color = "#D4D4D8"; Y = 16.0 }, @{ Name = "Internet"; Row = $Net; Color = "#38BDF8"; Y = 102.0 })) {
         $y0 = $lane.Y
         $base = $y0 + $laneH
         foreach ($g in 0.0, 0.5, 1.0) { & $rule $left ($base - $g * $laneH) ($left + $plotW) ($base - $g * $laneH) "#1F1F2B" 1 }
@@ -105336,8 +107745,8 @@ function Update-NetLagChart {
         $p.Data = $geo; $p.Stroke = Get-CachedBrush $lane.Color; $p.StrokeThickness = 1.5
         [void]$Canvas.Children.Add($p)
     }
-    & $put "0 s" $left 175 "#8E8E9C"
-    & $put $(if ($Seconds -ge 120) { "$([int]($Seconds / 60)) min" } else { "$Seconds s" }) 6 175 "#8E8E9C" -ToLeft
+    & $put "0 s" $left 168 "#8E8E9C"
+    & $put $(if ($Seconds -ge 120) { "$([int]($Seconds / 60)) min" } else { "$Seconds s" }) 6 168 "#8E8E9C" -ToLeft
 }
 
 # Tools > Network Lag Check: does lag in online games start at home or behind the router? Sends nothing
@@ -105413,7 +107822,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 <Border Style="{StaticResource CardBox}" Padding="16,12,16,10">
                     <Grid>
                         <Canvas x:Name="CvNlChart" Height="188" ClipToBounds="True"/>
-                        <TextBlock x:Name="TxtNlLegend" Text="Higher = slower answer. Red marks = no answer at all." FontSize="12" Foreground="#A1A1AE" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
+                        <TextBlock x:Name="TxtNlLegend" Text="Higher = slower answer. Red marks = no answer at all." FontSize="12" Foreground="#A1A1AE" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,168,0,0"/>
                     </Grid>
                 </Border>
             </StackPanel>
@@ -105991,7 +108400,7 @@ function Select-DriverDevices {
         $vendor = if ("$($d.Id)" -match '(?i)^(?:PCI\\|(?:HDAUDIO|INTELAUDIO)\\FUNC_01&)VEN_(10DE|1002|8086)&') { switch ($Matches[1].ToUpperInvariant()) { "10DE" { "NVIDIA" } "1002" { "AMD" } default { "Intel" } } } else { "" }
         $found[$key] = [PSCustomObject]@{
             Kind = $kind; Name = $name; RawName = "$($d.Name)".Trim(); Vendor = $vendor; Provider = Get-DriverProviderText -Provider $d.Provider; Own = $own; Usb = ($bus -ieq "USB")
-            Version = "$($d.Version)".Trim(); Date = $d.Date; Service = "$($d.Service)"; Problem = [int]$d.Problem; Count = 1; From = $from; Chip = $chip
+            Version = "$($d.Version)".Trim(); Date = $d.Date; Service = "$($d.Service)"; Problem = [int]$d.Problem; Count = 1; From = $from; Chip = $chip; Id = "$($d.Id)"
         }
     }
     return @($found.Values)
@@ -106206,8 +108615,24 @@ function Get-DriverFirmwareModel {
                 # a later one isn't old before a year
                 $win10 = ($listKey -eq "nvidia" -and $Facts.WindowsBuild -gt 0 -and $Facts.WindowsBuild -lt 22000)
                 if ($days -gt $(if ($current -and -not ($win10 -and $d.Date -ge [DateTime]"2026-10-01")) { 180 } else { 365 })) {
-                    $why = if ($win10) { "NVIDIA's newest drivers need Windows 11. For Windows 10, the last one with support for new games is from October 2026; after it there are only security fixes." } elseif ($current) { "New games often need a newer one." } else { "That's fine while your games run well: an older card may not get a newer one." }
-                    & $mark $r "Older" "Info" "This driver is over $(if ($days -gt 365) { "a year" } else { "6 months" }) old. $why"
+                    $unusedDesktopIgpu = $false
+                    if ($Facts.Desktop -eq $true -and -not $Facts.IsVm -and $d.PSObject.Properties['Id'] -and $d.Id -and (Get-GpuKind $d.RawName "$($d.Id)") -eq "BuiltIn") {
+                        $activeIds = @(if ($Facts.PSObject.Properties['ActiveDisplayAdapterIds']) { $Facts.ActiveDisplayAdapterIds | Where-Object { $_ -and ([string]$_) -match '(?i)^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}' } })
+                        if ($activeIds.Count -gt 0) {
+                            $healthyCard = @($Facts.Devices | Where-Object { $_ -and "$($_.ClassId)" -eq "{4d36e968-e325-11ce-bfc1-08002be10318}" -and "$($_.Service)" -ine "BasicDisplay" -and [int]$_.Problem -le 0 -and "$($_.Provider)" -notmatch '(?i)^Microsoft\b' -and (Get-GpuKind "$($_.Name)" "$($_.Id)") -eq "Card" }).Count -gt 0
+                            $hasDisplay = $false
+                            $igpuKey = if ("$($d.Id)" -match '(?i)^(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4})') { $Matches[1].ToUpperInvariant() } else { "$($d.Id)".ToUpperInvariant() }
+                            foreach ($aid in $activeIds) {
+                                $aidUp = ([string]$aid).ToUpperInvariant()
+                                if ($aidUp -eq "$($d.Id)".ToUpperInvariant() -or ($igpuKey -and $aidUp.StartsWith($igpuKey))) { $hasDisplay = $true; break }
+                            }
+                            if ($healthyCard -and -not $hasDisplay) { $unusedDesktopIgpu = $true }
+                        }
+                    }
+                    if (-not $unusedDesktopIgpu) {
+                        $why = if ($win10) { "NVIDIA's newest drivers need Windows 11. For Windows 10, the last one with support for new games is from October 2026; after it there are only security fixes." } elseif ($current) { "New games often need a newer one." } else { "That's fine while your games run well: an older card may not get a newer one." }
+                        & $mark $r "Older" "Info" "This driver is over $(if ($days -gt 365) { "a year" } else { "6 months" }) old. $why"
+                    }
                 }
                 continue
             }
@@ -106250,9 +108675,14 @@ function Get-DriverFirmwareFacts {
     $f = [PSCustomObject]@{
         DevicesOk = $false; Devices = @(); Problems = @(); DrivesOk = $false; Drives = @(); MonitorsOk = $false; Monitors = @(); FtpmInUse = $false
         Gpus = @(); AmdState = $null; IntelChipset = ""; Board = [PSCustomObject]@{ Maker = ""; Board = ""; SystemMaker = ""; BiosVersion = ""; BiosDate = "" }
-        CpuVendor = ""; CpuId = ""; CpuName = ""; Microcode = [long]0; Desktop = $null; IsVm = $false; WindowsBuild = 0
+        CpuVendor = ""; CpuId = ""; CpuName = ""; Microcode = [long]0; Desktop = $null; IsVm = $false; WindowsBuild = 0; ActiveDisplayAdapterIds = @()
     }
     try { $f.Gpus = @((Get-DpcGpuDriversInfo -Force:$Fresh).Gpus) } catch { Write-DiagnosticSkip -Source "DIAG" -Context "Read the graphics drivers for Drivers & Firmware" -Target "Registry" -ErrorRecord $_ }
+    try {
+        if ('ZeroHook.DisplayRefreshNative' -as [type]) {
+            $f.ActiveDisplayAdapterIds = @([ZeroHook.DisplayRefreshNative]::GetDisplays() | ForEach-Object { [string]$_.AdapterId } | Where-Object { $_ } | Select-Object -Unique)
+        }
+    } catch { }
     try { $f.Board = Get-BoardNameInfo } catch { }
     try { $f.IsVm = [bool](Test-IsVirtualMachineHost) } catch { }
     try { $f.Desktop = Test-IsDesktopPc } catch { }
@@ -106501,7 +108931,61 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $txtHead.Text = $m.Headline
         $txtSub.Text = if ($drvState.Failed) { "The list couldn't be read. Check your internet connection and try again: everything else here works without it." } else { $m.Sub }
         $pnlRows.Children.Clear()
-        foreach ($r in @($m.Rows)) { [void]$pnlRows.Children.Add((& $rowOf $r)) }
+        $nvRoCount = 0
+        try {
+            $nvRootFast = Get-NvAppBackendRoot
+            foreach ($nvFp in @(Get-NvAppFingerprintFiles -Root $nvRootFast)) {
+                try { if (([System.IO.File]::GetAttributes($nvFp) -band [System.IO.FileAttributes]::ReadOnly) -ne 0) { $nvRoCount++ } } catch { }
+            }
+        } catch { }
+        $nvReminderAdded = $false
+        foreach ($r in @($m.Rows)) {
+            [void]$pnlRows.Children.Add((& $rowOf $r))
+            if (-not $nvReminderAdded -and $nvRoCount -gt 0 -and $r.Kind -eq "Graphics" -and ("$($r.LinkKey)" -eq "nvidia" -or "$($r.Name)" -match '(?i)\bNVIDIA\b')) {
+                $nvReminderAdded = $true
+                $remCard = [System.Windows.Controls.Border]::new()
+                $remCard.Background = Get-CachedBrush "#1A150A"
+                $remCard.BorderBrush = Get-CachedBrush "#6B4A12"
+                $remCard.BorderThickness = [System.Windows.Thickness]::new(1)
+                $remCard.CornerRadius = [System.Windows.CornerRadius]::new(8)
+                $remCard.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
+                $remCard.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
+                $remDock = [System.Windows.Controls.DockPanel]::new()
+                $remBtn = [System.Windows.Controls.Button]::new()
+                $remBtn.Style = $win.FindResource("QuietButton")
+                $remBtn.Content = "Unlock for driver update"
+                $remBtn.ToolTip = "Clears the Read-Only lock on NVIDIA App's fingerprint.db only; touches no driver files."
+                $remBtn.Height = 26
+                $remBtn.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+                $remBtn.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                [System.Windows.Controls.DockPanel]::SetDock($remBtn, [System.Windows.Controls.Dock]::Right)
+                $remTxt = New-UiText -Text "NVIDIA App DLSS fingerprint.db is locked Read-Only. Unlock it before installing a new NVIDIA driver, then re-apply afterwards." -Color "#FDE68A" -Size 12
+                $remTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $remBtn.Tag = [PSCustomObject]@{ Text = $remTxt; Card = $remCard }
+                $remBtn.Add_Click({
+                    param($s, $ev)
+                    Invoke-UiAction "Drivers & Firmware: unlock NVIDIA App DLSS" {
+                        $ur = Invoke-UnlockNvAppForDriverUpdate -FingerprintOnly
+                        if ($ur.Ok) {
+                            $s.IsEnabled = $false
+                            $s.Content = "Unlocked"
+                            $s.Tag.Text.Text = "Unlocked $($ur.UnlockedCount) file(s) for driver update. Re-run 'Remove override limits' under Tools > NVIDIA App DLSS afterwards."
+                            $s.Tag.Text.Foreground = Get-CachedBrush "#86EFAC"
+                            $s.Tag.Card.Background = Get-CachedBrush "#0B1510"
+                            $s.Tag.Card.BorderBrush = Get-CachedBrush "#226B44"
+                            Update-NvAppToolState
+                        } else {
+                            $s.Tag.Text.Text = [string]$ur.Message
+                            $s.Tag.Text.Foreground = Get-CachedBrush "#FCA5A5"
+                        }
+                    }
+                })
+                [void]$remDock.Children.Add($remBtn)
+                [void]$remDock.Children.Add($remTxt)
+                $remCard.Child = $remDock
+                [void]$pnlRows.Children.Add($remCard)
+            }
+        }
         $btnCopy.IsEnabled = $true
         $btnCheck.IsEnabled = -not $drvState.Checking
         Send-LiveTextChanged $txtHead
@@ -107422,7 +109906,7 @@ function Invoke-ImportProfile {
         # What the file's list keeps but ZeroHook blocked earlier: Block actions only skip an excluded item, so without
         # this it would stay blocked. Worked out before the question, which names it; only these are put back after it.
         # Not a CapFrameX layer that only CapFrameX's own settings keep: it isn't on the file's list, and the next Block decides.
-        $toPutBack = @($targetsHere | Where-Object { $_.IsBlocked -and $_.IsExcluded -and $_.KeptWith -ne "CAPFRAMEX" -and ((Test-TargetChangedByZeroHook -Target $_) -or (Test-IsOptionFileItem -Target $_)) })
+        $toPutBack = @($targetsHere | Where-Object { $_.IsExcluded -and $_.KeptWith -ne "CAPFRAMEX" -and (($_.IsBlocked -and ((Test-TargetChangedByZeroHook -Target $_) -or (Test-IsOptionFileItem -Target $_))) -or (-not $_.IsBlocked -and $_.Kind -ne "SHORTCUT" -and [bool](Get-TargetUndoText -Target $_) -and (Test-TargetPartlyBlocked -Target $_))) })
         # The file's list takes the place of the one here: how many of its items are not in the file
         $takenOff = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         if ($hasExclProp) {
@@ -108726,11 +111210,199 @@ function Read-NvAppFile {
     return [PSCustomObject]@{ IsText = $true; Text = $enc.GetString($bytes, $skip, ($bytes.Length - $skip)); Encoding = $enc; Bytes = $bytes }
 }
 
+# Fast read-only lookup of the active present NVIDIA display driver version (falls back to Display class scan). "" while the card
+# runs on Windows' basic driver, after NVIDIA's was removed: that one's version is no other version of NVIDIA's.
+function Get-NvidiaDisplayDriverVersion {
+    $basicOnly = $false
+    try {
+        if ('ZeroHook.DisplayRefreshNative' -as [type]) {
+            $classPrefix = '{4d36e968-e325-11ce-bfc1-08002be10318}\'
+            foreach ($pciId in @([ZeroHook.DisplayRefreshNative]::GetPresentPciIds($true))) {
+                if (-not $pciId -or -not ([string]$pciId).StartsWith('PCI\VEN_10DE', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                $ek = $null; $ck = $null
+                try {
+                    $ek = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Enum\$pciId", $false)
+                    $drvRel = if ($ek) { [string]$ek.GetValue('Driver') } else { "" }
+                    if ($drvRel -and $drvRel.StartsWith($classPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $ck = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Control\Class\$drvRel", $false)
+                        if ($ck) {
+                            if ([string]$ck.GetValue('MatchingDeviceId') -notmatch '(?i)^PCI\\VEN_10DE') { $basicOnly = $true; continue }
+                            $ver = ([string]$ck.GetValue('DriverVersion')).Trim()
+                            if ($ver) { return $ver }
+                        }
+                    }
+                } catch { } finally {
+                    if ($ck) { $ck.Dispose() }
+                    if ($ek) { $ek.Dispose() }
+                }
+            }
+            if ($basicOnly) { return "" }
+        }
+    } catch { }
+    $clsKey = $null
+    try {
+        $clsKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}', $false)
+        if (-not $clsKey) { return "" }
+        $bestVer = ""; $bestParsed = $null; $bestDate = [int64]0; $bestSub = -1
+        foreach ($subName in $clsKey.GetSubKeyNames()) {
+            if ($subName -notmatch '^\d{4}$') { continue }
+            $sk = $null
+            try {
+                $sk = $clsKey.OpenSubKey($subName, $false)
+                if (-not $sk) { continue }
+                $matchId = [string]$sk.GetValue('MatchingDeviceId')
+                if ($matchId -notmatch '(?i)^PCI\\VEN_10DE') { continue }
+                $ver = ([string]$sk.GetValue('DriverVersion')).Trim()
+                if (-not $ver) { continue }
+                $pv = $null; [void][version]::TryParse($ver, [ref]$pv)
+                $ddBytes = $sk.GetValue('DriverDateData') -as [byte[]]
+                $dd = if ($ddBytes -and $ddBytes.Length -ge 8) { [BitConverter]::ToInt64($ddBytes, 0) } else { [int64]0 }
+                $subNum = [int]$subName
+                $take = (-not $bestVer)
+                if (-not $take) {
+                    if ($pv -and $bestParsed) {
+                        $cmp = $pv.CompareTo($bestParsed)
+                        $take = ($cmp -gt 0) -or ($cmp -eq 0 -and ($dd -gt $bestDate -or ($dd -eq $bestDate -and $subNum -gt $bestSub)))
+                    } elseif ($pv -and -not $bestParsed) { $take = $true }
+                    elseif (-not $pv -and -not $bestParsed) { $take = ($dd -gt $bestDate -or ($dd -eq $bestDate -and $subNum -gt $bestSub)) }
+                }
+                if ($take) { $bestVer = $ver; $bestParsed = $pv; $bestDate = $dd; $bestSub = $subNum }
+            } catch { } finally { if ($sk) { $sk.Dispose() } }
+        }
+        return $bestVer
+    } catch { } finally { if ($clsKey) { $clsKey.Dispose() } }
+    return ""
+}
+
+# Updates the Tools > NVIDIA App DLSS tile pill (uses validated cache or validates Read-Only/backup files when -Status is omitted).
+$Script:NvAppToolStatusCache = $null
+function Update-NvAppToolState {
+    param($Status = $null, [string]$LocalApp = "", [string]$DataDir = "")
+    try {
+        $applyStatus = {
+            param($St)
+            if ($St.State -eq "NotInstalled") {
+                Set-ToolState -Key "nvapp" -Text "" -Kind "off"
+            } elseif ($St.DriverUpdatedWhileLocked) {
+                Set-ToolState -Key "nvapp" -Text "Driver updated" -Kind "warn"
+            } elseif ($St.State -eq "UnlockedLockedDb") {
+                Set-ToolState -Key "nvapp" -Text "Limits off" -Kind "ok"
+            } elseif ($St.State -eq "UnlockedWritableDb" -and $St.HasBackup -and $St.PSObject.Properties['FingerprintPaths'] -and @($St.FingerprintPaths).Count -eq 0) {
+                # No fingerprint.db is there, so nothing was left to lock
+                Set-ToolState -Key "nvapp" -Text "Limits off" -Kind "ok"
+            } elseif ($St.State -eq "UnlockedWritableDb" -and $St.HasBackup) {
+                Set-ToolState -Key "nvapp" -Text "Unlocked" -Kind "warn"
+            } elseif ($St.State -eq "Restricted" -and $St.HasBackup) {
+                # ZeroHook took them out before, and the NVIDIA App has set them again, mostly after Unlock for driver update
+                Set-ToolState -Key "nvapp" -Text "Limits are back" -Kind "warn"
+            } elseif ($St.State -eq "Mixed" -and $St.HasBackup) {
+                Set-ToolState -Key "nvapp" -Text "Partial" -Kind "warn"
+            } else {
+                Set-ToolState -Key "nvapp" -Text "" -Kind "off"
+            }
+        }
+        if ($null -ne $Status -and -not ($Status.PSObject.Properties['BackendRoot'] -and $Status.PSObject.Properties['BackupDir'])) {
+            & $applyStatus $Status
+            return
+        }
+        $root = Get-NvAppBackendRoot -LocalApp $LocalApp
+        $bkDir = Get-NvAppBackupDir -DataDir $DataDir
+        $appJson = Join-Path $root "ApplicationStorage.json"
+        $appExists = [System.IO.File]::Exists($appJson)
+        $fps = @(Get-NvAppFingerprintFiles -Root $root | Sort-Object)
+        $roCount = 0
+        $attrErrs = 0
+        $metaParts = [System.Collections.Generic.List[string]]::new()
+        [void]$metaParts.Add("R=$root|B=$bkDir")
+        if ($appExists) {
+            try {
+                $ai = New-Object System.IO.FileInfo($appJson)
+                $aRep = (Test-IsReparsePoint -Path $appJson)
+                [void]$metaParts.Add("A=$($ai.Length):$($ai.LastWriteTimeUtc.Ticks):$([int]$ai.Attributes):$aRep")
+            } catch {
+                $attrErrs++
+                [void]$metaParts.Add("A=ERR")
+            }
+        } else {
+            [void]$metaParts.Add("A=MISSING")
+        }
+        foreach ($fp in $fps) {
+            try {
+                $fi = New-Object System.IO.FileInfo($fp)
+                $isRo = (($fi.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0)
+                if ($isRo) { $roCount++ }
+                [void]$metaParts.Add("F=$fp|$($fi.Length):$($fi.LastWriteTimeUtc.Ticks):$([int]$fi.Attributes)")
+            } catch {
+                $attrErrs++
+                [void]$metaParts.Add("F=$fp|ERR")
+            }
+        }
+        $manifestPath = Join-Path $bkDir "backup-manifest.json"
+        $hasBackup = [System.IO.File]::Exists($manifestPath)
+        $manifestDrv = ""
+        if ($hasBackup) {
+            try {
+                $mi = New-Object System.IO.FileInfo($manifestPath)
+                $mRep = (Test-IsReparsePoint -Path $manifestPath)
+                [void]$metaParts.Add("M=$($mi.Length):$($mi.LastWriteTimeUtc.Ticks):$([int]$mi.Attributes):$mRep")
+                if (-not $mRep) {
+                    $mObj = [System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+                    if ($mObj -and $mObj.PSObject.Properties['DriverVersion'] -and $mObj.DriverVersion) { $manifestDrv = ([string]$mObj.DriverVersion).Trim() }
+                }
+            } catch {
+                [void]$metaParts.Add("M=ERR")
+            }
+        } else {
+            [void]$metaParts.Add("M=MISSING")
+        }
+        $curDrv = if ($hasBackup -and $roCount -gt 0 -and $manifestDrv -and (Get-Command Get-NvidiaDisplayDriverVersion -ErrorAction SilentlyContinue)) { Get-NvidiaDisplayDriverVersion } else { "" }
+        [void]$metaParts.Add("MD=$manifestDrv|CD=$curDrv")
+        $metaKey = $metaParts -join "`n"
+
+        if ($null -ne $Status) {
+            if ($Status.PSObject.Properties['BackendRoot'] -and $Status.PSObject.Properties['BackupDir'] -and
+                "$($Status.BackendRoot)" -ieq "$root" -and "$($Status.BackupDir)" -ieq "$bkDir") {
+                # A file that was in use looks the same from outside when it is free again, so that isn't kept
+                $Script:NvAppToolStatusCache = if ($Status.State -ne "Unreadable") { [PSCustomObject]@{ Key = $metaKey; Status = $Status } } else { $null }
+            }
+            & $applyStatus $Status
+            return
+        }
+        if (-not $appExists -and $fps.Count -eq 0) {
+            $Script:NvAppToolStatusCache = $null
+            Set-ToolState -Key "nvapp" -Text "" -Kind "off"
+            return
+        }
+        $drvChanged = [bool]($roCount -gt 0 -and $manifestDrv -and $curDrv -and ($manifestDrv -ine $curDrv))
+        if ($drvChanged) {
+            Set-ToolState -Key "nvapp" -Text "Driver updated" -Kind "warn"
+            return
+        }
+        if ($Script:NvAppToolStatusCache -and $Script:NvAppToolStatusCache.Key -ceq $metaKey -and $Script:NvAppToolStatusCache.Status) {
+            & $applyStatus $Script:NvAppToolStatusCache.Status
+            return
+        }
+        if ($roCount -gt 0 -or $hasBackup -or $attrErrs -gt 0) {
+            if (Get-Command Get-NvAppOverrideStatus -ErrorAction SilentlyContinue) {
+                try {
+                    $fresh = Get-NvAppOverrideStatus -LocalApp $LocalApp -DataDir $DataDir
+                    $Script:NvAppToolStatusCache = if ($fresh.State -ne "Unreadable") { [PSCustomObject]@{ Key = $metaKey; Status = $fresh } } else { $null }
+                    & $applyStatus $fresh
+                    return
+                } catch { }
+            }
+            Set-ToolState -Key "nvapp" -Text "" -Kind "off"
+            return
+        }
+        Set-ToolState -Key "nvapp" -Text "" -Kind "off"
+    } catch { }
+}
+
 # What ZeroHook finds in the NVIDIA App's files. FlagsFound counts every flag it knows, locked or not: with none at
 # all, or a file that isn't text (UnknownFiles), it can't say that the limits are gone, and neither with a file it
 # couldn't read (UnreadFiles) or when no fingerprint.db has a flag it knows (DbFlagsFound). FlaglessDbs: the ones without.
 function Get-NvAppOverrideStatus {
-    param([string]$LocalApp = "", [string]$DataDir = "")
+    param([string]$LocalApp = "", [string]$DataDir = "", [string]$CurrentDriverVersion = "")
     $root = Get-NvAppBackendRoot -LocalApp $LocalApp
     $bkDir = Get-NvAppBackupDir -DataDir $DataDir
     $appJson = Join-Path $root "ApplicationStorage.json"
@@ -108774,6 +111446,19 @@ function Get-NvAppOverrideStatus {
     }
     $manifestPath = Join-Path $bkDir "backup-manifest.json"
     $hasBackup = [System.IO.File]::Exists($manifestPath)
+    $manifestDriverVer = ""
+    if ($hasBackup -and -not (Test-IsReparsePoint -Path $manifestPath)) {
+        try {
+            $mObj = [System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+            if ($mObj -and $mObj.PSObject.Properties['DriverVersion'] -and $mObj.DriverVersion) {
+                $manifestDriverVer = ([string]$mObj.DriverVersion).Trim()
+            }
+        } catch { }
+    }
+    $curDriverVer = if ($CurrentDriverVersion) { $CurrentDriverVersion.Trim() }
+                    elseif ($hasBackup -and $roCount -gt 0 -and (Get-Command Get-NvidiaDisplayDriverVersion -ErrorAction SilentlyContinue)) { Get-NvidiaDisplayDriverVersion }
+                    else { "" }
+    $driverUpdatedWhileLocked = [bool]($roCount -gt 0 -and $manifestDriverVer -and $curDriverVer -and ($manifestDriverVer -ine $curDriverVer))
     $installed = $appExists -or ($fpList.Count -gt 0)
     $state = if (-not $installed) { "NotInstalled" }
              elseif (($jsonLocked + $dbLocked) -gt 0) { if ($roCount -gt 0) { "Mixed" } else { "Restricted" } }
@@ -108782,22 +111467,53 @@ function Get-NvAppOverrideStatus {
              elseif ($flagDbs -gt 0 -and $roFlagDbs -ge $flagDbs) { "UnlockedLockedDb" }
              else { "UnlockedWritableDb" }
     return [PSCustomObject]@{
-        Installed         = $installed
-        BackendRoot       = $root
-        AppStoragePath    = $appJson
-        AppStorageExists  = $appExists
-        FingerprintPaths  = $fpList.ToArray()
-        JsonLockedFlags   = $jsonLocked
-        DbLockedFlags     = $dbLocked
-        ReadOnlyDbCount   = $roCount
-        FlagsFound        = $flagsFound
-        UnknownFiles      = $unknownFiles.ToArray()
-        UnreadFiles       = $unreadFiles.ToArray()
-        HasBackup         = $hasBackup
-        BackupDir         = $bkDir
-        State             = $state
-        DbFlagsFound      = $dbFlagsFound
-        FlaglessDbs       = $flaglessDbs.ToArray()
+        Installed                = $installed
+        BackendRoot              = $root
+        AppStoragePath           = $appJson
+        AppStorageExists         = $appExists
+        FingerprintPaths         = $fpList.ToArray()
+        JsonLockedFlags          = $jsonLocked
+        DbLockedFlags            = $dbLocked
+        ReadOnlyDbCount          = $roCount
+        FlagsFound               = $flagsFound
+        UnknownFiles             = $unknownFiles.ToArray()
+        UnreadFiles              = $unreadFiles.ToArray()
+        HasBackup                = $hasBackup
+        BackupDir                = $bkDir
+        State                    = $state
+        DbFlagsFound             = $dbFlagsFound
+        FlaglessDbs              = $flaglessDbs.ToArray()
+        ManifestDriverVersion    = $manifestDriverVer
+        CurrentDriverVersion     = $curDriverVer
+        DriverUpdatedWhileLocked = $driverUpdatedWhileLocked
+    }
+}
+
+# A backup that ZeroHook 1.4.8 or older made doesn't say which graphics driver was there, so an update of the driver was never
+# noticed. The version of now is written into its list; everything else in there stays as it is, letter by letter. It is only a
+# help for later: what goes wrong here is noted in the log, and the caller goes on. $true when the version was added.
+function Add-NvAppBackupDriverVersion {
+    param($Status)
+    try {
+        if (-not $Status -or -not $Status.HasBackup -or $Status.ManifestDriverVersion) { return $false }
+        $manifestPath = Join-Path $Status.BackupDir "backup-manifest.json"
+        if ((Test-PathHasReparsePoint -Path $Status.BackupDir) -or (Test-IsReparsePoint -Path $manifestPath)) { return $false }
+        $version = Get-NvidiaDisplayDriverVersion
+        if ($version -notmatch '^[0-9.]+$') { return $false }
+        $text = [System.IO.File]::ReadAllText($manifestPath)
+        $before = $text | ConvertFrom-Json
+        # Damaged, or it has a version after all: not touched
+        if ($null -eq $before -or $null -eq $before.Files -or "$($before.DriverVersion)") { return $false }
+        $line = '"DriverVersion":  "' + $version + '"'
+        $new = if ($before.PSObject.Properties['DriverVersion']) { ([regex]'"DriverVersion"\s*:\s*(""|null)').Replace($text, $line, 1) }
+               else { ([regex]'\{').Replace($text, "{`r`n    $line,", 1) }
+        $after = $new | ConvertFrom-Json
+        if ("$($after.DriverVersion)" -cne $version -or (ConvertTo-Json -InputObject @($after.Files) -Depth 4) -cne (ConvertTo-Json -InputObject @($before.Files) -Depth 4)) { throw "The list would not read the same." }
+        Write-ZeroHookFileAtomic -Path $manifestPath -Content $new -Encoding (New-Object System.Text.UTF8Encoding($false))
+        return $true
+    } catch {
+        Write-DiagnosticSkip -Source "NVAPP" -Context "Add the graphics driver's version to the backup" -Target "backup-manifest.json" -ErrorRecord $_
+        return $false
     }
 }
 
@@ -108984,10 +111700,12 @@ function Invoke-RemoveNvAppOverrideLimits {
         $known.PatchedSha256 = ""
     }
     $saveManifest = {
+        $drvVer = if (Get-Command Get-NvidiaDisplayDriverVersion -ErrorAction SilentlyContinue) { Get-NvidiaDisplayDriverVersion } else { "" }
         $manifestObj = [PSCustomObject]@{
-            SavedUtc   = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
-            AccountSid = $(if ($Script:UserContext) { [string]$Script:UserContext.Sid } else { "" })
-            Files      = @($manifestEntries.ToArray())
+            SavedUtc      = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+            AccountSid    = $(if ($Script:UserContext) { [string]$Script:UserContext.Sid } else { "" })
+            DriverVersion = $drvVer
+            Files         = @($manifestEntries.ToArray())
         }
         Write-ZeroHookFileAtomic -Path $manifestPath -Content ($manifestObj | ConvertTo-Json -Depth 4) -Encoding $utf8NoBom
     }
@@ -109112,7 +111830,7 @@ function Invoke-RemoveNvAppOverrideLimits {
 }
 
 function Invoke-UnlockNvAppForDriverUpdate {
-    param([string]$LocalApp = "", [string]$DataDir = "", [switch]$RestoreOriginals, [switch]$SkipServiceRestart)
+    param([string]$LocalApp = "", [string]$DataDir = "", [switch]$RestoreOriginals, [switch]$SkipServiceRestart, [switch]$FingerprintOnly)
     $st = Get-NvAppOverrideStatus -LocalApp $LocalApp -DataDir $DataDir
     if ((Test-PathHasReparsePoint -Path $st.BackupDir) -or ([System.IO.Directory]::Exists($st.BackendRoot) -and (Test-PathHasReparsePoint -Path $st.BackendRoot))) {
         return [PSCustomObject]@{ Ok = $false; Message = "Refused to modify symlinked or reparse-point folder."; UnlockedCount = 0; RestoredCount = 0; FilesWritten = 0; LeftAlone = @(); ServicesRestarted = @(); ServiceErrors = @() }
@@ -109134,7 +111852,7 @@ function Invoke-UnlockNvAppForDriverUpdate {
     # How many files got another content: only then do the NVIDIA services have to read them again
     $written = 0
     $restoreErrors = [System.Collections.Generic.List[string]]::new()
-    if ($st.AppStorageExists -and -not (Test-PathHasReparsePoint -Path $st.AppStoragePath)) {
+    if (-not $FingerprintOnly -and $st.AppStorageExists -and -not (Test-PathHasReparsePoint -Path $st.AppStoragePath)) {
         try {
             $attrs = [System.IO.File]::GetAttributes($st.AppStoragePath)
             if (($attrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
@@ -109362,6 +112080,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                         </StackPanel>
                     </DockPanel>
                 </Border>
+                <Border x:Name="BdNvDriverWarn" Background="#1A150A" BorderBrush="#6B4A12" BorderThickness="1" CornerRadius="8" Margin="0,0,0,12" Visibility="Collapsed">
+                    <Border BorderBrush="#D97706" BorderThickness="3,0,0,0" CornerRadius="7,0,0,7" Padding="14,10,16,11">
+                        <TextBlock x:Name="TxtNvDriverWarn" Style="{StaticResource CardText}" Foreground="#FDE68A" Text=""/>
+                    </Border>
+                </Border>
                 <Border Style="{StaticResource CardBox}" Padding="16,14,16,12" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="How it works" Style="{StaticResource CardTitle}" Margin="0,0,0,8"/>
@@ -109410,19 +112133,22 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
 
-    $bdPill     = $win.FindName("BdNvPill")
-    $bdTile     = $win.FindName("BdNvTile")
-    $txtPill    = $win.FindName("TxtNvPill")
-    $txtSummary = $win.FindName("TxtNvSummary")
-    $txtDetail  = $win.FindName("TxtNvDetail")
-    $txtAction  = $win.FindName("TxtNvAction")
-    $btnApply   = $win.FindName("BtnNvApply")
-    $btnUnlock  = $win.FindName("BtnNvUnlock")
-    $btnRestore = $win.FindName("BtnNvRestore")
-    $btnClose   = $win.FindName("BtnNvClose")
+    $bdPill       = $win.FindName("BdNvPill")
+    $bdTile       = $win.FindName("BdNvTile")
+    $txtPill      = $win.FindName("TxtNvPill")
+    $txtSummary   = $win.FindName("TxtNvSummary")
+    $txtDetail    = $win.FindName("TxtNvDetail")
+    $bdDriverWarn = $win.FindName("BdNvDriverWarn")
+    $txtDriverWarn = $win.FindName("TxtNvDriverWarn")
+    $txtAction    = $win.FindName("TxtNvAction")
+    $btnApply     = $win.FindName("BtnNvApply")
+    $btnUnlock    = $win.FindName("BtnNvUnlock")
+    $btnRestore   = $win.FindName("BtnNvRestore")
+    $btnClose     = $win.FindName("BtnNvClose")
 
     $refreshState = {
         $st = Get-NvAppOverrideStatus
+        Update-NvAppToolState -Status $st
         $pillKind, $pillText = switch ($st.State) {
             "UnlockedLockedDb"   { "ok", "Limits removed (locked)" }
             "UnlockedWritableDb" { "ok", "Limits removed (writable)" }
@@ -109431,6 +112157,21 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             "UnknownFormat"      { "warn", "Not recognized" }
             "Unreadable"         { "warn", "Files in use" }
             default              { "off", "Not detected" }
+        }
+        if ($st.DriverUpdatedWhileLocked) {
+            $oldShown = [string]$st.ManifestDriverVersion
+            $newShown = [string]$st.CurrentDriverVersion
+            try {
+                $fOld = (ConvertTo-FriendlyGpuDriverVersion -Vendor "NVIDIA" -RawVersion $oldShown).Short
+                if ($fOld) { $oldShown = $fOld }
+                $fNew = (ConvertTo-FriendlyGpuDriverVersion -Vendor "NVIDIA" -RawVersion $newShown).Short
+                if ($fNew) { $newShown = $fNew }
+            } catch { }
+            $bdDriverWarn.Visibility = [System.Windows.Visibility]::Visible
+            $txtDriverWarn.Text = "Your NVIDIA driver changed from $oldShown to $newShown while fingerprint.db was locked Read-Only. Click 'Unlock for driver update', let the NVIDIA App refresh its database, then click 'Remove override limits' again."
+        } else {
+            $bdDriverWarn.Visibility = [System.Windows.Visibility]::Collapsed
+            $txtDriverWarn.Text = ""
         }
         Set-StateMark -Mark $bdPill -Kind $pillKind
         $bdTile.Tag = $pillKind
@@ -109544,6 +112285,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     $txtAction.Foreground = Get-CachedBrush $(if ($again.Ok) { "#4ADE80" } else { "#F87171" })
                     return
                 }
+                if ($now.State -eq "UnlockedLockedDb") { [void](Add-NvAppBackupDriverVersion -Status $now) }
                 & $refreshState
                 $txtAction.Text = $doneText
                 $txtAction.Foreground = Get-CachedBrush "#4ADE80"
@@ -112357,9 +115099,11 @@ function Show-ExclusionsDialog {
             try {
                 $isOff = [bool]$t.IsBlocked
                 $userOff = $false
+                $runReadFailed = $false
                 # (A Store app's startup task has no such value, only a number that is the same for both)
                 if ($t.Kind -eq "RUN" -and $t.RawObject.ApprovedPath -and -not $t.RawObject.AppxStatePath) {
                     $runNow = Get-RegistryValueFast -Path $t.RawObject.ApprovedPath -Name $t.RawObject.Name
+                    $runReadFailed = [bool]$Script:LastRegistryReadFailed
                     if (@($runNow)[0] -is [byte] -and (@($runNow)[0] -band 1) -eq 1) {
                         $isOff = $true
                         $userOff = ([BitConverter]::ToString([byte[]]@($runNow)) -ne "03-00-00-00-00-00-00-00-00-00-00-00")
@@ -112369,10 +115113,15 @@ function Show-ExclusionsDialog {
                 elseif ($isOff) { continue }
                 $noteKey = Get-UndoKey -Target $t
                 if (-not (Get-UndoRecordMap).ContainsKey($noteKey) -or $Script:UndoRecordReadFailed) { continue }
-                if (-not $userOff -and (Test-TargetPartlyBlocked -Target $t)) { continue }
+                $tReadFailed = [bool](($t.PSObject.Properties['ReadFailed'] -and $t.ReadFailed) -or ($t.RawObject -and $t.RawObject.PSObject.Properties['ReadFailed'] -and $t.RawObject.ReadFailed))
+                if ($tReadFailed -or $runReadFailed) { continue }
+                if (-not $userOff -and ((Test-TargetPartlyBlocked -Target $t) -or $Script:LastPartlyBlockedReadFailed)) { continue }
                 # Blocked since the list was read (Auto-Run can still be busy after the sign-in): then the note is needed
-                if ($t.Kind -eq "SVC" -and (Test-ServiceBlocked $t.RawObject)) { continue }
-                if ($t.Kind -eq "RUN" -and $t.RawObject.AppxStatePath -and "$(Get-RegistryValueFast -Path $t.RawObject.AppxStatePath -Name "State")" -ne "2") { continue }
+                if ($t.Kind -eq "SVC" -and ((Test-ServiceBlocked $t.RawObject) -or $Script:LastServiceReadFailed)) { continue }
+                if ($t.Kind -eq "RUN" -and $t.RawObject.AppxStatePath) {
+                    $appxVal = Get-RegistryValueFast -Path $t.RawObject.AppxStatePath -Name "State"
+                    if ($Script:LastRegistryReadFailed -or "$appxVal" -ne "2") { continue }
+                }
                 if ($t.Kind -eq "TASK") {
                     # Read once, when the first one needs it: Windows goes through every task for a single one too
                     if ($null -eq $tasksNow) { $tasksNow = @(Get-ScheduledTask -ErrorAction SilentlyContinue) }
@@ -112382,7 +115131,12 @@ function Show-ExclusionsDialog {
                 Remove-UndoEntry -Key $noteKey
             } catch { Write-DiagnosticSkip -Source "UNDO" -Context "Take an item on the Exclusions List out of the undo record" -Target "$($t.Id)" -ErrorRecord $_ }
         }
-        $toRestore = @(@($excluded) + $otherVersions | Where-Object { $_.IsBlocked -and $offByUser -notcontains $_.Id })
+        $toRestore = @(@($excluded) + $otherVersions | Where-Object {
+            $offByUser -notcontains $_.Id -and (
+                $_.IsBlocked -or
+                ($_.Kind -ne "SHORTCUT" -and [bool](Get-TargetUndoText -Target $_) -and (Test-TargetPartlyBlocked -Target $_))
+            )
+        })
         # Services of apps whose startup entry is now kept, so the app does not ask for admin permission at each start, and
         # RivaTuner's start with Windows once its hook DLLs are kept (Test-RtssHookExcluded). Reuses $candidates' already-scanned
         # raw objects instead of running another full Get-Service + Get-ScheduledTask scan.
@@ -112502,6 +115256,7 @@ function Show-TaskStatus {
         TargetColor     = "Gray"
         Trigger         = ""
         WorksFor        = ""
+        IsSystem        = $false
         RunLevel        = ""
         Program         = ""
         Arguments       = ""
@@ -112581,6 +115336,7 @@ function Show-TaskStatus {
 
         # Set up for a signed-in account without admin rights (see WHOSE ACCOUNT)
         $taskInfo = Get-AutoRunTaskInfo -Task $task
+        $taskModel.IsSystem = [bool]$taskInfo.IsSystem
         if ($taskInfo.ForUser -and $taskInfo.UserIsAdmin) {
             $forName = $taskInfo.ForUser
             try { $forName = ([System.Security.Principal.SecurityIdentifier]$taskInfo.ForUser).Translate([System.Security.Principal.NTAccount]).Value } catch { }
@@ -113722,17 +116478,22 @@ function Render-PerAppSummary {
                     Invoke-UiAction "Toggle MSI Afterburner auto-close" {
                         $curOn = [bool](Get-CloseAfterburnerAtStartup)
                         if ($curOn) {
+                            $Script:LastSettingsSaveOk = $true
                             Set-CloseAfterburnerAtStartup -Enabled $false
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for MSI Afterburner auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Disabled MSI Afterburner auto-close after sign-in." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
                         } else {
                             $hasAutoRunNow = [bool]($Script:NoTaskList -or ($Script:ScanData -and (Test-AutoRunTaskOn $Script:ScanData.Task)))
-                            $pInfo = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $hasAutoRunNow
+                            $isInterNow = [bool]($Script:ScanData -and $Script:ScanData.ContainsKey("Task") -and $Script:ScanData.Task -and (Get-Command Get-AutoRunTaskInfo -ErrorAction SilentlyContinue) -and -not (Get-AutoRunTaskInfo -Task $Script:ScanData.Task).IsSystem)
+                            $pInfo = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $hasAutoRunNow -IsInteractiveTask:$isInterNow
                             $ok = Show-ZeroHookMessage -Title "MSI Afterburner auto-close" -Kind Question -Heading "Close MSI Afterburner automatically after sign-in?" `
                                 -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
                             if (-not $ok) { return }
+                            $Script:LastSettingsSaveOk = $true
                             Set-CloseAfterburnerAtStartup -Enabled $true
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for MSI Afterburner auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Enabled MSI Afterburner auto-close after sign-in (SwAutoFanControl=$($pInfo.SwAutoFanControl), StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -113772,7 +116533,9 @@ function Render-PerAppSummary {
                     Invoke-UiAction "Toggle ASUS GPU Tweak III auto-close" {
                         $curOn = [bool](Get-CloseGpuTweakAtStartup)
                         if ($curOn) {
+                            $Script:LastSettingsSaveOk = $true
                             Set-CloseGpuTweakAtStartup -Enabled $false
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for ASUS GPU Tweak III auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Disabled ASUS GPU Tweak III auto-close after sign-in." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -113782,7 +116545,9 @@ function Render-PerAppSummary {
                             $ok = Show-ZeroHookMessage -Title "ASUS GPU Tweak III auto-close" -Kind Question -Heading "Close ASUS GPU Tweak III automatically after sign-in?" `
                                 -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
                             if (-not $ok) { return }
+                            $Script:LastSettingsSaveOk = $true
                             Set-CloseGpuTweakAtStartup -Enabled $true
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for ASUS GPU Tweak III auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "GPUTWEAK" -Message "Enabled ASUS GPU Tweak III auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -113816,7 +116581,9 @@ function Render-PerAppSummary {
                     Invoke-UiAction "Toggle EVGA Precision X1 auto-close" {
                         $curOn = [bool](Get-ClosePrecisionX1AtStartup)
                         if ($curOn) {
+                            $Script:LastSettingsSaveOk = $true
                             Set-ClosePrecisionX1AtStartup -Enabled $false
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for EVGA Precision X1 auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Disabled EVGA Precision X1 auto-close after sign-in." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -113826,7 +116593,9 @@ function Render-PerAppSummary {
                             $ok = Show-ZeroHookMessage -Title "EVGA Precision X1 auto-close" -Kind Question -Heading "Close EVGA Precision X1 automatically after sign-in?" `
                                 -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
                             if (-not $ok) { return }
+                            $Script:LastSettingsSaveOk = $true
                             Set-ClosePrecisionX1AtStartup -Enabled $true
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for EVGA Precision X1 auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "PRECISIONX1" -Message "Enabled EVGA Precision X1 auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -113860,7 +116629,9 @@ function Render-PerAppSummary {
                     Invoke-UiAction "Toggle NV-UV Play auto-close" {
                         $curOn = [bool](Get-CloseNvUvPlayAtStartup)
                         if ($curOn) {
+                            $Script:LastSettingsSaveOk = $true
                             Set-CloseNvUvPlayAtStartup -Enabled $false
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for NV-UV Play auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Disabled NV-UV Play auto-close after sign-in." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned off."
@@ -113870,7 +116641,9 @@ function Render-PerAppSummary {
                             $ok = Show-ZeroHookMessage -Title "NV-UV Play auto-close" -Kind Question -Heading "Close NV-UV Play automatically after sign-in?" `
                                 -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
                             if (-not $ok) { return }
+                            $Script:LastSettingsSaveOk = $true
                             Set-CloseNvUvPlayAtStartup -Enabled $true
+                            if ($Script:LastSettingsSaveOk -eq $false) { Add-Log -Badge "  [FAILED] " -Message "Could not save settings for NV-UV Play auto-close. See Help & logs > Open Logs." -BadgeColor "Red" -MsgColor "Red" -NoScroll; return }
                             Write-DiagnosticLog -Level "INFO" -Source "NVUVPLAY" -Message "Enabled NV-UV Play auto-close after sign-in (StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
                             Update-OcGpuToolsButton
                             Set-LogLinkUsed -Link $linkSender -Text " Auto-close at sign-in turned on."
@@ -114543,6 +117316,48 @@ function Add-DashProgramCards {
     [void]$Panel.Children.Add($grid)
 }
 
+# What to know about the next sign-in, for Auto-Run's page: what happens, and what to do where there is something to do. In words that
+# need no technical knowledge, and nothing at all for somebody without a problem. Reads only.
+function Get-AutoRunReadinessNotes {
+    param($Model)
+    $notes = [System.Collections.Generic.List[string]]::new()
+    if (-not $Model -or -not $Model.Registered) { return @() }
+    if ((($Model.PSObject.Properties['IsSystem'] -and $Model.IsSystem) -or ("$($Model.WorksFor)" -match '(?i)SYSTEM')) -and "$($Model.Arguments)" -notmatch '(?i)-ForUser\b') {
+        [void]$notes.Add("Auto-Run still runs the way ZeroHook 1.0 set it up: for every Windows account on this PC. Turn it off and on again with the button above to have it for your account only.")
+    }
+    # Auto-Run goes by a protected copy of the options and of the Exclusions List where there is one. Without one it reads the account's
+    # own files, so a missing copy is no problem, and the one next to the installed ZeroHook is only for other accounts
+    foreach ($copyOf in @(
+        @("settings.json", $SettingsFile, "Auto-Run goes by other options than the ones you see in ZeroHook. Change any option once, then it uses yours."),
+        @("exclusions.json", $ExclusionsFile, "Auto-Run goes by another Exclusions List than the one you see in ZeroHook. Open your list and save it once, then it uses yours.")
+    )) {
+        try {
+            $copyPath = Get-AdminProfileStatePath -FileName $copyOf[0]
+            if (-not $copyPath -or -not $copyOf[1] -or -not [System.IO.File]::Exists($copyPath) -or -not [System.IO.File]::Exists($copyOf[1])) { continue }
+            if ([System.IO.File]::ReadAllText($copyOf[1]) -cne [System.IO.File]::ReadAllText($copyPath)) { [void]$notes.Add($copyOf[2]) }
+        } catch { }
+    }
+    try {
+        # Where ZeroHook can ask Afterburner to close (a task in the user's session), it closes with its fan curve on, too: nothing to say
+        if ((Get-CloseAfterburnerAtStartup) -and (Test-AfterburnerInstalled)) {
+            $asksIt = [bool]([string]::IsNullOrWhiteSpace([string]$Model.ReadError) -and $Model.PSObject.Properties['IsSystem'] -and -not $Model.IsSystem)
+            $abP = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $true -IsInteractiveTask:$asksIt
+            if ($abP -and $abP.WillStayOpen -and $abP.SwAutoFanControl) {
+                [void]$notes.Add("MSI Afterburner stays open after sign-in, because it controls your fans. If you want it closed, turn off its own fan curve in Afterburner's settings.")
+            } elseif ($abP -and $abP.WillStayOpen) {
+                [void]$notes.Add("MSI Afterburner stays open after sign-in for now: ZeroHook can't tell yet whether it controls your fans. Open Afterburner, click OK in its settings and close it once, then ZeroHook can tell.")
+            }
+        }
+    } catch { }
+    try {
+        $goneDrive = @(if ($Model.Program) { Get-MissingDriveUses -Entries @([PSCustomObject]@{ Kind = "Auto-Run program"; Path = [string]$Model.Program }) })
+        if ($goneDrive.Count -gt 0) {
+            [void]$notes.Add("Auto-Run can't start: its program is on drive $($goneDrive[0].Drive):, and that drive isn't connected. Connect it, or turn Auto-Run off and on again with the button above.")
+        }
+    } catch { }
+    return $notes.ToArray()
+}
+
 # Auto-Run's page: whether it is on, when it runs and what it did last, with a button that turns it off or on
 function Add-DashAutoRunPage {
     param($Panel, $Model, [scriptblock]$OnBack = $null, [scriptblock]$OnToggleAutoRun = $null, [hashtable]$Marks = @{})
@@ -114670,6 +117485,27 @@ function Add-DashAutoRunPage {
         @("What it does", $(if ($hasLauncher) { "Re-applies overlay hooks and Vulkan layers silently in the background" } else { "Not needed when no watched launchers are installed" }), $(if ($hasLauncher) { "" } else { "Muted" }))
     ) 2 $cards
     [void]$Panel.Children.Add($cards)
+
+    $readinessNotes = @(if (Get-Command Get-AutoRunReadinessNotes -ErrorAction SilentlyContinue) { Get-AutoRunReadinessNotes -Model $Model })
+    if ($readinessNotes.Count -gt 0) {
+        $rdBox = [System.Windows.Controls.Border]::new()
+        $rdBox.Background = Get-CachedBrush "#1A150A"
+        $rdBox.BorderBrush = Get-CachedBrush "#6B4A12"
+        $rdBox.BorderThickness = [System.Windows.Thickness]::new(1)
+        $rdBox.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $rdBox.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
+        $rdBox.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $rdStack = [System.Windows.Controls.StackPanel]::new()
+        $rdHead = New-UiText -Text "For your next sign-in" -Color "#FDE68A" -Size 12.5
+        $rdHead.FontWeight = [System.Windows.FontWeights]::SemiBold
+        [void]$rdStack.Children.Add($rdHead)
+        foreach ($rn in $readinessNotes) {
+            $rt = New-UiText -Text "- $rn" -Color "#E5E7EB" -Size 12 -Margin "0,4,0,0"
+            [void]$rdStack.Children.Add($rt)
+        }
+        $rdBox.Child = $rdStack
+        [void]$Panel.Children.Add($rdBox)
+    }
 
     # Open by itself when something is wrong
     $well = [System.Windows.Controls.StackPanel]::new()
@@ -115327,7 +118163,7 @@ $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnBlockSele
                             "BtnAutoRunOn", "BtnShowOn", "BtnTotalKept", "BtnGameLaunchers", "BtnWindowsTweaks", "BtnSecurityFeatures", "BtnPowerPlan", "BtnRgbProtector", "BtnGameMode", "BtnControllers", "BtnOcGpuTools", "BtnRefresh",
                             "ChkBlockSteamOverlay", "ChkBlockFossilize", "ChkBlockDlssBridge", "ChkBlockCapFrameX", "ChkBlockSteamWebHelper", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockWebView2", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockGameBarBg", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware", "ChkBlockAmdEvents", "ChkBlockBonjour", "ChkBlockOfficePush",
                             "BtnIntPageAffinity", "BtnIntPageMsi", "BtnDiagDiskWrites", "BtnDiagUsbMap", "BtnDiagMousePoll", "BtnDiagNetLag", "BtnDiagDrivers", "BtnDiagWhatChanged",
-                            "BtnFpsCost", "BtnDiagNvAppOverrides", "BtnDiagShaderCache", "BtnDiagChangeHistory", "BtnToolProfile", "TileScan", "TxtToolSearch", "BtnToolSearchClear",
+                            "BtnFpsCost", "BtnHomeFpsCost", "BtnDiagNvAppOverrides", "BtnDiagShaderCache", "BtnDiagChangeHistory", "BtnToolProfile", "TileScan", "TxtToolSearch", "BtnToolSearchClear",
     "TileTweaks", "TilePowerPlan", "TileSecurity", "TileOcTools", "TileLaunchers", "TileRgb", "TileControllers", "TileGameMode", "BtnRunningSmall", "BtnOverlaySmall", "BtnHcRefresh", "BtnHcChanged", "BtnMsiRefresh", "BtnIntUsbMap",
                             "TxtLogSearch", "BtnLogSearchClear", "CmbAppFilter", "BtnQuickFilter", "BtnRunningApps", "BtnOverlayStatus", "BtnReapplyVulkan", "BtnVibranceGames", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes", "ChkDefExesAlsoCfg", "ChkStartMenu")
 
@@ -115639,6 +118475,8 @@ function Get-CameBackTargets {
     $back = [System.Collections.Generic.List[object]]::new()
     foreach ($t in @($Targets)) {
         if (-not $t -or $t.IsBlocked -or $t.IsExcluded -or $t.Kind -eq "SHORTCUT") { continue }
+        # Not known to be on again
+        if (($t.PSObject.Properties['ReadFailed'] -and $t.ReadFailed) -or ($t.RawObject -and $t.RawObject.PSObject.Properties['ReadFailed'] -and $t.RawObject.ReadFailed)) { continue }
         # Windows makes these tasks again by itself, all the time
         if ($t.Kind -eq "TASK" -and (Test-WindowsRecurringTask $t.RawObject)) { continue }
         if ($t.Kind -eq "REG" -and $t.RawObject.PSObject.Properties['OffInSettings'] -and $t.RawObject.OffInSettings) { continue }
@@ -116182,7 +119020,13 @@ function Update-Dashboard {
 
     # Windows game capture (Game DVR) is a setting, not a file, but it counts with the overlay and capture DLLs
     $scanGameBar = (-not $partial) -or $rkSet.Contains("GAMEBAR") -or (-not $Script:ScanData.ContainsKey("GameBarOff"))
-    $GameBarOff = if ($scanGameBar) { Get-GameBarStatus } else { [bool]$Script:ScanData.GameBarOff }
+    if ($scanGameBar) {
+        $GameBarOff = Get-GameBarStatus
+        $GameBarReadFailed = [bool]$Script:LastGameBarStatusReadFailed
+    } else {
+        $GameBarOff = [bool]$Script:ScanData.GameBarOff
+        $GameBarReadFailed = [bool]($Script:ScanData.ContainsKey("GameBarReadFailed") -and $Script:ScanData.GameBarReadFailed)
+    }
     $GameBarKept = (-not $GameBarOff) -and (& $isKept "GAMEBAR|XBOX")
     $scanDlls = (-not $partial) -or $rkSet.Contains("DLL") -or (-not $Script:ScanData.ContainsKey("Dlls"))
     if ($scanDlls) { $Dlls = @(Get-OverlayDLLs) } else { $Dlls = @($Script:ScanData.Dlls) }
@@ -116195,7 +119039,7 @@ function Update-Dashboard {
         elseif ($fossOff -and (Test-IsSteamFossilizeItem $d.Name)) { $FreeDlls++ }
     }
     $TotalDlls = $Dlls.Count - $KeptDlls - $FreeDlls
-    & $showPart $CardDlls $TxtCardDllStatus "overlay hook" "overlay hooks" ($BlockedDlls + [int]$GameBarOff) ($TotalDlls + [int](-not $GameBarKept)) ($KeptDlls + [int]$GameBarKept) "Overlay & capture hooks: Steam, Discord, NVIDIA, OBS, and Windows' game capture (Game DVR, $(if ($GameBarOff) { 'off' } elseif ($GameBarKept) { 'kept on' } else { 'on' }))"
+    & $showPart $CardDlls $TxtCardDllStatus "overlay hook" "overlay hooks" ($BlockedDlls + [int]$GameBarOff) ($TotalDlls + [int](-not $GameBarKept)) ($KeptDlls + [int]$GameBarKept) "Overlay & capture hooks: Steam, Discord, NVIDIA, OBS, and Windows' game capture (Game DVR, $(if ($GameBarOff) { 'off' } elseif ($GameBarKept) { 'kept on' } elseif ($GameBarReadFailed) { 'not read' } else { 'on' }))"
     & $step "DLLs"
     if (Test-ScanStop -Progressive:$Progressive -After "DLLs") { return }
 
@@ -116367,11 +119211,11 @@ function Update-Dashboard {
                        [Math]::Max(0, $TotalSvcs - $ManualSvcs) +
                        [Math]::Max(0, $TotalStartup - $TotalDisabledStartup) +
                        [Math]::Max(0, $PolCounted - $PolBlocked) +
-                       $(if (-not $GameBarOff -and -not $GameBarKept) { 1 } else { 0 })
+                       $(if (-not $GameBarOff -and -not $GameBarKept -and -not $GameBarReadFailed) { 1 } else { 0 })
     # Preserve the full-scan timestamp on partial refreshes so untouched kinds do not stay "fresh" past the 60s TTL
     $scanTime = if ($partial -and $Script:ScanData.Time) { $Script:ScanData.Time } else { [DateTime]::UtcNow }
     $Script:ScanData = @{
-        Task = $Task; AutoRunTasks = $AutoRunTasks; AllTasks = $AllTasks; Dlls = $Dlls; VulkanLayers = $VulkanLayers; GameBarOff = $GameBarOff
+        Task = $Task; AutoRunTasks = $AutoRunTasks; AllTasks = $AllTasks; Dlls = $Dlls; VulkanLayers = $VulkanLayers; GameBarOff = $GameBarOff; GameBarReadFailed = $GameBarReadFailed
         Services = $Services; StartupItems = $StartupItems; Shortcuts = $Shortcuts
         VendorTasks = $VendorTasks; RunningProcs = $RunningProcs
         AfterburnerPowerStatus = $(if ($runCounts -and $runCounts.PSObject.Properties['AfterburnerPowerStatus']) { $runCounts.AfterburnerPowerStatus } else { $null })
@@ -116530,7 +119374,7 @@ function Show-SteamFossilizeInfo {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Steam Fossilize - ZeroHook"
-        Height="740" Width="730" MinHeight="460" MinWidth="600"
+        Width="760" SizeToContent="Height" ResizeMode="CanResize" MinHeight="460" MinWidth="600"
         WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -116565,11 +119409,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 "@
     $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $FzXaml))
     $win.Owner = $Window
-    try {
-        $wa = Get-DialogWorkArea -Dialog $win
-        if ($win.Height -gt ($wa.Height - 40)) { $win.Height = [Math]::Max(460, $wa.Height - 40) }
-        if ($win.Width -gt ($wa.Width - 40)) { $win.Width = [Math]::Max(560, $wa.Width - 40) }
-    } catch { }
+    Set-ModalWorkAreaBounds -ModalWindow $win
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $panel = $win.FindName("FzPanel")
@@ -119620,7 +122460,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $wtExtraText = "This PC has Windows Home: Microsoft doesn't list this setting for Home, so Windows may ignore it."
             $wtExtraColor = "#FBBF24"
         }
-        if ($pinState -and ($pinState.Any -or -not $pinWhy)) {
+        # What can't be read has no state to show
+        if (@($mine | Where-Object { $_.RawObject.ReadFailed }).Count) { $wtExtraText = "ZeroHook couldn't read all settings of this tweak right now."; $wtExtraColor = "#FBBF24" }
+        if ($pinState -and -not $pinState.ReadFailed -and ($pinState.Any -or -not $pinWhy)) {
             $pinNote = Get-ReleasePinNote -State $pinState -Edition $pinEdition -Insider (Test-WindowsInsiderPc)
             $wtExtraText = $pinNote.Text
             if ($pinNote.Warn) { $wtExtraColor = "#FBBF24" }
@@ -121800,6 +124642,67 @@ function New-RunningMark {
     return $mark
 }
 
+# Family-deduped active RGB/vendor lighting suites (ignores FanControl/MSIAfterburner and non-Gigabyte gcc.exe).
+function Get-RunningRgbSuiteFamilies {
+    param($RunningProcSet = $null, [hashtable]$ProcPaths = $null)
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -ne $RunningProcSet) {
+        foreach ($rp in $RunningProcSet) {
+            if ($null -ne $rp -and "$rp") { [void]$names.Add([string]$rp) }
+        }
+    } else {
+        $ps = @()
+        try {
+            $ps = [System.Diagnostics.Process]::GetProcesses()
+            foreach ($p in $ps) { try { if ($p.ProcessName) { [void]$names.Add([string]$p.ProcessName) } } catch { } }
+        } catch { } finally {
+            foreach ($p in $ps) { try { $p.Dispose() } catch { } }
+        }
+    }
+    $families = [ordered]@{
+        "MSI Center / Mystic Light"            = @("MSI.CentralServer", "MSI_Central_Service", "LEDKeeper2", "MysticLight")
+        "ASUS Armoury Crate / Aura"            = @("ArmouryCrate.Service", "ArmouryCrate.UserSessionHelper", "LightingService", "ArmourySwAgent")
+        "Corsair iCUE"                         = @("iCUE", "Corsair.Service")
+        "Razer Synapse / Chroma"               = @("Razer Synapse 3", "Razer Synapse Service", "RazerAppEngine", "RzChromaStreamServer")
+        "Logitech G HUB"                       = @("lghub", "lghub_agent")
+        "GIGABYTE Control Center / RGB Fusion" = @("GigabyteControlCenter", "RGBFusion")
+        "NZXT CAM"                             = @("NZXT CAM", "CAM_V3")
+        "SignalRGB"                            = @("SignalRgb", "SignalRgbCore")
+        "OpenRGB"                              = @("OpenRGB")
+        "Lian Li L-Connect 3"                  = @("L-Connect 3", "L-Connect-Service")
+        "SteelSeries GG"                       = @("SteelSeriesGG", "SteelSeriesEngine3")
+        "ASRock Polychrome"                    = @("ASRRGBLED")
+        "Kingston FURY CTRL / HyperX NGENUITY" = @("FURY CTRL", "NGENUITY2Helper")
+    }
+    $found = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $ordered = [System.Collections.Generic.List[string]]::new()
+    foreach ($fam in $families.Keys) {
+        foreach ($pn in $families[$fam]) {
+            if ($names.Contains($pn) -and $found.Add($fam)) { [void]$ordered.Add($fam); break }
+        }
+    }
+    # Generic GCC.exe counts only when verified to belong to GIGABYTE (never MinGW/MSYS2 gcc).
+    $gbFam = "GIGABYTE Control Center / RGB Fusion"
+    if (-not $found.Contains($gbFam) -and $names.Contains("GCC")) {
+        $isGb = $false
+        if ($ProcPaths -and $ProcPaths.ContainsKey("GCC") -and "$($ProcPaths['GCC'])" -match '(?i)gigabyte') {
+            $isGb = $true
+        } elseif (-not $ProcPaths) {
+            try {
+                foreach ($gp in [System.Diagnostics.Process]::GetProcessesByName("GCC")) {
+                    try {
+                        $fp = ""
+                        try { $fp = [string]$gp.MainModule.FileName } catch { }
+                        if ($fp -and $fp -match '(?i)gigabyte') { $isGb = $true; break }
+                    } finally { try { $gp.Dispose() } catch { } }
+                }
+            } catch { }
+        }
+        if ($isGb -and $found.Add($gbFam)) { [void]$ordered.Add($gbFam) }
+    }
+    return $ordered.ToArray()
+}
+
 function Show-OcGpuToolsWindow {
     [xml]$OcXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -121947,8 +124850,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         if ($stRunning) { [void]$activeMonTools.Add("Silicon Tuner") }
         foreach ($hn in $hwRunning) { [void]$activeMonTools.Add($hn) }
         $hasAutoRun = $false
+        $abTaskObj = $null
         if ($Script:ScanData -and $Script:ScanData.Count -gt 0 -and $Script:ScanData.ContainsKey("Task") -and $Script:ScanData.Time -and ([DateTime]::UtcNow - $Script:ScanData.Time).TotalSeconds -lt 300) {
-            $hasAutoRun = Test-AutoRunTaskOn $Script:ScanData.Task
+            $abTaskObj = $Script:ScanData.Task
+            $hasAutoRun = Test-AutoRunTaskOn $abTaskObj
         } else {
             $hasTaskKey = $false
             try {
@@ -121961,8 +124866,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     } finally { $tkTree.Dispose() }
                 }
             } catch { $hasTaskKey = $true }
-            if ($hasTaskKey) { $hasAutoRun = Test-AutoRunTaskOn (Get-AccountAutoRunTask) }
+            if ($hasTaskKey) { $abTaskObj = Get-AccountAutoRunTask; $hasAutoRun = Test-AutoRunTaskOn $abTaskObj }
         }
+        $abIsInteractiveTask = [bool]($abTaskObj -and (Get-Command Get-AutoRunTaskInfo -ErrorAction SilentlyContinue) -and -not (Get-AutoRunTaskInfo -Task $abTaskObj).IsSystem)
         # Windows gave no list of tasks: this window then doesn't say that Auto-Run is off
         if ($Script:NoTaskList) { $hasAutoRun = $true }
 
@@ -121985,8 +124891,13 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     if ($activeMonTools.Count -ge 2) {
         [void]$panel.Children.Add((New-EdgeNote -Name "$($activeMonTools.Count) hardware monitors are running:" -Text "$($activeMonTools -join ', '). Running two tools together contends on NVAPI/I2C/SMBus sensor locks and causes heavier 1% / 0.1% low hitches - keep only one open while gaming."))
     }
+    $activeRgbSuites = @(if (Get-Command Get-RunningRgbSuiteFamilies -ErrorAction SilentlyContinue) { Get-RunningRgbSuiteFamilies -RunningProcSet $runningProcSet })
+    if ($activeRgbSuites.Count -ge 2) {
+        [void]$panel.Children.Add((New-EdgeNote -Name "$($activeRgbSuites.Count) RGB / vendor suites are running:" -Text "$($activeRgbSuites -join ', '). Running multiple RGB suites together can contend on SMBus/HID lighting locks and cause frame-time hitches - keep only one active if possible."))
+    }
 
         $ocState.HasAutoRun = $hasAutoRun
+        $ocState.AbIsInteractiveTask = $abIsInteractiveTask
         $autoRunNote = New-EdgeNote -Name "Auto-Run is off." -Text "Sign-in auto-close runs as part of Auto-Run (~60 s after sign-in), so turn Auto-Run on as well."
         $ocState.AutoRunNote = $autoRunNote
         $syncAutoRunNote = {
@@ -122127,7 +125038,11 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     )
     if ($abSt -and $abSt.SwAutoFanControl) {
         $abMarks += (New-StateMark -Text "Fan curve on" -Kind "warn")
-        $abFacts += "Stays: Its own fan curve is on, so ZeroHook leaves Afterburner open after sign-in: ended from the background, it could leave your fans at the speed they had at that moment. To have it closed, turn off 'Enable user defined software automatic fan control' in Afterburner's Fan settings."
+        $abFacts += if ($abIsInteractiveTask) { "Note: Its own fan curve is on. So ZeroHook only asks Afterburner to close normally (never by force), and leaves it open if it doesn't close." } else { "Stays: Its own fan curve is on, so ZeroHook leaves Afterburner open after sign-in: ended from the background, it could leave your fans at the speed they had at that moment. To have it closed, turn off 'Enable user defined software automatic fan control' in Afterburner's Fan settings." }
+    } elseif ($abInstalled -and (-not $abSt -or -not $abSt.FoundCfg -or $abSt.ReadFailed -or ($abSt.PSObject.Properties['FanStateKnown'] -and -not $abSt.FanStateKnown))) {
+        # Its settings file isn't there yet, can't be read, or doesn't say whether its own fan curve is on
+        $abMarks += (New-StateMark -Text "Fan curve not known" -Kind "warn")
+        $abFacts += if ($abIsInteractiveTask) { "Note: ZeroHook can't tell yet whether Afterburner controls your fans. So it only asks Afterburner to close normally (never by force), and leaves it open if it doesn't close." } else { "Stays: ZeroHook can't tell yet whether Afterburner controls your fans, so it leaves Afterburner open after sign-in. Open Afterburner, click OK in its settings and close it once, then ZeroHook can tell." }
     }
     $abRow = & $buildAutoCloseCard -Key "AFTERBURNER" -Title "MSI Afterburner" -Installed $abInstalled -Running $abRunning -StartupFound $abStartup `
         -Checked ([bool](Get-CloseAfterburnerAtStartup)) -WaitSec (Get-OcAutoCloseWait -Key "AFTERBURNER") `
@@ -122270,14 +125185,17 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $row = $ocState.AbRow
             $wantOn = [bool]$row.Check.IsChecked
             if ($wantOn) {
-                $pInfo = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $ocState.HasAutoRun
+                $pInfo = Get-AfterburnerAutoClosePromptInfo -HasAutoRun $ocState.HasAutoRun -IsInteractiveTask:([bool]$ocState.AbIsInteractiveTask)
                 $ok = Show-ZeroHookMessage -Title "MSI Afterburner auto-close" -Kind Question -Heading "Close MSI Afterburner automatically after sign-in?" `
                     -Text $pInfo.Text -OkText "Enable" -CancelText "Cancel"
                 if (-not $ok) { $row.Check.IsChecked = $false; return }
                 Set-CloseAfterburnerAtStartup -Enabled $true
                 if (-not $Script:LastSettingsSaveOk) { $row.Check.IsChecked = $false; $status.Text = "Could not save settings. See Help & logs > Open Logs."; $status.Foreground = (Get-CachedBrush "#F87171"); return }
                 Write-DiagnosticLog -Level "INFO" -Source "AFTERBURNER" -Message "Enabled MSI Afterburner auto-close after sign-in (SwAutoFanControl=$($pInfo.SwAutoFanControl), StartupFound=$($pInfo.HasStartup), AutoRun=$($pInfo.HasAutoRun))." -ForceTrim
-                $status.Text = if ($pInfo.SwAutoFanControl) { "Saved. MSI Afterburner stays open after sign-in while its own fan curve is on." } else { "Saved: MSI Afterburner will be closed automatically after sign-in (Auto-Run)." }
+                $status.Text = if ($pInfo.AsksGracefulClose) { "Saved. After sign-in ZeroHook asks MSI Afterburner to close normally, and leaves it open if it doesn't." }
+                               elseif ($pInfo.SwAutoFanControl) { "Saved. MSI Afterburner stays open after sign-in while its own fan curve is on." }
+                               elseif ($pInfo.CfgMissing -or $pInfo.CfgReadFailed) { "Saved. MSI Afterburner stays open after sign-in until ZeroHook can tell whether it controls your fans." }
+                               else { "Saved: MSI Afterburner will be closed automatically after sign-in (Auto-Run)." }
                 $status.Foreground = (Get-CachedBrush "#4ADE80")
             } else {
                 Set-CloseAfterburnerAtStartup -Enabled $false
@@ -122686,7 +125604,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $panel = $win.FindName("RgbPanel")
     $status = $win.FindName("TxtRgbStatus")
     $btnTest = $win.FindName("BtnRgbTest")
-    $rgbState = @{ Loaded = $false; Rows = [System.Collections.Generic.List[object]]::new(); ChkOn = $null; OnBox = $null; OnNote = $null }
+    $rgbState = @{ Loaded = $false; Rows = [System.Collections.Generic.List[object]]::new(); ChkOn = $null; OnBox = $null; OnNote = $null; LiveRgbSuites = @(if (Get-Command Get-RunningRgbSuiteFamilies -ErrorAction SilentlyContinue) { Get-RunningRgbSuiteFamilies }) }
     $setOnNote = {
         $ob = $rgbState.OnBox; $co = $rgbState.ChkOn; $on = $rgbState.OnNote
         if (-not $ob -or -not $co -or -not $on) { return }
@@ -122748,6 +125666,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $notes = @()
         if ($ticked -contains "SIGNALRGB" -and $ticked -contains "OPENRGB") {
             $notes += "SignalRGB and OpenRGB both control the same RGB devices, so whichever sets the lighting last wins and the other may report a conflict. Keep only one ticked unless each one handles different devices."
+        }
+        $liveSuites = @($rgbState.LiveRgbSuites)
+        if ($liveSuites.Count -ge 2) {
+            $notes += "$($liveSuites.Count) RGB / vendor suites are running right now ($($liveSuites -join ', ')). Running multiple suites together can fight over the same lighting devices and SMBus/HID locks."
         }
         $conflictNote.Text = $notes -join "`n`n"
         $conflictNote.Visibility = if ($notes.Count) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -122926,13 +125848,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $chk.Content = $a.Name; $chk.IsChecked = ($a.Selected -and $a.Installed); $chk.IsEnabled = $a.Installed
             $chk.FontSize = 14; $chk.FontWeight = [System.Windows.FontWeights]::SemiBold
             $chk.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $chk.Margin = [System.Windows.Thickness]::new(-6, 0, -6, 0)
+            $chk.Margin = [System.Windows.Thickness]::new(-6, 0, 0, 0)
             [void]$headRow.Children.Add($chk)
-            # The mark is outside the tick box, so that it stays readable in a row that is grayed out
-            $pill = if ($a.Profile.Tested) { New-StateMark -Text "Tested" -Kind "ok" } else { New-StateMark -Text "Should work" -Kind "warn" }
-            if (-not $a.Installed) { $pill.Opacity = 0.80 }
-            $pill.ToolTip = if ($a.Profile.Tested) { "Confirmed working on real PCs." } else { "Should work the same way, but hasn't been confirmed on a real PC yet. Use Test now to check." }
-            [void]$headRow.Children.Add($pill)
             $info = New-Object System.Windows.Controls.TextBlock
             $info.FontSize = 12.5; $info.TextWrapping = [System.Windows.TextWrapping]::Wrap; $info.Margin = [System.Windows.Thickness]::new(24, 0, 0, 0)
             [void]$left.Children.Add($headRow); [void]$left.Children.Add($info)
@@ -126975,9 +129892,12 @@ function Refresh-DefenderExclusionsTab {
                 $pref = Get-MpPreference -ErrorAction Stop
                 $out.PrefOk = $true
             } catch {
-                $m = if ($_.Exception) { [string]$_.Exception.Message } else { "Unknown Windows Defender error." }
-                if ($m -match '0x80070005|Access is denied|UnauthorizedAccess') { $m = "Windows Defender refused access. Tamper Protection, a policy on this PC or another antivirus may be blocking it ($m)." }
-                elseif ($m -match '0x800106ba|0x80070422|service.*stopped|WinDefend|not running') { $m = "Windows Defender isn't running, possibly because another antivirus is active ($m)." }
+                # The sentences of Format-DefenderOperationError, word for word (this step can't call script functions)
+                $m = if ($_.Exception) { ([string]$_.Exception.Message).Trim() } else { "Unknown Windows Defender error." }
+                $said = "$m $($_.FullyQualifiedErrorId)"
+                if ($said -match '0x80070005|Access is denied|UnauthorizedAccess') { $m = "Windows Defender refused access. Tamper Protection, a policy on this PC or another antivirus may be blocking it ($m)." }
+                elseif ($said -match '0x800106ba|0x80070422|service.*stopped|WinDefend|not running') { $m = "Windows Defender isn't running, possibly because another antivirus is active ($m)." }
+                elseif ($said -match '0x80041010|0x8004100e|Invalid class|Invalid namespace|WBEM_E_INVALID_CLASS|WBEM_E_INVALID_NAMESPACE') { $m = "Windows Defender's WMI provider registration looks damaged or missing on this PC (read-only check; Defender may still be running or replaced by another antivirus) ($m)." }
                 $out.PrefErr = $m
                 $out.ReadMs = [int]$sw.ElapsedMilliseconds
                 return $out
@@ -127940,6 +130860,7 @@ function Invoke-BlockOptionalTargets {
                 continue
             }
             $errCtx = Write-DiagnosticError -Source "OPTIONAL" -Context "Block $($t.Kind)" -Target $t.Id -ErrorRecord $_
+            if ("$($_.FullyQualifiedErrorId)" -like "ZhStateUnread*") { $errCtx = $_.Exception.Message }
             Add-Log -Badge "[FAILED $($t.Kind)][$($t.App)] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
         }
     }
@@ -128730,7 +131651,7 @@ function Invoke-ToggleOfficePush {
 
 function Invoke-ToggleSteamWebHelper {
     Invoke-ToggleOptionalCategory -Key "STEAMWEBHELPER" -Enabled ([bool]$ChkBlockSteamWebHelper.IsChecked) -Title "STEAM WEB HELPER" `
-        -OnText "Turning off GPU accelerated rendering, hardware video decoding and smooth scrolling in Steam web views..." `
+        -OnText "Turning off GPU accelerated rendering and hardware video decoding in Steam web views..." `
         -OnNote "Restart Steam if it is open so steamwebhelper applies the changes. Steam's Store and Library may scroll slightly less smoothly on software rendering; untick this to restore, or if you use Steam's Big Picture mode." `
         -NoneText "Steam web-view settings are already off or Steam wasn't found."
 }
@@ -128818,6 +131739,7 @@ function Invoke-BlockTargets {
             }
             $Script:LastBlockFailed++
             $errCtx = Write-DiagnosticError -Source "BLOCK" -Context "Block $($t.Kind)" -Target $t.Id -ErrorRecord $_
+            if ("$($_.FullyQualifiedErrorId)" -like "ZhStateUnread*") { $errCtx = $_.Exception.Message }
             Add-Log -Badge "[FAILED $($t.Kind)] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
         }
     }
@@ -130226,11 +133148,20 @@ function Invoke-RestoreEverything {
                     if ($class -eq "Legacy") { $legacyCount++ }
                 }
             } elseif ($class -ne "None" -and $t.Kind -ne "SHORTCUT") {
-                # Switched on again in part only (Game DVR with one of its values, for one): the rest is still put back
-                if (Test-TargetPartlyBlocked -Target $t) {
+                # Switched on again in part only (Game DVR with one of its values, for one): the rest is still put back.
+                # A read error keeps the undo entry too instead of treating it as stale.
+                $tReadFailed = [bool](($t.PSObject.Properties['ReadFailed'] -and $t.ReadFailed) -or ($t.RawObject -and $t.RawObject.PSObject.Properties['ReadFailed'] -and $t.RawObject.ReadFailed))
+                if ($tReadFailed) {
                     [void]$ours.Add($t)
                     if ($class -eq "Legacy") { $legacyCount++ }
-                } else { [void]$stale.Add($t) }
+                } else {
+                    $Script:LastPartlyBlockedReadFailed = $false
+                    $partly = (Test-TargetPartlyBlocked -Target $t)
+                    if ($partly -or $Script:LastPartlyBlockedReadFailed) {
+                        [void]$ours.Add($t)
+                        if ($class -eq "Legacy") { $legacyCount++ }
+                    } else { [void]$stale.Add($t) }
+                }
             } elseif ($class -eq "None" -and $t.Kind -eq "DLL" -and ((Get-ExclusionKey (Get-UndoKey -Target $t)).StartsWith('dll|*\') -or (Get-TargetUndoText -Target $t -AnyVersion))) { [void]$newVersion.Add($t) }
         }
     } finally { Stop-UiProgress }
@@ -130429,21 +133360,61 @@ function Invoke-RestoreEverything {
         # ROG Ally: Armoury Crate SE's items are kept, so they aren't in the list above (see ROG ALLY)
         if (Test-ArmouryCrateSeInstalled) { [void](Restore-ArmouryCrateSeKept -AlsoWithoutRecord) }
         # Nor what an earlier version switched off and this one no longer lists (see Get-UnlistedStartupTargets)
+        $Script:LastStartupPutBackFailed = 0
+        $Script:LastStartupPutBackFailedIds = @()
+        $Script:LastStartupPutBackReadFailedIds = @()
         [void](Restore-UnlistedStartupItems -AlsoWithoutRecord)
+        $unlistedReadFailedIds = @($Script:LastStartupPutBackReadFailedIds | Where-Object { $_ } | Sort-Object -Unique)
+        $unlistedFailedIds = @($Script:LastStartupPutBackFailedIds | Where-Object { $_ } | Sort-Object -Unique)
+        foreach ($rfId in $unlistedReadFailedIds) { $notBack += @("$rfId"); $notBackYellow++ }
+        foreach ($fId in $unlistedFailedIds) { $notBack += @("$fId") }
+        if ($Script:LastStartupPutBackFailed -gt 0 -and $unlistedReadFailedIds.Count -eq 0 -and $unlistedFailedIds.Count -eq 0) { $notBack += @("UNLISTED_STARTUP") }
         # Nor a startup entry that is gone while Windows keeps ZeroHook's "off" for its name
-        try { [void](Restore-GoneStartupEntries) }
-        catch { Write-DiagnosticSkip -Source "RESTORE" -Context "Look for startup entries that are gone" -Target "StartupApproved" -ErrorRecord $_ }
+        $Script:LastGoneStartupFailed = 0
+        try {
+            [void](Restore-GoneStartupEntries)
+            if ($Script:LastGoneStartupFailed -gt 0) {
+                $notBack += @("GONE_STARTUP"); $notBackYellow++
+                Add-Log -Badge "[NOT CHECKED][STARTUP] " -Message "Could not check StartupApproved for gone startup entries, so their undo notes were kept. Run Restore Everything again." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            }
+        } catch {
+            $notBack += @("GONE_STARTUP")
+            $errCtx = Write-DiagnosticError -Source "RESTORE" -Context "Look for startup entries that are gone" -Target "StartupApproved" -ErrorRecord $_
+            Add-Log -Badge "[FAILED RESTORE][STARTUP] " -Message "Could not check gone startup entries: $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
+        }
         # Vulkan layers an earlier version matched by their folder alone aren't in it either (see $BlockedLayerKeywords)
         [void](Restore-UnlistedVulkanLayers -AlsoWithoutRecord)
+        # Nor is what Windows refuses to read now
+        try {
+            $unreadNoted = @(Get-UnreadNotedItems)
+            if ($unreadNoted.Count) {
+                $notBack += @($unreadNoted | ForEach-Object { $_.Key }); $notBackYellow += $unreadNoted.Count
+                $unreadNames = Join-NameList @($unreadNoted | ForEach-Object { $_.Name } | Sort-Object -Unique | Select-Object -First 5)
+                Add-Log -Badge "[NOT CHECKED] " -Message "$(if ($unreadNoted.Count -eq 1) { '1 item is' } else { "$($unreadNoted.Count) items are" }) not put back, because Windows refused to read the registry key: $unreadNames$(if (@($unreadNoted | ForEach-Object { $_.Name } | Sort-Object -Unique).Count -gt 5) { ' and more' }). ZeroHook kept its notes. Run Restore Everything again." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            }
+        } catch { Write-DiagnosticSkip -Source "RESTORE" -Context "Look for noted items that can't be read" -Target "undo record" -ErrorRecord $_ }
         # Nor is what ZeroHook left in the local Group Policy for a Widgets setting that is on
         $Script:LastGpoLeftoverFailed = @()
         [void](Restore-LocalGpoLeftovers -Stale $stale.ToArray())
         $notBack += @($Script:LastGpoLeftoverFailed | Where-Object { $_ })
         # MSI Afterburner: restore Power percent polling if ZeroHook disabled it (only when Afterburner isn't open)
         try {
-            $abRest = Get-AfterburnerPowerStatus
-            if ($abRest.DisabledByZeroHook.Count -gt 0) {
-                $abRes = Invoke-SetAfterburnerPowerPercent
+            $abSavedCfg = ""
+            try {
+                $abSet = Read-ZeroHookSettings
+                if ($abSet -and $abSet.PSObject.Properties['AfterburnerDisabledPowerPercent'] -and $abSet.AfterburnerDisabledPowerPercent -and
+                    $abSet.AfterburnerDisabledPowerPercent.PSObject.Properties['CfgPath'] -and $abSet.AfterburnerDisabledPowerPercent.CfgPath) {
+                    $abSavedCfg = [string]$abSet.AfterburnerDisabledPowerPercent.CfgPath
+                }
+            } catch { }
+            $abRest = if ($abSavedCfg) { Get-AfterburnerPowerStatus -CfgPath $abSavedCfg } else { Get-AfterburnerPowerStatus }
+            $abSaved = @(if ($abRest.PSObject.Properties['SavedDisabledByZeroHook']) { $abRest.SavedDisabledByZeroHook | Where-Object { $_ } } else { $abRest.DisabledByZeroHook | Where-Object { $_ } })
+            $abReadFailed = [bool]($abRest.PSObject.Properties['ReadFailed'] -and $abRest.ReadFailed)
+            if ($abReadFailed -and $abSaved.Count -gt 0) {
+                $notBack += @("AFTERBURNER")
+                Add-Log -Badge "[FAILED RESTORE][MSI AFTERBURNER] " -Message "Power percent polling ($($abSaved -join ', ')) is still recorded as disabled by ZeroHook, but Profiles\MSIAfterburner.cfg couldn't be read. Run Restore Everything again once the file can be read." -BadgeColor "Red" -MsgColor "Red" -NoScroll
+            } elseif ($abRest.DisabledByZeroHook.Count -gt 0) {
+                $abRes = if ($abSavedCfg) { Invoke-SetAfterburnerPowerPercent -CfgPath $abSavedCfg } else { Invoke-SetAfterburnerPowerPercent }
                 if ($abRes.Ok -and $abRes.Changed.Count -gt 0) {
                     Add-Log -Badge "[RESTORED][MSI AFTERBURNER] " -Message "Power percent polling restored ($($abRes.Changed -join ', ')) in Profiles\MSIAfterburner.cfg." -BadgeColor "Green" -NoScroll
                 } elseif ($abRes.RunningBlocked) {
@@ -130453,6 +133424,22 @@ function Invoke-RestoreEverything {
                     # Without its file Afterburner is gone, and there is nothing to put back
                     $notBack += @("AFTERBURNER")
                     Add-Log -Badge "[FAILED RESTORE][MSI AFTERBURNER] " -Message "Power percent polling could not be turned back on: $((Hide-Username $abRes.Error).TrimEnd('.')). Run Restore Everything again to retry." -BadgeColor "Red" -MsgColor "Red" -NoScroll
+                }
+            } elseif ($abRest.FoundCfg -and -not $abRest.HasSources -and $abSaved.Count -gt 0) {
+                # Without a Sources= line the file was made anew: nothing in it is off any more, so there is nothing to put back. The
+                # note goes, or what the user switches off in the new file later would count as ZeroHook's
+                Save-ZeroHookSetting -Name 'AfterburnerDisabledPowerPercent' -Value $null
+            } elseif (-not $abRest.FoundCfg -and $abSavedCfg -and $abSaved.Count -gt 0) {
+                $abRes = Invoke-SetAfterburnerPowerPercent -CfgPath $abSavedCfg
+                if (-not $abRes.Ok) {
+                    $abRoot = try { [System.IO.Path]::GetPathRoot($abSavedCfg) } catch { "" }
+                    if ($abRoot -and -not [System.IO.Directory]::Exists($abRoot)) {
+                        $notBack += @("AFTERBURNER"); $notBackYellow++
+                        Add-Log -Badge "[MSI AFTERBURNER] " -Message "Power percent polling ($($abSaved -join ', ')) is still recorded as disabled by ZeroHook, but drive $($abRoot.TrimEnd('\')) isn't connected. Connect $($abRoot.TrimEnd('\')) and run Restore Everything again." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+                    } else {
+                        $notBack += @("AFTERBURNER")
+                        Add-Log -Badge "[FAILED RESTORE][MSI AFTERBURNER] " -Message "Power percent polling could not be turned back on: $((Hide-Username $abRes.Error).TrimEnd('.')). Run Restore Everything again to retry." -BadgeColor "Red" -MsgColor "Red" -NoScroll
+                    }
                 }
             }
         } catch { Write-DiagnosticSkip -Source "RESTORE" -Context "Restore MSI Afterburner Power percent" -Target "MSIAfterburner.cfg" -ErrorRecord $_ }
@@ -130492,6 +133479,7 @@ function Invoke-RestoreEverything {
                     # The undo record may not have been readable when the items were read: then the pin is ZeroHook's all the
                     # same, or nobody can tell yet (Restore-ReleasePin says so). Without its note it could never be taken out
                     $stalePin = Get-ReleasePinState
+                    if ($stalePin.ReadFailed) { continue }
                     if ($stalePin.Ours -or ($stalePin.Any -and $stalePin.Unread)) {
                         try {
                             if (Set-TargetRestored -Target $t) { Add-Log -Badge "[$($RestoreBadges[$t.Kind])][$($t.App)] " -Message $t.LogName -BadgeColor "Green" -NoScroll }
@@ -130514,14 +133502,19 @@ function Invoke-RestoreEverything {
                     }
                     continue
                 }
+                # A read error means current state isn't known, so keep the undo entry for the next Restore
+                if (($t.PSObject.Properties['ReadFailed'] -and $t.ReadFailed) -or ($t.RawObject -and $t.RawObject.PSObject.Properties['ReadFailed'] -and $t.RawObject.ReadFailed)) { continue }
                 if ($t.Kind -eq "GAMEBAR") {
                     # Recording is on again, but a note of an earlier version can hold one more value that it took away
-                    $gbNote = ConvertFrom-UndoState (Get-TargetUndoText -Target $t)
-                    if ($gbNote -and "$($gbNote['fse'])" -match '^\d{1,9}$') { Restore-GameBarState -Original @{ fse = $gbNote['fse'] } }
+                    $gbState = Get-TargetUndoText -Target $t
+                    $gbNote = ConvertFrom-UndoState $gbState
+                    $gbFseU32 = [uint32]0
+                    if ($gbNote -and "$($gbNote['fse'])" -match '^\d{1,10}$' -and [uint32]::TryParse("$($gbNote['fse'])", [ref]$gbFseU32) -and $gbFseU32 -ge 0) { Restore-GameBarState -Original @{ fse = $gbNote['fse'] } }
                 }
                 # Its entry in the local Group Policy is still there: the next Restore Everything needs the note to find it
                 if (@($Script:LastGpoLeftoverFailed) -contains "$($t.Id)") { continue }
-                Remove-UndoEntry -Key (Get-UndoKey -Target $t)
+                if ($t.Kind -eq "GAMEBAR") { Remove-GameBarUndoEntry -GameBarKey (Get-UndoKey -Target $t) -Hive $UserRegRoot }
+                else { Remove-UndoEntry -Key (Get-UndoKey -Target $t) }
             }
             catch { Write-DiagnosticSkip -Source "UNDO" -Context "Take an item out of the undo record" -Target "$($t.Id)" -ErrorRecord $_ }
         }
@@ -132280,6 +135273,7 @@ function Update-ToolStates {
         $has = (Test-Path -LiteralPath $ChangeJournalFile) -and (Get-Item -LiteralPath $ChangeJournalFile).Length -gt 0
         Set-ToolState -Key "history" -Text $(if ($has) { "" } else { "empty" })
     } catch { }
+    try { Update-NvAppToolState } catch { }
 }
 
 # Where the parts of the first tab are, from the room it has. Roomy: as drawn, the options beside the tools. Low: the four groups
@@ -132348,6 +135342,7 @@ function Update-BlockerLayout {
     $PnlToolRows.Columns = if ($roomy) { 1 } else { 4 }
     $BtnRunningSmall.Visibility = if ($running) { $hide } else { $show }
     $BtnOverlaySmall.Visibility = $BtnRunningSmall.Visibility
+    if ($BtnHomeFpsCost) { $BtnHomeFpsCost.Visibility = if (-not $roomy -or -not $slim) { $show } else { $hide } }
 }
 
 # The tabs' names in one row in a small window too
@@ -132549,6 +135544,7 @@ $BtnMsiCopy.Add_Click({
 Switch-InterruptPage -Page "Affinity" -NoLoad
 foreach ($b in $BtnRunningApps, $BtnRunningSmall) { $b.Add_Click({ Invoke-UiAction "Show running apps" { Show-DashboardCategory -Filter "LAUNCHERS" } }) }
 foreach ($b in $BtnOverlayStatus, $BtnOverlaySmall) { $b.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-OverlayStatusWindow } }) }
+$BtnHomeFpsCost.Add_Click({ Open-AppPlace -Key "fpscost" })
 $BtnRefresh.Add_Click({
     Invoke-UiAction "Full rescan" {
         Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Manual Full Rescan triggered." -ForceTrim

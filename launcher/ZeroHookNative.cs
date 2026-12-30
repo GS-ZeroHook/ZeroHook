@@ -959,6 +959,8 @@ namespace ZeroHook
         public bool IsTrueGsync;
         public string DeviceName = "";  // the main screen, which these facts are about: \\.\DISPLAY1
         public int MinHz;               // the lowest refresh rate that variable refresh reaches there, while it's on; 0: not clear
+        public bool StateUnknown;       // whether it's on isn't known: not readable, or several monitors that say different things
+        public bool NotAsked;           // two AMD chips with drivers from different releases: AMD's library isn't asked then
     }
 
     public sealed class ProblemDeviceInfo
@@ -1158,7 +1160,16 @@ namespace ZeroHook
 
         static Dictionary<string, List<int[]>> GetPreferredModesByDevice(Dictionary<string, string> connectors)
         {
+            Dictionary<string, int> unusedCounts;
+            bool unusedAll;
+            return GetPreferredModesByDevice(connectors, out unusedCounts, out unusedAll);
+        }
+
+        static Dictionary<string, List<int[]>> GetPreferredModesByDevice(Dictionary<string, string> connectors, out Dictionary<string, int> activePathCounts, out bool allSourcesRead)
+        {
             var map = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
+            activePathCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            allSourcesRead = true;
             try
             {
                 const uint QDC_ONLY_ACTIVE_PATHS = 2;
@@ -1167,15 +1178,15 @@ namespace ZeroHook
                 uint np = 0, nm = 0;
                 for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return map;
+                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) { allSourcesRead = false; return map; }
                     paths = new DISPLAYCONFIG_PATH_INFO[np];
                     var modes = new DISPLAYCONFIG_MODE_INFO[nm];
                     int rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
                     if (rc == 0) break;
                     paths = null;
-                    if (rc != ERROR_INSUFFICIENT_BUFFER) return map;
+                    if (rc != ERROR_INSUFFICIENT_BUFFER) { allSourcesRead = false; return map; }
                 }
-                if (paths == null) return map;
+                if (paths == null) { allSourcesRead = false; return map; }
                 uint srcSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME));
                 uint prefSize = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE));
                 for (uint i = 0; i < np; i++)
@@ -1185,7 +1196,11 @@ namespace ZeroHook
                     src.header.size = srcSize;
                     src.header.adapterId = paths[i].sourceInfo.adapterId;
                     src.header.id = paths[i].sourceInfo.id;
-                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
+                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) { allSourcesRead = false; continue; }
+
+                    int pCount;
+                    activePathCounts.TryGetValue(src.viewGdiDeviceName, out pCount);
+                    activePathCounts[src.viewGdiDeviceName] = pCount + 1;
 
                     // The same picture on two screens (duplicated): a monitor on a cable counts, not the built-in screen
                     string known;
@@ -3685,33 +3700,75 @@ namespace ZeroHook
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvGetSettDel(IntPtr hSession, IntPtr hProfile, uint settingId, byte[] pSetting);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvEnumValuesDel(uint settingId, ref uint maxValues, byte[] pValues);
 
+        static bool _nvFaulted;
+        static bool _amdFaulted;
+
+        static bool IsPlausiblePtr(IntPtr p)
+        {
+            ulong u = unchecked((ulong)p.ToInt64());
+            return u > 0x10000UL && u < 0x00007FFFFFFF0000UL;
+        }
+
         static T GetNvFn<T>(uint id) where T : class
         {
             IntPtr p = NvQueryInterface(id);
-            return p == IntPtr.Zero ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
+            return !IsPlausiblePtr(p) ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
         }
 
+        internal static void ApplyNvidiaVrrResult(GpuVrrInfo info, bool suppVrr, bool isTrue, bool curVrr, int vrrMode)
+        {
+            info.Detected = true;
+            info.Vendor = "NVIDIA";
+            info.IsTrueGsync = isTrue;
+            info.TechName = isTrue ? "G-SYNC" : "G-SYNC Compatible";
+            info.MonitorSupportsVrr = suppVrr;
+            info.NvVrrMode = vrrMode;
+            info.StateUnknown = curVrr && (vrrMode < 0);
+            info.ActiveOnPrimary = curVrr && (vrrMode > 0);
+        }
+
+        internal static void ApplyAmdVrrResult(GpuVrrInfo info, bool finalSupp, int finalEnState)
+        {
+            info.Detected = true;
+            info.Vendor = "AMD";
+            info.TechName = "FreeSync";
+            info.MonitorSupportsVrr = finalSupp;
+            info.StateUnknown = finalEnState < 0;
+            info.ActiveOnPrimary = finalSupp && (finalEnState > 0);
+        }
+
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void QueryNvidiaVrr(GpuVrrInfo info)
         {
+            if (_nvFaulted) return;
+            bool faulted = false;
+            bool initialized = false;
+            bool sessionCreated = false;
+            IntPtr hSess = IntPtr.Zero;
+            NvUnloadDel nvUnload = null;
+            NvDestroySessDel destroySess = null;
             try
             {
-                NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
-                NvUnloadDel nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
-                NvGetPriDispDel getPri = GetNvFn<NvGetPriDispDel>(0x1E9D8A31u);
-                NvGetMonCapsDel getCaps = GetNvFn<NvGetMonCapsDel>(0x3B05C7E1u);
-                if (nvInit == null || getPri == null || getCaps == null) return;
-                if (nvInit() != 0) return;
-                try
+                do
                 {
+                    NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
+                    nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
+                    NvGetPriDispDel getPri = GetNvFn<NvGetPriDispDel>(0x1E9D8A31u);
+                    NvGetMonCapsDel getCaps = GetNvFn<NvGetMonCapsDel>(0x3B05C7E1u);
+                    if (nvInit == null || getPri == null || getCaps == null) break;
+                    if (nvInit() != 0) break;
+                    initialized = true;
+
                     uint priId = 0;
-                    if (getPri(out priId) != 0 || priId == 0) return;
+                    if (getPri(out priId) != 0 || priId == 0) break;
 
                     byte[] cbuf = new byte[68];
                     BitConverter.GetBytes((uint)(68u | (1u << 16))).CopyTo(cbuf, 0);
                     BitConverter.GetBytes((ushort)68).CopyTo(cbuf, 4);
                     BitConverter.GetBytes((uint)0x1002u).CopyTo(cbuf, 8); // NV_MONITOR_CAPS_TYPE_GENERIC
-                    if (getCaps(priId, cbuf) != 0 || (cbuf[16] & 0x01) == 0) return;
+                    if (getCaps(priId, cbuf) != 0 || (cbuf[16] & 0x01) == 0) break;
 
                     byte flags = cbuf[17];
                     bool suppVrr = (flags & 0x01) != 0;
@@ -3722,57 +3779,65 @@ namespace ZeroHook
                     if (curVrr)
                     {
                         NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
-                        NvDestroySessDel destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
+                        destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
                         NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
                         NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
                         NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
                         if (createSess != null && destroySess != null && loadSett != null && getBase != null && getSett != null)
                         {
-                            IntPtr hSess = IntPtr.Zero;
                             if (createSess(out hSess) == 0 && hSess != IntPtr.Zero)
                             {
-                                try
+                                sessionCreated = true;
+                                IntPtr hProf = IntPtr.Zero;
+                                if (loadSett(hSess) == 0 && getBase(hSess, out hProf) == 0 && hProf != IntPtr.Zero)
                                 {
-                                    IntPtr hProf = IntPtr.Zero;
-                                    if (loadSett(hSess) == 0 && getBase(hSess, out hProf) == 0 && hProf != IntPtr.Zero)
+                                    // Nobody has set it: the driver's default counts (NVIDIA switches G-SYNC on by itself for the
+                                    // monitors that it has checked). The second setting only counts when somebody has set that one.
+                                    NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
+                                    bool isDefault, askedIsDefault;
+                                    uint? mode = ReadNvSetting(getSett, getValues, hSess, hProf, 0x1194F158u, out isDefault); // VRR_MODE_ID
+                                    if (mode == null || isDefault)
                                     {
-                                        byte[] sbuf = new byte[12320];
-                                        BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0); // NVDRS_SETTING_VER1
-                                        int rG = getSett(hSess, hProf, 0x1194F158u, sbuf); // VRR_MODE_ID
-                                        if (rG != 0)
-                                        {
-                                            Array.Clear(sbuf, 0, sbuf.Length);
-                                            BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0);
-                                            rG = getSett(hSess, hProf, 0x1094F1F7u, sbuf); // VRRREQUESTSTATE_ID
-                                        }
-                                        if (rG == 0)
-                                        {
-                                            vrrMode = (int)BitConverter.ToUInt32(sbuf, 8220);
-                                        }
+                                        uint? asked = ReadNvSetting(getSett, getValues, hSess, hProf, 0x1094F1F7u, out askedIsDefault); // VRRREQUESTSTATE_ID
+                                        if (asked != null && !askedIsDefault) mode = asked;
                                     }
-                                }
-                                finally
-                                {
-                                    destroySess(hSess);
+                                    if (mode != null && mode.Value <= 0x7FFFFFFFu) vrrMode = (int)mode.Value;
                                 }
                             }
                         }
                     }
 
-                    info.Detected = true;
-                    info.Vendor = "NVIDIA";
-                    info.IsTrueGsync = isTrue;
-                    info.TechName = isTrue ? "G-SYNC" : "G-SYNC Compatible";
-                    info.MonitorSupportsVrr = suppVrr;
-                    info.NvVrrMode = vrrMode;
-                    info.ActiveOnPrimary = curVrr && (vrrMode != 0);
-                }
-                finally
+                    ApplyNvidiaVrrResult(info, suppVrr, isTrue, curVrr, vrrMode);
+                } while (false);
+            }
+            catch (AccessViolationException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch (SEHException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+
+            if (!faulted)
+            {
+                try
                 {
-                    if (nvUnload != null) nvUnload();
+                    if (sessionCreated && hSess != IntPtr.Zero && destroySess != null) destroySess(hSess);
+                    if (initialized && nvUnload != null) nvUnload();
+                }
+                catch
+                {
+                    _nvFaulted = true;
                 }
             }
-            catch { }
         }
 
         // One of the driver's settings: the number it has now, and whether that is the driver's own default. The driver is
@@ -3783,7 +3848,11 @@ namespace ZeroHook
             byte[] sbuf = new byte[12320];
             BitConverter.GetBytes((uint)0x00013020u).CopyTo(sbuf, 0); // NVDRS_SETTING_VER1
             int rc = getSett(hSess, hProf, id, sbuf);
-            if (rc == 0) return BitConverter.ToUInt32(sbuf, 8220);
+            if (rc == 0)
+            {
+                isDefault = BitConverter.ToUInt32(sbuf, 4112) != 0; // isCurrentPredefined: NVIDIA's own number for the profile
+                return BitConverter.ToUInt32(sbuf, 8220);
+            }
             if (rc != -160 || getValues == null) return null; // NVAPI_SETTING_NOT_FOUND: nobody changed it
             byte[] vbuf = new byte[12 + 101 * 4100]; // NVDRS_SETTING_VALUES: three numbers, the default, 100 values
             BitConverter.GetBytes((uint)vbuf.Length | 0x10000u).CopyTo(vbuf, 0);
@@ -3793,52 +3862,78 @@ namespace ZeroHook
             return BitConverter.ToUInt32(vbuf, 12);
         }
 
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void QueryNvidiaShaderCache(NvShaderCacheInfo info)
         {
+            if (_nvFaulted) return;
+            bool faulted = false;
+            bool initialized = false;
+            bool sessionCreated = false;
+            IntPtr hSess = IntPtr.Zero;
+            NvUnloadDel nvUnload = null;
+            NvDestroySessDel destroySess = null;
             try
             {
-                NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
-                NvUnloadDel nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
-                NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
-                NvDestroySessDel destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
-                NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
-                NvGetBaseProfDel getGlobal = GetNvFn<NvGetBaseProfDel>(0x617BFF9Fu); // NvAPI_DRS_GetCurrentGlobalProfile
-                NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
-                NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
-                NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
-                if (nvInit == null || createSess == null || destroySess == null || loadSett == null || getBase == null || getSett == null) return;
-                if (nvInit() != 0) return;
+                do
+                {
+                    NvInitDel nvInit = GetNvFn<NvInitDel>(0x0150E828u);
+                    nvUnload = GetNvFn<NvUnloadDel>(0xD22BDD7Eu);
+                    NvCreateSessDel createSess = GetNvFn<NvCreateSessDel>(0x0694D52Eu);
+                    destroySess = GetNvFn<NvDestroySessDel>(0xDAD9CFF8u);
+                    NvLoadSettDel loadSett = GetNvFn<NvLoadSettDel>(0x375DBD6Bu);
+                    NvGetBaseProfDel getGlobal = GetNvFn<NvGetBaseProfDel>(0x617BFF9Fu); // NvAPI_DRS_GetCurrentGlobalProfile
+                    NvGetBaseProfDel getBase = GetNvFn<NvGetBaseProfDel>(0xDA8466A0u);
+                    NvGetSettDel getSett = GetNvFn<NvGetSettDel>(0x73BF8338u);
+                    NvEnumValuesDel getValues = GetNvFn<NvEnumValuesDel>(0x2EC39F90u); // NvAPI_DRS_EnumAvailableSettingValues
+                    if (nvInit == null || createSess == null || destroySess == null || loadSett == null || getBase == null || getSett == null) break;
+                    if (nvInit() != 0) break;
+                    initialized = true;
+                    if (createSess(out hSess) != 0 || hSess == IntPtr.Zero) break;
+                    sessionCreated = true;
+                    if (loadSett(hSess) != 0) break;
+                    IntPtr hProf = IntPtr.Zero;
+                    if (getGlobal == null || getGlobal(hSess, out hProf) != 0) hProf = IntPtr.Zero;
+                    if (hProf == IntPtr.Zero && (getBase(hSess, out hProf) != 0 || hProf == IntPtr.Zero)) break;
+                    bool defOn, defSize;
+                    uint? on = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00198FFFu, out defOn); // PS_SHADERDISKCACHE
+                    if (on == null) break;
+                    uint? size = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00AC8497u, out defSize); // PS_SHADERDISKCACHE_MAX_SIZE, in MB
+                    info.On = (on.Value != 0 && (size == null || size.Value != 0 || defSize)); // a size of 0 that somebody set: "Disabled"
+                    info.IsDefaultSize = defSize;
+                    info.LimitMb = (size == null) ? 0L : (size.Value == 0xFFFFFFFFu ? -1L : (long)size.Value);
+                    info.Read = true;
+                } while (false);
+            }
+            catch (AccessViolationException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch (SEHException)
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+            catch
+            {
+                faulted = true;
+                _nvFaulted = true;
+            }
+
+            if (!faulted)
+            {
                 try
                 {
-                    IntPtr hSess = IntPtr.Zero;
-                    if (createSess(out hSess) != 0 || hSess == IntPtr.Zero) return;
-                    try
-                    {
-                        if (loadSett(hSess) != 0) return;
-                        IntPtr hProf = IntPtr.Zero;
-                        if (getGlobal == null || getGlobal(hSess, out hProf) != 0) hProf = IntPtr.Zero;
-                        if (hProf == IntPtr.Zero && (getBase(hSess, out hProf) != 0 || hProf == IntPtr.Zero)) return;
-                        bool defOn, defSize;
-                        uint? on = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00198FFFu, out defOn); // PS_SHADERDISKCACHE
-                        if (on == null) return;
-                        uint? size = ReadNvSetting(getSett, getValues, hSess, hProf, 0x00AC8497u, out defSize); // PS_SHADERDISKCACHE_MAX_SIZE, in MB
-                        info.On = (on.Value != 0 && (size == null || size.Value != 0 || defSize)); // a size of 0 that somebody set: "Disabled"
-                        info.IsDefaultSize = defSize;
-                        info.LimitMb = (size == null) ? 0L : (size.Value == 0xFFFFFFFFu ? -1L : (long)size.Value);
-                        info.Read = true;
-                    }
-                    finally
-                    {
-                        destroySess(hSess);
-                    }
+                    if (sessionCreated && hSess != IntPtr.Zero && destroySess != null) destroySess(hSess);
+                    if (initialized && nvUnload != null) nvUnload();
                 }
-                finally
+                catch
                 {
-                    if (nvUnload != null) nvUnload();
+                    _nvFaulted = true;
                 }
             }
-            catch { }
         }
 
         public static NvShaderCacheInfo GetNvidiaShaderCache()
@@ -3890,145 +3985,242 @@ namespace ZeroHook
 
         static T GetVtblFn<T>(IntPtr pObj, int slot) where T : class
         {
-            if (pObj == IntPtr.Zero) return null;
+            if (!IsPlausiblePtr(pObj)) return null;
             IntPtr vtbl = Marshal.ReadIntPtr(pObj);
-            if (vtbl == IntPtr.Zero) return null;
+            if (!IsPlausiblePtr(vtbl)) return null;
             IntPtr fn = Marshal.ReadIntPtr(vtbl, slot * IntPtr.Size);
-            return fn == IntPtr.Zero ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(fn, typeof(T));
+            return !IsPlausiblePtr(fn) ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(fn, typeof(T));
         }
 
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         static void AdlxReleaseObj(IntPtr pObj)
         {
-            if (pObj == IntPtr.Zero) return;
+            if (_amdFaulted || !IsPlausiblePtr(pObj)) return;
             try
             {
                 AdlxReleaseDel rel = GetVtblFn<AdlxReleaseDel>(pObj, 1);
                 if (rel != null) rel(pObj);
             }
-            catch { }
+            catch (AccessViolationException) { _amdFaulted = true; }
+            catch (SEHException) { _amdFaulted = true; }
+            catch { _amdFaulted = true; }
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static void QueryAmdVrr(GpuVrrInfo info, int priW, int priH, int priHz)
+        // Two AMD chips with drivers that don't belong together: AMD's library isn't asked then, to be on the safe side. One Adrenalin
+        // release holds two drivers with different numbers (one for RDNA 1/2, which the graphics inside Ryzen 7000 and 9000 are, and
+        // one for newer chips), so only the name of a release (26.11.2) says that two of them belong together. A driver without one is
+        // from Windows Update or the PC's maker, and the four numbers that stand there on some PCs are the driver's own.
+        static bool AreMixedAmdDrivers(string releaseA, string numberA, string releaseB, string numberB)
         {
-            bool initialized = false;
+            if (numberA.Length > 0 && string.Equals(numberA, numberB, StringComparison.OrdinalIgnoreCase)) return false;
+            return releaseA.Split('.').Length != 3 || !string.Equals(releaseA, releaseB, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool HasMixedPresentAmdDrivers()
+        {
             try
             {
-                ulong ver = 0;
-                if (AdlxQueryFullVersion(out ver) != 0) return;
-                // Hardcoded vtable slots below match the ADLX 1.x ABI only (major version in bits 48..63)
-                ulong majorVer = (ver >> 48) & 0xFFFFUL;
-                if (majorVer != 1UL) return;
-                IntPtr pSys = IntPtr.Zero;
-                if (AdlxInitialize(ver, out pSys) != 0 || pSys == IntPtr.Zero) return;
-                initialized = true;
-
-                IntPtr pDispSvc = IntPtr.Zero;
-                IntPtr pDispList = IntPtr.Zero;
-                try
+                const string displayClassPrefix = "{4d36e968-e325-11ce-bfc1-08002be10318}\\";
+                string[] presentIds = GetPresentPciIds(true);
+                List<string[]> chips = new List<string[]>(); // the release and the number of each one's driver
+                for (int i = 0; i < presentIds.Length; i++)
                 {
+                    string id = presentIds[i];
+                    if (string.IsNullOrEmpty(id) || !id.StartsWith("PCI\\VEN_1002", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string driverRel = null, service = null;
+                    using (Microsoft.Win32.RegistryKey enumKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id, false))
+                    {
+                        if (enumKey == null) continue;
+                        driverRel = enumKey.GetValue("Driver") as string;
+                        service = enumKey.GetValue("Service") as string;
+                    }
+                    if (string.IsNullOrEmpty(driverRel) || !driverRel.StartsWith(displayClassPrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    // One that runs on Microsoft's basic driver has nothing of AMD's
+                    if (string.Equals(service, "BasicDisplay", StringComparison.OrdinalIgnoreCase)) continue;
+                    string release = null, number = null;
+                    using (Microsoft.Win32.RegistryKey clsKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driverRel, false))
+                    {
+                        if (clsKey != null) { release = clsKey.GetValue("RadeonSoftwareVersion") as string; number = clsKey.GetValue("DriverVersion") as string; }
+                    }
+                    string[] chip = new string[] { (release ?? "").Trim(), (number ?? "").Trim() };
+                    foreach (string[] other in chips) { if (AreMixedAmdDrivers(other[0], other[1], chip[0], chip[1])) return true; }
+                    chips.Add(chip);
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
+        [System.Security.SecurityCritical]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void QueryAmdVrr(GpuVrrInfo info, int priHz, int natW, int natH)
+        {
+            if (_amdFaulted) return;
+            if (HasMixedPresentAmdDrivers()) { info.NotAsked = true; return; }
+            bool initialized = false;
+            bool faulted = false;
+            IntPtr pDispSvc = IntPtr.Zero;
+            IntPtr pDispList = IntPtr.Zero;
+            IntPtr pDisp = IntPtr.Zero;
+            IntPtr pFs = IntPtr.Zero;
+            try
+            {
+                do
+                {
+                    ulong ver = 0;
+                    if (AdlxQueryFullVersion(out ver) != 0) break;
+                    // The slots below are those of ADLX 1 and 2 (major version in bits 48..63). AMD keeps an interface as it is once it is
+                    // published: "the ADLX interfaces are locked, they do not change in subsequent versions of the driver"
+                    ulong majorVer = (ver >> 48) & 0xFFFFUL;
+                    if (majorVer < 1UL || majorVer > 2UL) break;
+                    IntPtr pSys = IntPtr.Zero;
+                    if (AdlxInitialize(ver, out pSys) != 0 || !IsPlausiblePtr(pSys)) break;
+                    initialized = true;
+
                     AdlxGetDispSvcDel getSvc = GetVtblFn<AdlxGetDispSvcDel>(pSys, 3); // IADLXSystemVtbl::GetDisplaysServices
-                    if (getSvc == null || getSvc(pSys, out pDispSvc) != 0 || pDispSvc == IntPtr.Zero) return;
+                    if (getSvc == null || getSvc(pSys, out pDispSvc) != 0 || !IsPlausiblePtr(pDispSvc)) break;
 
                     AdlxGetDisplaysDel getDisps = GetVtblFn<AdlxGetDisplaysDel>(pDispSvc, 4); // IADLXDisplayServicesVtbl::GetDisplays
                     AdlxGetFreeSyncDel getFs = GetVtblFn<AdlxGetFreeSyncDel>(pDispSvc, 9); // IADLXDisplayServicesVtbl::GetFreeSync
-                    if (getDisps == null || getFs == null) return;
-                    if (getDisps(pDispSvc, out pDispList) != 0 || pDispList == IntPtr.Zero) return;
+                    if (getDisps == null || getFs == null) break;
+                    if (getDisps(pDispSvc, out pDispList) != 0 || !IsPlausiblePtr(pDispList)) break;
 
                     AdlxListUIntDel getBegin = GetVtblFn<AdlxListUIntDel>(pDispList, 5); // Begin
                     AdlxListUIntDel getEnd = GetVtblFn<AdlxListUIntDel>(pDispList, 6); // End
                     AdlxListAtDel getAt = GetVtblFn<AdlxListAtDel>(pDispList, 11); // At_DisplayList
-                    if (getBegin == null || getEnd == null || getAt == null) return;
+                    if (getBegin == null || getEnd == null || getAt == null) break;
 
                     uint beg = getBegin(pDispList);
                     uint end = getEnd(pDispList);
-                    if (end < beg) return;
+                    if (end < beg) break;
                     uint dispCount = end - beg;
                     if (dispCount > 32u) dispCount = 32u;
 
-                    bool priMatched = false, priSupp = false, priEn = false;
-                    bool resMatched = false, resSupp = false, resEn = false;
-                    bool anySupp = false, anyEn = false;
+                    bool natKnown = (natW > 0 && natH > 0);
+                    int matchW = natKnown ? natW : 0;
+                    int matchH = natKnown ? natH : 0;
+                    bool allResRead = ((end - beg) <= 32u);
+                    bool resMatchHzComplete = true;
+                    int priMatchTotal = 0, priMatchValid = 0;
+                    int resMatchTotal = 0, resMatchValid = 0;
+                    // What the monitors say that could be the main one (by size and Hz, by size alone, all of them). Several of them are
+                    // an answer, too, when they all say the same.
+                    bool priSupp = false, resSupp = false, allSupp = false;
+                    int priEnState = 0, resEnState = 0, allEnState = 0;
+                    bool priSame = true, resSame = true, allSame = true;
                     int validCount = 0;
 
                     for (uint dIdx = 0; dIdx < dispCount; dIdx++)
                     {
                         uint i = beg + dIdx;
-                        IntPtr pDisp = IntPtr.Zero;
-                        if (getAt(pDispList, i, out pDisp) != 0 || pDisp == IntPtr.Zero) continue;
-                        try
-                        {
-                            int dw = 0, dh = 0;
-                            double dhz = 0;
-                            AdlxDispResDel getRes = GetVtblFn<AdlxDispResDel>(pDisp, 8);
-                            AdlxDispHzDel getHz = GetVtblFn<AdlxDispHzDel>(pDisp, 9);
-                            if (getRes != null) getRes(pDisp, out dw, out dh);
-                            if (getHz != null) getHz(pDisp, out dhz);
+                        pDisp = IntPtr.Zero;
+                        if (getAt(pDispList, i, out pDisp) != 0 || !IsPlausiblePtr(pDisp)) { allResRead = false; pDisp = IntPtr.Zero; continue; }
 
-                            IntPtr pFs = IntPtr.Zero;
-                            if (getFs(pDispSvc, pDisp, out pFs) == 0 && pFs != IntPtr.Zero)
+                        int dw = 0, dh = 0;
+                        double dhz = 0;
+                        int rcRes = -1, rcHz = -1;
+                        AdlxDispResDel getRes = GetVtblFn<AdlxDispResDel>(pDisp, 8);
+                        AdlxDispHzDel getHz = GetVtblFn<AdlxDispHzDel>(pDisp, 9);
+                        if (getRes != null) rcRes = getRes(pDisp, out dw, out dh);
+                        if (getHz != null) rcHz = getHz(pDisp, out dhz);
+                        bool resOk = (rcRes == 0 && dw > 0 && dh > 0);
+                        bool hzOk = (rcHz == 0 && dhz > 0.0 && dhz < 10000.0);
+                        if (!resOk) allResRead = false;
+                        bool isResMatch = (natKnown && resOk && dw == matchW && dh == matchH);
+                        bool isPriMatch = false;
+                        if (isResMatch)
+                        {
+                            resMatchTotal++;
+                            if (!hzOk) resMatchHzComplete = false;
+                            else if (priHz > 0 && Math.Abs(dhz - priHz) < 2.0) { isPriMatch = true; priMatchTotal++; }
+                        }
+
+                        pFs = IntPtr.Zero;
+                        if (getFs(pDispSvc, pDisp, out pFs) == 0 && IsPlausiblePtr(pFs))
+                        {
+                            AdlxFsBoolDel isSuppFn = GetVtblFn<AdlxFsBoolDel>(pFs, 3);
+                            AdlxFsBoolDel isEnFn = GetVtblFn<AdlxFsBoolDel>(pFs, 4);
+                            byte bSupp = 0, bEn = 0;
+                            if (isSuppFn != null && isSuppFn(pFs, out bSupp) == 0)
                             {
-                                try
+                                bool supp = (bSupp != 0);
+                                int enState = 0;
+                                if (supp)
                                 {
-                                    AdlxFsBoolDel isSuppFn = GetVtblFn<AdlxFsBoolDel>(pFs, 3);
-                                    AdlxFsBoolDel isEnFn = GetVtblFn<AdlxFsBoolDel>(pFs, 4);
-                                    byte bSupp = 0, bEn = 0;
-                                    if (isSuppFn != null && isSuppFn(pFs, out bSupp) == 0)
-                                    {
-                                        bool supp = (bSupp != 0);
-                                        bool en = false;
-                                        if (supp && isEnFn != null && isEnFn(pFs, out bEn) == 0) en = (bEn != 0);
-                                        validCount++;
-                                        if (supp) anySupp = true;
-                                        if (supp && en) anyEn = true;
-                                        if (priW > 0 && dw == priW && dh == priH)
-                                        {
-                                            if (priHz > 0 && Math.Abs(dhz - priHz) < 2.0 && !priMatched)
-                                            {
-                                                priMatched = true; priSupp = supp; priEn = en;
-                                            }
-                                            else if (!resMatched)
-                                            {
-                                                resMatched = true; resSupp = supp; resEn = en;
-                                            }
-                                        }
-                                    }
+                                    if (isEnFn != null && isEnFn(pFs, out bEn) == 0) enState = (bEn != 0) ? 1 : 0;
+                                    else enState = -1;
                                 }
-                                finally
+                                validCount++;
+                                if (validCount == 1) { allSupp = supp; allEnState = enState; }
+                                else if (allSupp != supp || allEnState != enState) allSame = false;
+                                if (isPriMatch)
                                 {
-                                    AdlxReleaseObj(pFs);
+                                    priMatchValid++;
+                                    if (priMatchValid == 1) { priSupp = supp; priEnState = enState; }
+                                    else if (priSupp != supp || priEnState != enState) priSame = false;
+                                }
+                                if (isResMatch)
+                                {
+                                    resMatchValid++;
+                                    if (resMatchValid == 1) { resSupp = supp; resEnState = enState; }
+                                    else if (resSupp != supp || resEnState != enState) resSame = false;
                                 }
                             }
+                            AdlxReleaseObj(pFs);
+                            pFs = IntPtr.Zero;
+                            if (_amdFaulted) { faulted = true; break; }
                         }
-                        finally
-                        {
-                            AdlxReleaseObj(pDisp);
-                        }
+                        AdlxReleaseObj(pDisp);
+                        pDisp = IntPtr.Zero;
+                        if (_amdFaulted) { faulted = true; break; }
                     }
 
-                    if (validCount > 0)
+                    if (!faulted && validCount > 0)
                     {
-                        bool finalSupp = priMatched ? priSupp : (resMatched ? resSupp : anySupp);
-                        bool finalEn = priMatched ? priEn : (resMatched ? resEn : anyEn);
-                        info.Detected = true;
-                        info.Vendor = "AMD";
-                        info.TechName = "FreeSync";
-                        info.MonitorSupportsVrr = finalSupp;
-                        info.ActiveOnPrimary = finalSupp && finalEn;
+                        bool allValid = ((end - beg) <= 32u && validCount == (int)(end - beg));
+                        bool priMatched = (natKnown && allResRead && resMatchHzComplete && priHz > 0 && priMatchTotal > 0 && priMatchValid == priMatchTotal && priSame);
+                        bool resMatched = (natKnown && allResRead && resMatchTotal > 0 && resMatchValid == resMatchTotal && resSame);
+                        bool allAlike = (allValid && allSame);
+                        bool finalSupp = priMatched ? priSupp : (resMatched ? resSupp : (allAlike && allSupp));
+                        int finalEnState = priMatched ? priEnState : (resMatched ? resEnState : (allAlike ? allEnState : -1));
+                        ApplyAmdVrrResult(info, finalSupp, finalEnState);
                     }
-                }
-                finally
-                {
-                    AdlxReleaseObj(pDispList);
-                    AdlxReleaseObj(pDispSvc);
-                }
+                } while (false);
             }
-            catch { }
-            finally
+            catch (AccessViolationException)
             {
-                if (initialized)
+                faulted = true;
+                _amdFaulted = true;
+            }
+            catch (SEHException)
+            {
+                faulted = true;
+                _amdFaulted = true;
+            }
+            catch
+            {
+                faulted = true;
+                _amdFaulted = true;
+            }
+
+            if (!faulted && !_amdFaulted)
+            {
+                if (pFs != IntPtr.Zero) AdlxReleaseObj(pFs);
+                if (pDisp != IntPtr.Zero) AdlxReleaseObj(pDisp);
+                if (pDispList != IntPtr.Zero) AdlxReleaseObj(pDispList);
+                if (pDispSvc != IntPtr.Zero) AdlxReleaseObj(pDispSvc);
+                if (initialized && !_amdFaulted)
                 {
-                    try { AdlxTerminate(); } catch { }
+                    try { AdlxTerminate(); }
+                    catch { _amdFaulted = true; }
                 }
             }
         }
@@ -4046,7 +4238,7 @@ namespace ZeroHook
 
             string priDevId = "";
             string priName = "";
-            int priW = 0, priH = 0, priHz = 0;
+            int priHz = 0;
             for (uint i = 0; i < 32; i++)
             {
                 DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
@@ -4058,14 +4250,11 @@ namespace ZeroHook
                 {
                     priDevId = dd.DeviceID ?? "";
                     priName = dd.DeviceName ?? "";
-                    priW = 0; priH = 0; priHz = 0;
+                    priHz = 0;
                     DEVMODE cur = new DEVMODE();
                     cur.dmSize = (short)Marshal.SizeOf(cur);
                     if (EnumDisplaySettings(dd.DeviceName, -1, ref cur))
                     {
-                        bool rot90 = ((cur.dmFields & 0x80) != 0) && (cur.dmDisplayOrientation == 1 || cur.dmDisplayOrientation == 3);
-                        priW = rot90 ? cur.dmPelsHeight : cur.dmPelsWidth;
-                        priH = rot90 ? cur.dmPelsWidth : cur.dmPelsHeight;
                         priHz = cur.dmDisplayFrequency;
                     }
                     if (isPri) break;
@@ -4082,12 +4271,29 @@ namespace ZeroHook
                 else if (priDevId.IndexOf("VEN_1002", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     if (File.Exists(Path.Combine(Environment.SystemDirectory, "amdadlx64.dll")))
-                        QueryAmdVrr(info, priW, priH, priHz);
+                    {
+                        int natW = 0, natH = 0;
+                        if (priName.Length > 0)
+                        {
+                            Dictionary<string, string> amdConnectors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            Dictionary<string, int> activePathCounts;
+                            bool allSourcesRead;
+                            Dictionary<string, List<int[]>> prefMap = GetPreferredModesByDevice(amdConnectors, out activePathCounts, out allSourcesRead);
+                            int priPathCount;
+                            List<int[]> priPrefs;
+                            if (allSourcesRead && activePathCounts.TryGetValue(priName, out priPathCount) && priPathCount == 1 && prefMap.TryGetValue(priName, out priPrefs) && priPrefs != null && priPrefs.Count == 1 && priPrefs[0].Length >= 2)
+                            {
+                                natW = priPrefs[0][0];
+                                natH = priPrefs[0][1];
+                            }
+                        }
+                        QueryAmdVrr(info, priHz, natW, natH);
+                    }
                 }
             }
             info.DeviceName = priName;
             // A monitor with NVIDIA's G-SYNC module has a way of its own to go below its range
-            if (info.ActiveOnPrimary && !info.IsTrueGsync) info.MinHz = ReadVrrFloor(priName, info.Vendor == "AMD", priHz);
+            if (info.ActiveOnPrimary && !info.StateUnknown && !info.IsTrueGsync) info.MinHz = ReadVrrFloor(priName, info.Vendor == "AMD", priHz);
             return info;
         }
 
@@ -10079,6 +10285,35 @@ namespace ZeroHook
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+        // Returns the full executable path of pid via PROCESS_QUERY_LIMITED_INFORMATION (works across WoW64 from Session 0).
+        public static string GetProcessImagePath(int pid)
+        {
+            if (pid <= 0) return "";
+            IntPtr h = OpenProcess(0x1000u, false, (uint)pid);
+            if (h == IntPtr.Zero) return "";
+            try
+            {
+                uint size = 1024u;
+                StringBuilder sb = new StringBuilder((int)size);
+                if (QueryFullProcessImageNameW(h, 0u, sb, ref size)) return sb.ToString();
+                if (Marshal.GetLastWin32Error() == 122)
+                {
+                    size = 32768u;
+                    sb = new StringBuilder((int)size);
+                    if (QueryFullProcessImageNameW(h, 0u, sb, ref size)) return sb.ToString();
+                }
+                return "";
+            }
+            catch { return ""; }
+            finally { CloseHandle(h); }
+        }
+
         [DllImport("advapi32.dll", SetLastError = true)]
         static extern bool ImpersonateSelf(int ImpersonationLevel);
 
@@ -12155,23 +12390,41 @@ namespace ZeroHook
                 if (h.IsInvalid) return null;
                 // IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceProtocolSpecificProperty (50): NVMe (3), a log page (2), page 2,
                 // the answer 40 bytes further on, 512 bytes of it
-                const int At = 8 + 40;
-                var b = new byte[At + 512];
+                var b = new byte[8 + 40 + 512];
                 Buffer.BlockCopy(new int[] { 50, 0, 3, 2, 2, 0, 40, 512 }, 0, b, 0, 32);
                 int got;
-                if (!DeviceIoControl(h, 0x2D1400, b, b.Length, b, b.Length, out got, IntPtr.Zero) || got < b.Length) return null;
-                var log = new DriveLog
-                {
-                    Celsius = BitConverter.ToUInt16(b, At + 1) - 273,
-                    Spare = b[At + 3],
-                    Warning = b[At],
-                    Used = b[At + 5],
-                    Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
-                    Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
-                    Hours = BitConverter.ToUInt64(b, At + 128)
-                };
-                return log.Hours > 0 || log.Written > 0 ? log : null;
+                if (!DeviceIoControl(h, 0x2D1400, b, b.Length, b, b.Length, out got, IntPtr.Zero) || got < 8 + 40 + 512) return null;
+                return ParseHealthReply(b, got);
             }
+        }
+
+        public static DriveLog ParseHealthReply(byte[] b, int got)
+        {
+            if (b == null || b.Length < 8 + 40 + 512 || got < 8 + 40 + 512 || got > b.Length) return null;
+            uint descrVer = BitConverter.ToUInt32(b, 0);
+            uint descrSize = BitConverter.ToUInt32(b, 4);
+            uint protoType = BitConverter.ToUInt32(b, 8);
+            uint dataType = BitConverter.ToUInt32(b, 12);
+            uint dataOff = BitConverter.ToUInt32(b, 24);
+            uint dataLen = BitConverter.ToUInt32(b, 28);
+            if (descrVer < 48u || descrSize < 48u || descrSize > (uint)got ||
+                protoType != 3u || dataType != 2u || dataOff < 40u || dataLen < 512u ||
+                dataLen > (uint)(got - 8) || dataOff > (uint)(got - 8) - dataLen ||
+                dataLen > (uint)(b.Length - 8) || dataOff > (uint)(b.Length - 8) - dataLen) return null;
+            int At = 8 + (int)dataOff;
+            ushort rawK = BitConverter.ToUInt16(b, At + 1);
+            var log = new DriveLog
+            {
+                Celsius = rawK == 0 ? 0 : rawK - 273,
+                Spare = b[At + 3],
+                Warning = b[At],
+                Used = b[At + 5],
+                Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
+                Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
+                Hours = BitConverter.ToUInt64(b, At + 128)
+            };
+            bool hasCriticalWarning = (log.Warning & 0xC0) == 0 && (log.Warning & 0x0D) != 0;
+            return log.Hours > 0 || log.Written > 0 || hasCriticalWarning ? log : null;
         }
     }
 }

@@ -39,6 +39,7 @@ $refs = @(
     (Join-Path $fxDir "mscorlib.dll"),
     (Join-Path $fxDir "System.dll"),
     (Join-Path $fxDir "System.Core.dll"),
+    # Needed by legacy .NET 4.x csc.exe fallback (CS0012 IQueryAmbient); Roslyn elides it when unused
     (Join-Path $fxDir "System.Xaml.dll"),
     (Join-Path $wpfDir "PresentationFramework.dll"),
     (Join-Path $wpfDir "PresentationCore.dll"),
@@ -85,12 +86,12 @@ if ($dotnetRoots.Count -gt 0) {
                 if (Test-Path -LiteralPath $cand -PathType Leaf) {
                     $ver = [version]"0.0.0"
                     if ($_.Name -match '^(\d+\.\d+\.\d+)') { $ver = [version]$Matches[1] }
-                    [PSCustomObject]@{ Path = $cand; DotnetExe = $rootDotnet; Ver = $ver; IsStable = ($_.Name -notmatch '-'); Label = $_.Name }
+                    [PSCustomObject]@{ Path = $cand; DotnetExe = $rootDotnet; Ver = $ver; IsStable = ($_.Name -match '^\d+\.\d+\.\d+$'); Label = $_.Name }
                 }
             }
         }
     }
-    $best = $sdkDlls | Sort-Object Ver, IsStable, Label -Descending | Select-Object -First 1
+    $best = $sdkDlls | Sort-Object IsStable, Ver, Label -Descending | Select-Object -First 1
     if ($best) {
         $compilerMode = "roslyn-dotnet"
         $compilerExe  = $best.DotnetExe
@@ -218,7 +219,6 @@ using System.Runtime.Versioning;
     $rspArgs += @(
         "/nologo",
         "/nostdlib+",
-        "/noconfig",
         "/target:winexe",
         "/platform:x64",
         "/optimize+",
@@ -232,7 +232,7 @@ using System.Runtime.Versioning;
         "/resource:$resPath,ZeroHook.Properties.Resources.resources"
     )
     if ($compilerMode -ne "legacy-csc") {
-        $rspArgs += @("/langversion:7.3", "/deterministic+")
+        $rspArgs += @("/langversion:5", "/deterministic+")
     }
     foreach ($r in $refs) { $rspArgs += "/reference:$r" }
     $rspArgs += @($launcherCs, $nativeCs, $asmInfoPath)
@@ -245,9 +245,9 @@ using System.Runtime.Versioning;
     [System.IO.File]::WriteAllLines($rspPath, $rspLines, $utf8Bom)
 
     $cmdLine = if ($compilerMode -eq "roslyn-dotnet") {
-        "`"$roslynDll`" `"@$rspPath`""
+        "`"$roslynDll`" /noconfig `"@$rspPath`""
     } else {
-        "`"@$rspPath`""
+        "/noconfig `"@$rspPath`""
     }
 
     Write-Host "Building ZeroHook $displayVersion with $compilerTag ..."
@@ -274,6 +274,10 @@ using System.Runtime.Versioning;
 
     if ($exitCode -ne 0) {
         throw "Compiler ($compilerTag) failed (exit $exitCode):`n$stdOut`n$stdErr"
+    }
+    $compilerNotes = ((@($stdOut, $stdErr) | Where-Object { $_ -and $_.Trim() }) -join "`n").Trim()
+    if ($compilerNotes) {
+        Write-Warning "Compiler ($compilerTag) warnings:`n$compilerNotes"
     }
     if (-not (Test-Path -LiteralPath $stagedOut -PathType Leaf)) {
         throw "Compiler ($compilerTag) reported success but produced no output file."
