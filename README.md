@@ -14,6 +14,8 @@ No background app, no tray icon, 100% reversible.
 
 [Download](https://github.com/GS-ZeroHook/ZeroHook/releases/latest) · [Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [Features](#features) · [What It Blocks](#what-zerohook-blocks) · [Undo Everything](#undo-everything) · [Notes](#important-notes) · [Documentation](docs/ZeroHook-Documentation.pdf)
 
+**Only available on GitHub and in [RHI](https://github.com/RankFTW/RHI).**
+
 </div>
 
 ![A tour through ZeroHook's eight tabs: Bloat & Overlay Blocker, Tools, FPS & Latency Check, Live DLL Hooks, Interrupt Affinity, PC Health Check, Defender Exclusions and Windows Errors](assets/preview-tour.gif)
