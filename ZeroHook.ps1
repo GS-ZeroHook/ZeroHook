@@ -1375,8 +1375,12 @@ $LiveHookMap = @{
     "mfgunlocker.dll"                          = "MFGUnlocker"
     "rtxmfg.dll"                               = "MFGUnlocker"
     "rtx40mfgcore.dll"                         = "MFGUnlocker"
+    "mfgunlocker.asi"                          = "MFGUnlocker"
 
     "rtx-encore.dll"                           = "RTXEncore"
+    "rtx-encore.asi"                           = "RTXEncore"
+
+    "gyro4all.asi"                             = "Gyro4All"
 
     "sm86_backend.dll"                         = "DLSSGMod"
     "fg_kernels.dll"                           = "DLSSGMod"
@@ -1444,6 +1448,11 @@ $CollapsibleHookCategories = @(
     "DXVK",
     "ProxyHook",
     "MFGUnlocker",
+    "MFGUnlock",
+    "DLSSEnabler",
+    "ANR",
+    "Gyro4All",
+    "AntiDeadzone",
     "RTXEncore",
     "DLSSGMod",
     "LumaMod",
@@ -1557,6 +1566,10 @@ function Initialize-LiveHookDescriptions {
     "rtxmfg.dll"                               = "Universal MFG Unlocker / RTXMFG DLL"
     "rtx40mfgcore.dll"                         = "Legacy MFG Unlocker core DLL (RTX40MFG)"
     "rtx-encore.dll"                           = "RTX Encore DLL"
+    "rtx-encore.asi"                           = "RTX Encore, loaded as a plug-in"
+    "mfgunlocker.asi"                          = "Universal MFG Unlocker, loaded as a plug-in"
+    "gyro4all.asi"                             = "Gyro4All, loaded as a plug-in"
+    "_nvngx.dll"                               = "Shared proxy name (ANR, or NVIDIA's own DLSS loader)"
     "dxcompiler.dll"                           = "Microsoft's DirectX shader compiler DLL, often the game's own (MFG Unlocker also needs it for RTX Hair)"
     "dxil.dll"                                 = "Microsoft's DirectX shader validator DLL, often the game's own (MFG Unlocker also needs it for RTX Hair)"
     "sm86_backend.dll"                         = "20/30 FG Unlock (dlssg_sm86) backend DLL"
@@ -1621,9 +1634,9 @@ function Initialize-LiveHookDescriptions {
     "cfx_osd_hook.dll"                         = "Draws CapFrameX's overlay in DirectX games"
     "vklayer_scskiller.dll"                    = "SCSKiller's recorder for Vulkan games"
     "dxgi_dxvk.dll"                            = "DXVK (DirectX to Vulkan)"
-    "mfgunlocker.dll"                          = "MFG Unlocker"
-    "rtxmfg.dll"                               = "MFG Unlocker"
-    "rtx40mfgcore.dll"                         = "MFG Unlocker (legacy)"
+    "mfgunlocker.dll"                          = "Universal MFG Unlocker"
+    "rtxmfg.dll"                               = "Universal MFG Unlocker"
+    "rtx40mfgcore.dll"                         = "Universal MFG Unlocker (old version)"
     "rtx-encore.dll"                           = "RTX Encore"
     "dxcompiler.dll"                           = "DirectX shader compiler"
     "dxil.dll"                                 = "DirectX shader validator"
@@ -1663,7 +1676,7 @@ $NgxModelNames = [ordered]@{
 $ModFolderPattern = '(?i)[\\/]([^\\/]*(optiscaler|dlssg_sm|dlssg[-_]to[-_]fsr|dlss[-_ ]?enabler|reshade|mfgunlock|rtxmfg|hsf_|luma|reframework|ue4ss|ultraplus|red4ext|cyber_engine_tweaks)[^\\/]*|mods?)[\\/]'
 
 # Groups that are a specific mod, so a proxy file name (dxgi.dll, version.dll ...) in them is that mod
-$NamedModHookCategories = @("ReShade", "ReLimiter", "SpecialK", "OptiScaler", "DXVK", "MFGUnlocker", "DLSSGMod", "LumaMod", "FGBridge", "DLSS5Bridge", "RTXEncore", "BFIMod", "REFramework", "UE4SS", "UltraPlus", "RED4ext", "CET", "SCSKiller")
+$NamedModHookCategories = @("ReShade", "ReLimiter", "SpecialK", "OptiScaler", "DXVK", "MFGUnlocker", "MFGUnlock", "DLSSEnabler", "ANR", "Gyro4All", "AntiDeadzone", "DLSSGMod", "LumaMod", "FGBridge", "DLSS5Bridge", "RTXEncore", "BFIMod", "REFramework", "UE4SS", "UltraPlus", "RED4ext", "CET", "SCSKiller")
 
 function Get-LiveHookDllShortDescription {
     param([string]$ModuleName, [string]$FullDescription = "")
@@ -1942,6 +1955,17 @@ function Get-LiveHookDllDescription {
     if ($name -notin @("rtsshooks.dll", "rtsshooks64.dll", "rtssvklayer32.dll", "rtssvklayer64.dll") -and (Test-IsRtssModulePath $ModulePath)) {
         return "RivaTuner Statistics Server module from the RTSS folder (a renamed RTSSHooks64.dll if RTSS is set to use another name)"
     }
+    if ($name -match '\.addon(32|64)?$') {
+        $addon = switch -Regex ($name) {
+            '^renodx-mfgunlock' { "MFG Unlock"; break }
+            '^renodx-' { "RenoDX"; break }
+            '^hsf\.' { "HSF, frame generation"; break }
+            '^hdrbridge\.' { "HDR Bridge"; break }
+            '^bfipresenter\.' { "BFI Presenter"; break }
+            '^zzz_display_commander\.' { "Display Commander"; break }
+        }
+        return $(if ($addon) { "$addon (ReShade add-on)" } else { "ReShade add-on" })
+    }
     if ($name -match '^luma.*\.dll$') {
         return "Luma mod DLL (named per game by the mod)"
     }
@@ -2109,19 +2133,50 @@ function Initialize-LiveHookFeatures {
         Restart = "Restart the game after changing game-folder files."
     }
     MFGUnlocker = @{
-        Label   = "MFG Unlocker"
+        Label   = "Universal MFG Unlocker"
         Off     = "Remove or disable MFGUnlocker / RTXMFG files in the game or mod loader folder."
         Cost    = "Disables multi-frame-generation unlocker behavior."
         Restart = "Restart the game after changing files."
     }
+    # Another mod than Universal MFG Unlocker
+    MFGUnlock = @{
+        Label   = "MFG Unlock"
+        Off     = "Take its file (such as dxgi.dll or winmm.dll, or renodx-mfgunlock.addon64) out of the game's folder."
+        Cost    = "The frame generation it adds is gone."
+        Restart = "Restart the game after changing files."
+    }
+    DLSSEnabler = @{
+        Label   = "DLSS Enabler"
+        Off     = "Take its file (such as version.dll) out of the game's folder."
+        Cost    = "The frame generation it adds is gone."
+        Restart = "Restart the game after changing files."
+    }
+    ANR = @{
+        Label   = "ANR (Apex Neural Rendering)"
+        Off     = "Close the game and use the uninstaller that came with ANR."
+        Cost    = "Its upscaling, denoising and frame generation are gone."
+        Restart = "Restart the game after changing files."
+    }
+    Gyro4All = @{
+        Label   = "Gyro4All"
+        Off     = "Take its file (winmm.dll, version.dll or gyro4all.asi) out of the game's folder."
+        Cost    = "The controller's gyro no longer aims in this game."
+        Restart = "Restart the game after changing files."
+    }
+    AntiDeadzone = @{
+        Label   = "Anti-Deadzone"
+        Off     = "Take its file (such as xinput1_4.dll) out of the game's folder."
+        Cost    = "The controller's sticks have the game's own dead zone again."
+        Restart = "Restart the game after changing files."
+    }
     RTXEncore = @{
-        Label   = "RTX Encore / RTX Hair"
+        Label   = "RTX Encore"
         Off     = "Remove or disable RTX Encore files in the game or plugin folder."
         Cost    = "Disables RTX Encore or RTX Hair features."
         Restart = "Restart the game after changing files."
     }
     DLSSGMod = @{
-        Label   = "DLSSG Frame Gen Mod"
+        Label   = "DLSSG for SM86"
         Off     = "Remove or disable the DLSSG mod folder/files in the game directory."
         Cost    = "Disables DLSSG frame generation replacement kernels."
         Restart = "Restart the game after changing files."
@@ -2241,6 +2296,10 @@ function Initialize-LiveHookFeatures {
         Restart = "Rescan to confirm HistoricalCaptureEnabled registry state."
     }
 }
+    # Short: the name in a line with others (the FPS check's "In the game"), where the label is too long for it
+    foreach ($s in @(@("Steam", "Steam overlay"), @("Discord", "Discord overlay"), @("Epic", "Epic overlay"), @("EA", "EA overlay"), @("Ubisoft", "Ubisoft overlay"), @("GOG", "GOG overlay"),
+        @("Overwolf", "Overwolf"), @("OBS", "OBS / Streamlabs"), @("Medal", "Medal"), @("RTSS", "RTSS"), @("NVIDIA", "NVIDIA overlay"), @("AMD", "AMD overlay"), @("GenericOverlay", "FPS overlay"),
+        @("GpuTweak", "GPU Tweak III"), @("ControllerHook", "controller software"), @("SCSKiller", "SCSKiller"), @("LumaMod", "Luma"))) { $Script:LiveHookFeatures[$s[0]].Short = $s[1] }
 }
 
 function Ensure-LiveHookTables {
@@ -3726,7 +3785,7 @@ $DpcHistoryDir          = Join-Path $UserConfigDir "DpcHistory"
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.4.9"
+$AppVersion             = "1.5.0"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -3758,6 +3817,66 @@ $Script:PatchNotes = $null
 function Get-PatchNotes {
     if ($null -ne $Script:PatchNotes) { return $Script:PatchNotes }
     $Script:PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.5.0"
+        Date     = "January 2027"
+        Sections = [ordered]@{
+            "New" = @(
+                "Windows Errors - driver resets: when a game crashes or freezes right after the graphics driver was reset, its card now says so first, for example ""The graphics driver was reset 14 seconds before"". That is probably what ended the game, so look at the driver's entry from the same time.",
+                "Windows Errors - Cyberpunk 2077: when the game crashes, its card now has a row for RED4ext, the game's mod loader. It names the plugins RED4ext left out because they don't fit the game's version, so you know which ones to update.",
+                "Windows Errors - Special K: when it caught a crash itself, the card has a row that leads to the report it saved.",
+                "FPS & Latency Check - your last checks of a game: the chart now shows why its lines jump. A dashed line marks another graphics driver or frame generation setting, and after another frame generation setting the lines start anew, so 3x instead of 2x no longer looks like a gain. You can also switch it from FPS to Latency or Stutters. Marks for frame generation begin with your next checks.",
+                "What changed? - your FPS checks: if you kept checks of a game from different days, the list says whether the newest one ran slower, faster or about the same as the one before it. It only compares checks that are alike. Copy list leaves the names of these games out.",
+                "FPS & Latency Check - what was in the game: every check now notes which mods and overlays the game had loaded, and its versions of DLSS, FSR and XeSS. A comparison then says it, for example ""ReShade was loaded only in this check"" or ""DLSS was 310.5.3 in the baseline and 310.9.16 now"", and the chart of your last checks marks where something changed. ZeroHook looks once, right after the recording has ended, so it doesn't change what is measured, and not at all where it sees an anti-cheat.",
+                "FPS & Latency Check - Share picture: a new tick box, Show mods and upscalers, puts them on the picture. It's off until you tick it.",
+                "FPS & Latency Check - open somebody else's recording: Past checks has a link for it. An export from ZeroHook, a capture from CapFrameX, or a CSV file from PresentMon or NVIDIA FrameView opens like one of your own checks, with its FPS, lows, stutters and graph. Compare puts it beside one of your checks or a second file and says how far apart the two are. The file is only read, and nothing of it is kept.",
+                "Live DLL Hooks - installed, but not loaded: mods that are in the game's folder but don't run are listed too, in gray, with the reason when it's certain. For example that the game uses NVIDIA's own file from the driver, that the file is 32-bit and the game 64-bit, or that ReShade left the add-on out."
+            )
+            "Improved" = @(
+                "Live DLL Hooks - more mods by their names: RTX Encore, Universal MFG Unlocker, MFG Unlock, DLSSG for SM86, DLSS Enabler, ANR, Gyro4All and Anti-Deadzone, also when they were renamed to version.dll, winmm.dll or another Windows file name. When a game crashes in one of them, Windows Errors uses the same name.",
+                "Live DLL Hooks - ReShade's add-ons: add-ons such as RenoDX are now listed in ReShade's row. Until now most of them weren't shown at all.",
+                "Defender Exclusions - Check its settings, crashes: the window about one game now also says when Windows noted crashes or freezes of it in the last 7 days, with a link to Windows Errors.",
+                "Defender Exclusions - Check its settings, windowed games: it tells you when Windows' optimizations for windowed games are switched off for this game. A DirectX 10 or 11 game in a window or borderless can then have more delay.",
+                "Windows Errors - drives: it now shows when a built-in drive stopped answering and Windows had to reset it. A game or the whole PC can freeze for many seconds then. Drives that predict their own failure, and reads or writes that failed for good, are listed too.",
+                "PC Health Check and Disk Writes - NVMe SSDs: both say when a drive has noted errors that it couldn't correct. Disk Writes also says when it was too hot for an hour or more in its life.",
+                "FPS & Latency Check - comparisons: a note says when other programs took much more of the CPU or the graphics card in one of the two checks, when the CPU ran much slower, or when the screen had another resolution. Each of these can explain a difference by itself. Both checks have to be from this version or a newer one.",
+                "FPS & Latency Check - comparisons of two different days: a new link opens What changed?, which lists the updates, drivers and programs of the last 30 days.",
+                "FPS & Latency Check - full video memory: when a game's video memory was full for 10% of the check or more, the summary now says so and what helps, also when the game didn't stutter.",
+                "FPS & Latency Check - drivers: the bars on the tab and on the Share picture now go from the longest to the shortest. Before, they were in the order of each driver's total time, so a long bar could stand below a shorter one.",
+                "FPS & Latency Check - colors: they now go by what you can notice, after a good look at Microsoft's own limits and at values from many other PCs. A driver's longest pause is green under 0.25 ms (250 us), blue under 1 ms, amber up to 3 ms and red above that, the same for every driver. Healthy laptops no longer get a red timer on the desktop, and the 5 to 16% of one CPU that a graphics card takes in a game no longer counts as high. When one CPU really has a lot of drivers' work, the summary now says so and names the driver behind it.",
+                "FPS & Latency Check - hotkey: it now waits 3 seconds unless you choose Instant, so you can put your hands back on your mouse and keyboard. A short tick says right away that the keys were heard. If you have saved something in the hotkey window before, it stays as you chose.",
+                "Windows tweaks: the three about Windows Update (driver updates, early features, staying on your Windows release) have a group of their own at the end.",
+                "First tab: FPS Cost is a button now, to the left of Block Overlay Hooks Only. Before, it was a link beside the title.",
+                "Windows Errors: a crash in a file that had already been unloaded now says more for ReShade, its add-ons, Special K, overlays and AMD's driver, and what to do about it.",
+                "Copy, Save Report and Share System Scan hide more when a mod wrote something private into its log: other forms of Steam IDs, passwords, keys, Discord webhook links and addresses of servers.",
+                "Share System Scan notes how many reports Windows keeps about parts of it that didn't answer, such as the graphics card or a USB hub: only numbers and the date of the newest one.",
+                "ZeroHook starts faster: it looks for overlay files and services on the side while its window gets ready, so the first tab is complete about half a second sooner. The small words beside six tools, such as ""off"" or ""2 on"", appear a moment later.",
+                "FPS & Latency Check and Compare in my game - games with EA's anti-cheat, such as Battlefield 6: while it runs, Windows doesn't let any program record frame times or drivers, even as administrator. ZeroHook now says so right away. Before, it recorded for the whole time and then named the wrong reasons."
+            )
+            "Fixed" = @(
+                "PC Health Check: on PCs with AMD graphics, opening the tab could close ZeroHook now and then. AMD's driver file that ZeroHook asks for the FreeSync state ended the whole program. ZeroHook now lets a separate background process ask it, so ZeroHook itself stays open.",
+                "One damaged entry in Windows' list of installed programs could stop the whole check, and then nothing was found or blocked. ZeroHook leaves out that entry now and finds the rest.",
+                "An entry that names a folder in a roundabout way, such as C:\Program Files\App\.., made ZeroHook search all of Program Files as that app's folder. It goes by where a folder really leads now.",
+                "RivaTuner can load its overlay from a file with another name, set in one of its settings files. While ZeroHook was open, it only noticed a change in one of these files. Now it looks at all of them at every check.",
+                "MSI Center could come back at every sign-in although it was blocked: an update that MSI Center downloads by itself can leave a scheduled task behind (MSI Task Host - Push and a number), and that task starts its service again. ZeroHook now blocks this task too.",
+                "FPS & Latency Check: the PC latency was far too high when a game stopped reporting it during the check, which can happen in a menu, in a loading screen or when you switch DLSS frame generation off. Those frames don't count any more, and when too few are left, the report says so instead of showing a wrong figure.",
+                "Power plan - Compare in my game: in a game whose FPS change a lot by themselves, it said that no plan is really faster, although it couldn't know. On Intel CPUs it could then even offer the ZeroHook plan when that one was slower. Now it says that it can't tell and what helps: a calmer place in the game.",
+                "PC Health Check: ""max NVMe wear"" could say 0% for a worn NVMe SSD, because Windows doesn't pass that figure on. It now comes from the drive's own log, as in Disk Writes, so a worn-out SSD gets its warning.",
+                "Windows Errors - Copy and Save Report: at the end of a very long line from a mod's log, half of an ID or of a server's address could stay visible, because the line was shortened first. It's hidden before that now.",
+                "Windows Errors: when a game crashed soon after its start and was opened again at once, its card could show the ReShade, UE4SS or REFramework log of that second start as if it were the one that crashed. It now only shows the log of the start that crashed.",
+                "Save Report: after a crash of ZeroHook, the report could say that it was probably ended in Task Manager. It now names the crash and the file it happened in.",
+                "FPS & Latency Check: in a quiet scene, for example when you stand still, it could blame an FPS cap that isn't there, although the graphics card set the pace. It now tells the two apart.",
+                "FPS & Latency Check: when the graphics card itself took much longer for a frame, the report could blame its driver for the stutter. It now names the graphics card, and it also tells you when such stutters come at a fixed pace, for example every 5 seconds.",
+                "FPS & Latency Check: each start of a recording made the game hitch twice for a moment. One of the two is gone. The other comes with PresentMon's own start, so ZeroHook now switches the recording on first, while it still counts down, and measures only once the game has run calmly for a second.",
+                "FPS & Latency Check: without a game open, the timer could show a worst delay of about 0.5 ms and turn amber on a healthy PC. Windows' clock only runs at full speed while a program asks for it, so the result depended on which programs were open. The check now asks for it itself while it measures, as games do.",
+                "FPS & Latency Check: on a quiet PC, a stutter that came from the game's own work could be called Unknown, and the game's share of the CPU could be too low. ZeroHook missed work that was already going on when the recording began, or that still went on when it ended.",
+                "FPS & Latency Check, several runs: when each run had a long driver pause, but of a different driver, the summary still called them clean. And a run that you stopped just as it ended was thrown away. It counts now.",
+                "Live DLL Hooks called some mods ""Not identified"" when they had the name of a Windows file, although the file says what it is, and MFG Unlock was called ReShade, because it's built on ReShade's code.",
+                "Live DLL Hooks could call another file an ASI Loader when .asi plugins were in the same folder, and it called an ASI Loader without plugins ""Not identified"".",
+                "Games from the Xbox app: Live DLL Hooks missed mods that have the name of a Windows file, such as ReShade as dxgi.dll, and could miss the game's anti-cheat. In Defender Exclusions, they were missing from A game that is running now. Windows runs these games through a link, and ZeroHook now follows it."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.4.9"
         Date     = "December 2026"
@@ -8876,6 +8995,40 @@ namespace ZeroHook {
                 return path;
             }
         }
+
+        // Where a file of an Xbox app game really is. Windows runs such a game from its package's folder in Program Files\WindowsApps, and that
+        // folder is only a link to the game's own one (XboxGames\<game>\Content). Any other path comes back as it is, also that of a Store app
+        // that really lies there. No other folder of that name counts: into this one, nobody but Windows can put a link. What a package's
+        // folder leads to is kept for 30 seconds, because a watch asks for every file of the game every 2 seconds. A game on another drive has
+        // two links in a row (to <drive>\WindowsApps\<package>, and from there to its own folder); Windows starts it from Program Files all the same.
+        static string packages = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) + @"\WindowsApps\";
+        static readonly System.Collections.Generic.Dictionary<string, string> gameFolders = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static int gameFoldersSince;
+        public static string GameFile(string path) {
+            if (path == null) return null;
+            string file = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path.Substring(4) : path;
+            int end = file.StartsWith(packages, StringComparison.OrdinalIgnoreCase) ? file.IndexOf('\\', packages.Length) : -1;
+            // Only a plain name of a package: a program can write anything into its own list of files
+            if (end <= packages.Length || file[end - 1] == '.' || file.IndexOf('/', packages.Length, end - packages.Length) >= 0) return path;
+            string package = file.Substring(0, end), folder;
+            lock (gameFolders) {
+                if (unchecked((uint)(Environment.TickCount - gameFoldersSince)) >= 30000u) { gameFolders.Clear(); gameFoldersSince = Environment.TickCount; }
+                gameFolders.TryGetValue(package, out folder);
+            }
+            if (folder == null) {
+                folder = "";
+                try {
+                    if ((File.GetAttributes(package) & FileAttributes.ReparsePoint) != 0) {
+                        folder = ResolveFinalPath(package).TrimEnd('\\');
+                        // It couldn't be followed right now: asked again the next time
+                        if (folder.Equals(package, StringComparison.OrdinalIgnoreCase)) return path;
+                        if (folder.Length < 4 || folder[1] != ':' || (folder + "\\").IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0) folder = "";
+                    }
+                } catch { return path; }
+                lock (gameFolders) gameFolders[package] = folder;
+            }
+            return folder.Length == 0 ? path : folder + file.Substring(end);
+        }
     }
 }
 "@
@@ -8924,6 +9077,319 @@ namespace ZeroHook
         public int Files;
         public long Bytes;
         public string[] Programs = new string[0];
+    }
+
+    // Several mods use the same file names (version.dll, winmm.dll, dxgi.dll ...). Most of them say in their product name which one they
+    // are. For these few it takes a closer look at the file.
+    public static class ModFileNative
+    {
+        // What it is, a text that is in its file, and what lies beside the file (one of these files or folders). Neither is enough alone: two
+        // such mods can lie in one folder.
+        static readonly string[][] Signs = new string[][] {
+            new string[] { "DLSSGMod", "dlssg_sm86", "dlssg_sm86.ini", "dlssg_sm86" },
+            new string[] { "ANR", "anr.ini", "anr" },
+            new string[] { "bitfix", "bitfix", "bitfix" },
+            new string[] { "asi", ".asi", "*.asi", "scripts\\*.asi", "plugins\\*.asi" }
+        };
+        const int Most = 16 * 1024 * 1024;   // none of these mods is as big
+        static readonly Dictionary<string, string> texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // The version as Windows notes it when a program crashes: the four numbers. The text beside them is the maker's, "v1.2.3" or nothing
+        // at all. "" when the file can't be read.
+        public static string FixedVersion(string path)
+        {
+            try
+            {
+                System.Diagnostics.FileVersionInfo v = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                return v.FileMajorPart + "." + v.FileMinorPart + "." + v.FileBuildPart + "." + v.FilePrivatePart;
+            }
+            catch { return ""; }
+        }
+
+        // "" for a file that is none of them. "?" when only its text can tell and it hasn't been read yet: with readText it is read, once for
+        // each path, size and time. That has no place on the window's thread.
+        public static string Look(string path, bool readText)
+        {
+            try
+            {
+                System.Diagnostics.FileVersionInfo v = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                // MFG Unlock is built on ReShade's code and has its product name, description and file name. Only this line is its own.
+                if (("" + v.ProductVersion).IndexOf("MFG Unlock core", StringComparison.OrdinalIgnoreCase) >= 0) return "MFGUnlock";
+                if (("" + v.ProductName + v.FileDescription + v.OriginalFilename).Trim().Length > 0) return "";
+                // Any program can write a path into Windows' log, and most games' folders. ZeroHook has administrator rights: it follows no link
+                // to a share or to a place that is closed to others.
+                if (SecNative.HasUnsafeReparsePointInChain(path)) return "";
+                string folder = Path.GetDirectoryName(path), inside = null;
+                bool nvngx = Path.GetFileName(path).Equals("_nvngx.dll", StringComparison.OrdinalIgnoreCase);
+                foreach (string[] s in Signs)
+                {
+                    // ANR always has that name and the others never do. A mod's file can hold the name of another one that it looks for.
+                    if ((s[0] == "ANR") != nvngx) continue;
+                    bool there = false;
+                    for (int i = 2; i < s.Length && !there; i++) there = IsBeside(folder + "\\" + s[i]);
+                    if (!there) continue;
+                    if (inside == null) inside = TextsIn(path, readText);
+                    if (inside == "?") return "?";
+                    if (inside.Contains("|" + s[0] + "|")) return s[0];
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static bool IsBeside(string what)
+        {
+            if (what.IndexOf('*') < 0) return File.Exists(what) || Directory.Exists(what);
+            int cut = what.LastIndexOf('\\');
+            string list = what.Substring(0, cut);
+            return Directory.Exists(list) && !SecNative.IsUnsafeReparsePoint(list) && Directory.GetFiles(list, what.Substring(cut + 1)).Length > 0;
+        }
+
+        // Which of the texts are in the file: "|ANR|". "" for a big file.
+        static string TextsIn(string path, bool read)
+        {
+            FileInfo f = new FileInfo(path);
+            string key = path + "|" + f.LastWriteTimeUtc.Ticks + "|", found;
+            if (!read)
+            {
+                if (f.Length > Most) return "";
+                lock (texts) { return texts.TryGetValue(key + f.Length, out found) ? found : "?"; }
+            }
+            // Opened once: the size that is looked at is the size of what is read, whatever is put in its place meanwhile
+            byte[] all;
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (s.Length > Most) return "";
+                key += s.Length;
+                lock (texts) { if (texts.TryGetValue(key, out found)) return found; }
+                all = new byte[(int)s.Length];
+                int got = 0, more;
+                while (got < all.Length && (more = s.Read(all, got, all.Length - got)) > 0) got += more;
+            }
+            found = "|";
+            // An ASI Loader can have its text in two bytes for each letter
+            foreach (string[] s in Signs) if (Has(all, s[1], 1) || (s[0] == "asi" && Has(all, s[1], 2))) found += s[0] + "|";
+            lock (texts) { if (texts.Count >= 512) texts.Clear(); texts[key] = found; }
+            return found;
+        }
+
+        // step: how many bytes a letter has
+        static bool Has(byte[] all, string word, int step)
+        {
+            for (int i = 0; i <= all.Length - word.Length * step; i++)
+            {
+                int n = 0;
+                while (n < word.Length && all[i + n * step] == word[n] && (step == 1 || all[i + n * step + 1] == 0)) n++;
+                if (n == word.Length) return true;
+            }
+            return false;
+        }
+    }
+
+    // A file in a game's folder that can be a mod's, whether the game has loaded it or not
+    public sealed class BesideFile
+    {
+        public string Path = "";
+        public string Name = "";       // as seen from that folder: "scripts\x.asi"
+        public int Bits;               // 64 or 32
+        public DateTime CreatedUtc;
+        public bool InMain;            // in the game's main folder, while its .exe is in a folder below it
+        public string LeftOut = "";    // an add-on that ReShade didn't load, by ReShade's own words: limited, off, version, missing, left
+    }
+
+    // What lies in a game's folder, for the mods that the game hasn't loaded. For the background job only. No link is followed, as in ModFileNative.
+    public static class BesideNative
+    {
+        const long MostLog = 16 * 1024 * 1024;
+        const int MostFiles = 300, MostNames = 50000;   // far more than a game's folder has
+
+        // names: the file names that mods take. A file with another ending, such as dxgi.dll.disabled, was switched off by somebody.
+        public static BesideFile[] Look(string exe, string mainFolder, string[] names, string[] loaded, DateTime startedUtc)
+        {
+            List<BesideFile> found = new List<BesideFile>();
+            try
+            {
+                string folder = Path.GetDirectoryName(exe), main = ("" + mainFolder).TrimEnd('\\');
+                HashSet<string> known = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+                Take(found, folder, "", known, false);
+                Take(found, folder, "scripts\\", null, false);
+                Take(found, folder, "plugins\\", null, false);
+                if (main.Length > 3 && folder.StartsWith(main + "\\", StringComparison.OrdinalIgnoreCase) && IsOnlyPlace(exe, main)) Take(found, main, "", known, true);
+                HashSet<string> inGame = new HashSet<string>(loaded, StringComparer.OrdinalIgnoreCase);
+                foreach (BesideFile f in found)
+                {
+                    if (f.InMain || !IsAddon(f.Path) || inGame.Contains(f.Path)) continue;
+                    AskReShade(found, folder, Path.GetFileName(exe), startedUtc);
+                    break;
+                }
+            }
+            catch { }
+            return found.ToArray();
+        }
+
+        // A mod in the main folder lies wrong only when the game's .exe isn't there. This one can be a launcher or a helper of a game whose .exe is.
+        // Sure is an Unreal game (a small .exe in the main folder only starts it), and a main folder without any .exe.
+        static bool IsOnlyPlace(string exe, string main)
+        {
+            if (Path.GetFileName(exe).IndexOf("launcher", StringComparison.OrdinalIgnoreCase) >= 0 || SecNative.HasUnsafeReparsePointInChain(main)) return false;
+            string at = Path.GetDirectoryName(exe).ToLowerInvariant();
+            if (at.IndexOf("\\engine\\binaries\\", StringComparison.Ordinal) >= 0) return false;
+            if (at.EndsWith("\\binaries\\win64", StringComparison.Ordinal) || at.EndsWith("\\binaries\\wingdk", StringComparison.Ordinal) || at.EndsWith("\\binaries\\win32", StringComparison.Ordinal)) return true;
+            return Directory.GetFiles(main, "*.exe").Length == 0;
+        }
+
+        static bool IsAddon(string path)
+        {
+            string end = Path.GetExtension(path).ToLowerInvariant();
+            return end == ".addon" || end == ".addon64" || end == ".addon32";
+        }
+
+        // known: null takes only plug-ins
+        static void Take(List<BesideFile> found, string folder, string sub, HashSet<string> known, bool main)
+        {
+            string from = (folder + "\\" + sub).TrimEnd('\\');
+            if (SecNative.HasUnsafeReparsePointInChain(from) || !Directory.Exists(from)) return;
+            int names = 0;
+            foreach (string path in Directory.EnumerateFiles(from))
+            {
+                if (found.Count >= MostFiles || ++names > MostNames) return;
+                string name = Path.GetFileName(path);
+                if (!name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) && (known == null || (!known.Contains(name) && !IsAddon(name)))) continue;
+                try
+                {
+                    if (SecNative.IsUnsafeReparsePoint(path)) continue;
+                    BesideFile f = new BesideFile();
+                    f.Path = path; f.Name = sub + name; f.InMain = main; f.Bits = BitsOf(path); f.CreatedUtc = File.GetCreationTimeUtc(path);
+                    if (f.Bits != 0) found.Add(f);
+                }
+                catch { }
+            }
+        }
+
+        // From the file's header. 0: no program file for these two
+        static int BitsOf(string path)
+        {
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                byte[] b = new byte[64];
+                if (s.Read(b, 0, 64) < 64 || b[0] != 'M' || b[1] != 'Z') return 0;
+                int at = BitConverter.ToInt32(b, 60);
+                if (at < 64 || at > s.Length - 6) return 0;
+                s.Position = at;
+                if (s.Read(b, 0, 6) < 6 || b[0] != 'P' || b[1] != 'E' || b[2] != 0 || b[3] != 0) return 0;
+                int machine = BitConverter.ToUInt16(b, 4);
+                return machine == 0x8664 ? 64 : machine == 0x14c ? 32 : 0;
+            }
+        }
+
+        // Shared, because the game has them open, and only as far as they went then: a log can grow all the time. null: not there, a link, or too big
+        static StreamReader Open(string path, long most)
+        {
+            if (SecNative.IsUnsafeReparsePoint(path) || !File.Exists(path)) return null;
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (s.Length > most) return null;
+                byte[] all = new byte[(int)s.Length];
+                int got = 0, more;
+                while (got < all.Length && (more = s.Read(all, got, all.Length - got)) > 0) got += more;
+                return new StreamReader(new MemoryStream(all, 0, got), Encoding.UTF8);
+            }
+        }
+
+        // Why ReShade didn't load an add-on, by its log of this session and its settings. It loads its add-ons anew several times in a session, so the
+        // last round counts. A line that isn't word for word one of ReShade's says nothing, and neither does another session's log.
+        static void AskReShade(List<BesideFile> found, string folder, string exe, DateTime startedUtc)
+        {
+            string log = folder + "\\ReShade.log", line;
+            Dictionary<string, string> said = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            using (StreamReader r = Open(log, MostLog))
+            {
+                if (r == null || !IsThisSession(r.ReadLine(), exe, startedUtc, File.GetLastWriteTimeUtc(log))) return;
+                string now = null, thread = "", of;
+                while ((line = r.ReadLine()) != null)
+                {
+                    if (line.IndexOf("dd-on", StringComparison.Ordinal) < 0) continue;
+                    System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(line, @"^\d\d:\d\d:\d\d:\d\d\d \[ *(\d+)\] \| (?:ERROR|WARN |INFO ) \| (.+)$");
+                    if (!m.Success) continue;
+                    string by = m.Groups[1].Value, say = m.Groups[2].Value;
+                    int code = say.LastIndexOf("' with error code ", StringComparison.Ordinal);
+                    if (say.StartsWith("Searching for add-ons (", StringComparison.Ordinal)) { said.Clear(); now = null; }
+                    else if ((of = FileIn(say, "Loading add-on from '", "' ...")) != null) { said[of] = ""; now = of; thread = by; }
+                    else if ((of = FileIn(say, "Skipped loading add-on from '", "' because this build of ReShade has only limited add-on functionality.")) != null) said[of] = "limited";
+                    else if ((of = FileIn(say, "Failed to load add-on from '", "' because initialization was not successful!")) != null ||
+                        (of = FileIn(say, "No add-on was registered by '", "'. Unloading again ...")) != null) LeftOut(said, of, "left");
+                    else if (code > 0 && (of = FileIn(say.Substring(0, code + 1), "Failed to load add-on from '", "'")) != null)
+                        LeftOut(said, of, say.Substring(code) == "' with error code 126!" ? "missing" : "left");
+                    else if (now == null || by != thread) continue;
+                    else if (say == "> Add-on failed to initialize or is disabled. Skipped.") LeftOut(said, now, "left");
+                    else if (say.StartsWith("Failed to register add-on, because the requested API version (", StringComparison.Ordinal) && say.EndsWith(")!", StringComparison.Ordinal)) said[now] = "version";
+                    else if (say.StartsWith("Registered add-on \"", StringComparison.Ordinal)) said[now] = "loaded";
+                }
+            }
+            HashSet<string> off = SwitchedOff(folder + "\\ReShade.ini");
+            foreach (BesideFile f in found)
+            {
+                string why;
+                if (f.InMain || !IsAddon(f.Path)) continue;
+                if (!said.TryGetValue(f.Path, out why)) why = "";
+                if (why == "loaded") continue;
+                // ReShade passes one that is switched off without a word, or with the same line as one that failed
+                f.LeftOut = (why == "" || why == "left") && off.Contains(Path.GetFileName(f.Path)) ? "off" : why;
+            }
+        }
+
+        // The reason comes before the line that says it wasn't loaded
+        static void LeftOut(Dictionary<string, string> said, string file, string why)
+        {
+            string had;
+            if (!said.TryGetValue(file, out had) || had != "version") said[file] = why;
+        }
+
+        // The file between these two texts, null for another line
+        static string FileIn(string say, string before, string after)
+        {
+            if (say.Length <= before.Length + after.Length || !say.StartsWith(before, StringComparison.Ordinal) || !say.EndsWith(after, StringComparison.Ordinal)) return null;
+            string file = say.Substring(before.Length, say.Length - before.Length - after.Length);
+            try { return Path.GetFullPath(file); } catch { return null; }
+        }
+
+        // The log starts with the time of the day and the program it runs in
+        static bool IsThisSession(string first, string exe, DateTime startedUtc, DateTime writtenUtc)
+        {
+            if (first == null || first.Length > 2000) return false;   // two paths; a made-up line of megabytes would keep the search below busy for hours
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(first,
+                @"^([01]\d|2[0-3]):([0-5]\d):([0-5]\d):\d\d\d \[ *\d+\] \| INFO  \| Initializing crosire's ReShade version '[^']+' \((?:32|64)-bit\) loaded from '.+' into '(.+)' \(0x[0-9A-Fa-f]+\)");
+            if (!m.Success || !string.Equals(Path.GetFileName(m.Groups[4].Value), exe, StringComparison.OrdinalIgnoreCase) || writtenUtc < startedUtc.AddMinutes(-1)) return false;
+            TimeSpan at = new TimeSpan(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value));
+            double off = Math.Abs((at - startedUtc.ToLocalTime().TimeOfDay).TotalMinutes);
+            return Math.Min(off, 1440 - off) <= 3;
+        }
+
+        // The add-ons that somebody unticked in ReShade: "Name@file.addon64". Its own two have no file.
+        static HashSet<string> SwitchedOff(string ini)
+        {
+            HashSet<string> off = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (StreamReader r = Open(ini, 1024 * 1024))
+                {
+                    string line; bool addon = false;
+                    while (r != null && (line = r.ReadLine()) != null)
+                    {
+                        if (line.StartsWith("[", StringComparison.Ordinal)) addon = line.Trim().Equals("[ADDON]", StringComparison.OrdinalIgnoreCase);
+                        if (!addon || !line.StartsWith("DisabledAddons=", StringComparison.OrdinalIgnoreCase)) continue;
+                        // Two commas are one that belongs to a name
+                        foreach (string one in line.Substring(15).Replace(",,", "\n").Split(','))
+                        {
+                            int at = one.IndexOf('@');
+                            if (at >= 0) off.Add(one.Substring(at + 1).Replace('\n', ',').Trim());
+                        }
+                    }
+                }
+            }
+            catch { }
+            return off;
+        }
     }
 
     public static class SecNative
@@ -9216,7 +9682,7 @@ namespace ZeroHook
             return @"\\?\" + fullPath;
         }
 
-        static string GetFinalPathClean(SafeFileHandle handle)
+        internal static string GetFinalPathClean(SafeFileHandle handle)
         {
             return GetFinalPathClean(handle, new StringBuilder(1024));
         }
@@ -10644,8 +11110,1121 @@ namespace ZeroHook
         }
     }
 }
+
+namespace ZeroHook
+{
+    using System.Collections;
+    using System.Diagnostics;
+    using System.ServiceProcess;
+    using System.Text.RegularExpressions;
+    using System.Threading;
+    using Microsoft.Win32;
+
+    // One entry of the PC's list of installed programs
+    public sealed class InstalledProgram
+    {
+        public string SubKeyName { get; set; }
+        public string DisplayName { get; set; }
+        public string DisplayVersion { get; set; }
+        public string Publisher { get; set; }
+        public string InstallLocation { get; set; }
+        public string DisplayIcon { get; set; }
+        public string UninstallString { get; set; }
+    }
+
+    public sealed class ServiceEntry
+    {
+        public string Name;
+        public string DisplayName;
+        public string Status;
+    }
+
+    // The folder of a launcher or an overlay tool that was found outside the default paths
+    public sealed class AppFolder
+    {
+        public string Group { get; set; }
+        public string Path { get; set; }
+        public string PathLower { get; set; }
+        public string Source { get; set; }
+    }
+
+    // What the search has to say in ZeroHook's log, in the order it happened: a line (Message), something that couldn't be read
+    // (Context, Target, Error), a drive that isn't there (Drive), or a list that wasn't handed in (Missing)
+    public sealed class SearchNote
+    {
+        public string Message;
+        public string Context;
+        public string Target;
+        public Exception Error;
+        public string Drive;
+        public string Missing;
+    }
+
+    // The search for overlay DLLs: which folders belong to launchers and overlay tools, and the walk through them. It only reads.
+    // ZeroHook.ps1 hands in the lists and the rules that it needs elsewhere too (New-OverlaySearch), keeps what was found, and
+    // looks itself at what is blocked. The first check of the start gets its answer from a thread of its own (Start).
+    public sealed class OverlaySearch
+    {
+        // --- Handed in ---
+        public Hashtable[] Sources;             // $AppFolderSources
+        public string[] BasePaths;              // the default folders
+        public string[] LayerKeys;              // where Vulkan layers are registered
+        public string UserRoot;                 // the registry of the account ZeroHook works for
+        public string[] Names;                  // the files to look for
+        public HashSet<string> SkipNames;       // names of folders that never hold a DLL
+        public string LeftOutPattern;           // folders the search never goes into, such as game libraries
+        public string[] MoreBroadFolders;       // another account's folders that are too broad to search
+        public Func<string, bool> AccountPath;  // set when the account can't be trusted with paths: whether one that its registry names may be used
+        public bool AsSystem;                   // programs of every session count, not only those of ZeroHook's own
+        public bool Debug;
+        public InstalledProgram[] Programs;     // read here when nobody hands them in
+
+        // --- Found ---
+        public AppFolder[] AppFolders;          // the longest path first, so that the most specific folder decides
+        public HashSet<string> LeftOutFolders;  // subfolders of these apps that are never searched
+        public string[] RtssFolders;
+        public string RtssSign;                 // changes with everything FindRenamedHooks goes by
+        public string[] HookCandidates;         // RTSS hooks under another name, before the rule for files ZeroHook may change
+        public string SteamRoot;
+        public HashSet<string> Shallow;         // folders of which only their own files are looked at
+        public string[] SearchPaths;
+        public readonly List<FileInfo> Files = new List<FileInfo>();
+        public readonly HashSet<string> Seen = Set();
+        public int Skipped;                     // folders that couldn't be read
+        public ServiceEntry[] Services;
+
+        const string RtssGroup = "RTSS / RIVATUNER";
+        static readonly string[] UninstallKeys = new string[]
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        };
+        readonly Dictionary<string, bool> drives = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        List<SearchNote> notes = new List<SearchNote>();
+        List<string> paths = new List<string>();
+        HashSet<string> pathsSeen = Set();
+        Regex leftOut;
+
+        static HashSet<string> Set() { return new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+        // As PowerShell's -match: the case doesn't matter, by the rules of the user's language
+        static Regex Rx(string pattern) { return new Regex(pattern, RegexOptions.IgnoreCase); }
+        // As PowerShell's -ieq
+        static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.InvariantCultureIgnoreCase); }
+        static bool Starts(string text, string with) { return text.StartsWith(with, StringComparison.OrdinalIgnoreCase); }
+        static bool Within(string path, string folder) { return Same(path, folder) || Starts(path, folder + "\\"); }
+
+        readonly HashSet<string> missing = Set();
+
+        // A list that wasn't handed in counts as an empty one. What only it names isn't found then, which looks as if there were nothing: the log says it
+        T[] Have<T>(T[] list, string name) where T : class
+        {
+            T[] all = list == null ? new T[0] : Array.FindAll(list, delegate(T x) { return x != null; });
+            if (all.Length == 0) Lacks(name);
+            return all;
+        }
+
+        void Lacks(string name) { if (missing.Add(name)) notes.Add(new SearchNote { Missing = name }); }
+        void Say(string text) { notes.Add(new SearchNote { Message = text }); }
+        void NotRead(string context, string target, Exception e) { notes.Add(new SearchNote { Context = context, Target = target, Error = e }); }
+
+        // What has to be said since the last call
+        public SearchNote[] TakeNotes()
+        {
+            SearchNote[] all = notes.ToArray();
+            notes.Clear();
+            return all;
+        }
+
+        // ---- Paths. The same rules as Normalize-StorePath, Test-IsReparsePoint and Test-PathHasReparsePoint, which the rest of
+        // ZeroHook.ps1 needs without this helper (a suite compares them).
+
+        // Cleans up a path from the registry or a list. "" for a share, for anything without a drive letter, and on a drive that isn't there
+        public string Clean(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            string p = path.Trim().Trim('"').Replace('/', '\\');
+            if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) p = p.Substring(4);
+            if (p.Length < 3 || !IsDriveLetter(p[0]) || p[1] != ':' || p[2] != '\\') return "";
+            StringBuilder b = new StringBuilder(p.Length);
+            foreach (char c in p) if (c != '\\' || b.Length == 0 || b[b.Length - 1] != '\\') b.Append(c);
+            while (b.Length > 3 && b[b.Length - 1] == '\\') b.Length--;
+            p = b.ToString();
+            return DriveThere(p) ? p : "";
+        }
+
+        static bool IsDriveLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+        bool DriveThere(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length < 2 || path[1] != ':' || !IsDriveLetter(path[0])) return true;
+            string letter = path.Substring(0, 1).ToUpperInvariant();
+            bool there;
+            if (drives.TryGetValue(letter, out there)) return there;
+            there = Directory.Exists(letter + @":\");
+            drives[letter] = there;
+            if (!there) notes.Add(new SearchNote { Drive = letter });
+            return there;
+        }
+
+        // Whether a folder is there. One that isn't is remembered (see Changed)
+        bool There(string folder)
+        {
+            if (Directory.Exists(folder)) return true;
+            absent.Add(folder);
+            return false;
+        }
+
+        static bool IsLink(string path)
+        {
+            try { return SecNative.IsUnsafeReparsePoint(path); } catch { return true; }
+        }
+
+        // Every folder on the way as it is written, so also a link that ".." leaves again
+        static bool HasLink(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                for (string at = path.TrimEnd('\\'); !string.IsNullOrEmpty(at) && at.Length > 3; at = Path.GetDirectoryName(at)) if (IsLink(at)) return true;
+                return false;
+            }
+            catch { return true; }
+        }
+
+        static readonly Regex InProfiles = Rx(@"^[A-Za-z]:\\Users\\");
+
+        bool IsLeftOut(string path)
+        {
+            if (leftOut == null)
+            {
+                if (string.IsNullOrEmpty(LeftOutPattern)) Lacks("ExcludedPathRegex");
+                leftOut = new Regex(LeftOutPattern ?? "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+            return leftOut.IsMatch(path);
+        }
+
+        static readonly Regex InstallerCache = Rx(@"\\(Package Cache|Installer|Temp)(\\|$)");
+
+        // False for folders that must never become a search root: drive roots, Windows, the top of Program Files, ProgramData or
+        // the user profile, installer caches, and game libraries
+        public bool IsUsable(string path)
+        {
+            string p = Clean(path);
+            if (p.Length <= 3 || !Path.IsPathRooted(p)) return false;
+            if (!There(p) || IsLink(p)) return false;
+            if (InProfiles.IsMatch(p) && HasLink(p)) return false;
+            // The rest by where it leads: "C:\Program Files\App\.." and "C:\PROGRA~1" are Program Files too
+            p = Path.GetFullPath(p).TrimEnd('\\');
+            if (p.Length <= 3 || (InProfiles.IsMatch(p) && HasLink(p))) return false;
+            if (IsLeftOut(p + "\\") || InstallerCache.IsMatch(p)) return false;
+            if (Directory.Exists(p + @"\steamapps") || File.Exists(p + @"\steamapps")) return false;
+            string windows = Clean(Environment.GetEnvironmentVariable("SystemRoot"));
+            if (windows.Length > 0 && Within(p, windows)) return false;
+            string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+            List<string> broad = new List<string>();
+            foreach (string name in new string[] { "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PUBLIC" }) broad.Add(Environment.GetEnvironmentVariable(name));
+            broad.Add(Environment.GetEnvironmentVariable("LOCALAPPDATA") + @"\Programs");
+            if (!string.IsNullOrEmpty(profile)) broad.Add(Path.GetDirectoryName(profile));
+            // Working for another account or from SYSTEM (see WHOSE ACCOUNT): its folders are as broad as the running account's
+            if (MoreBroadFolders != null) broad.AddRange(MoreBroadFolders);
+            foreach (string b in broad)
+            {
+                string n = Clean(b);
+                // The folder itself, or a folder above it, is too broad to search
+                if (n.Length > 0 && Within(n, p)) return false;
+            }
+            return true;
+        }
+
+        // ---- The registry ----
+
+        // A key by PowerShell's name for it (HKLM:\, HKCU:\ or HKU:\), for reading. null when it isn't there
+        static RegistryKey Open(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            if (Starts(path, @"HKLM:\")) return Registry.LocalMachine.OpenSubKey(path.Substring(6), false);
+            if (Starts(path, @"HKCU:\")) return Registry.CurrentUser.OpenSubKey(path.Substring(6), false);
+            if (Starts(path, @"HKU:\")) return Registry.Users.OpenSubKey(path.Substring(5), false);
+            return null;
+        }
+
+        // A value as text, as PowerShell's [string] makes it: the parts of a list with a space between them
+        static string Text(object value)
+        {
+            if (value == null) return "";
+            string s = value as string;
+            if (s != null) return s;
+            IEnumerable list = value as IEnumerable;
+            if (list == null) return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+            StringBuilder b = new StringBuilder();
+            foreach (object o in list) b.Append(b.Length > 0 ? " " : "").Append(Text(o));
+            return b.ToString();
+        }
+
+        // The first of these values that holds any text, "" when none does. "(default)" is the key's own value
+        static string FirstText(string path, params object[] names)
+        {
+            foreach (object name in names)
+            {
+                try
+                {
+                    using (RegistryKey k = Open(path))
+                    {
+                        if (k == null) return "";
+                        string n = (string)name;
+                        string text = Text(k.GetValue(n == "(default)" ? "" : n, null));
+                        if (!string.IsNullOrWhiteSpace(text)) return text;
+                    }
+                }
+                catch { }
+            }
+            return "";
+        }
+
+        // The programs of the PC's own list, in both of its places
+        public static InstalledProgram[] ListPrograms()
+        {
+            List<InstalledProgram> list = new List<InstalledProgram>();
+            foreach (string sub in UninstallKeys)
+            {
+                try
+                {
+                    using (RegistryKey root = Registry.LocalMachine.OpenSubKey(sub, false))
+                    {
+                        if (root == null) continue;
+                        foreach (string name in root.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using (RegistryKey k = root.OpenSubKey(name, false))
+                                {
+                                    if (k == null) continue;
+                                    list.Add(new InstalledProgram
+                                    {
+                                        SubKeyName = name,
+                                        DisplayName = Text(k.GetValue("DisplayName", "")),
+                                        DisplayVersion = Text(k.GetValue("DisplayVersion", "")),
+                                        Publisher = Text(k.GetValue("Publisher", "")),
+                                        InstallLocation = Text(k.GetValue("InstallLocation", "")),
+                                        DisplayIcon = Text(k.GetValue("DisplayIcon", "")),
+                                        UninstallString = Text(k.GetValue("UninstallString", ""))
+                                    });
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return list.ToArray();
+        }
+
+        // ---- App folders outside the default paths ----
+
+        static readonly Regex ExeAtStart = Rx(@"^([a-z]:\\.+?\.exe)");
+        static readonly Regex ExeAtEnd = Rx(@"\.exe$");
+        static readonly Regex JsonAtEnd = Rx(@"\.json$");
+
+        sealed class Place { public string Name; public string Folder; }
+
+        void AddInstallFolder(List<Place> found, Regex wanted, string name, string folder, string icon, string uninstall, bool fromAccount)
+        {
+            if (string.IsNullOrWhiteSpace(name) || !wanted.IsMatch(name)) return;
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                folder = null;
+                foreach (string v in new string[] { icon, uninstall })
+                {
+                    if (string.IsNullOrWhiteSpace(v)) continue;
+                    Match m = ExeAtStart.Match(v.Split(',')[0].Trim().Trim('"'));
+                    if (m.Success) { folder = Path.GetDirectoryName(m.Groups[1].Value); break; }
+                }
+            }
+            if (string.IsNullOrEmpty(folder)) return;
+            if (fromAccount)
+            {
+                if (AccountPath != null && !AccountPath(folder))
+                {
+                    Say("Left out an install folder the account's registry names: '" + name + "' -> " + folder);
+                    return;
+                }
+                if (HasLink(folder)) return;
+            }
+            found.Add(new Place { Name = name, Folder = folder });
+        }
+
+        // Install folders from uninstall entries (both registry views, machine and user) whose name matches one of the sources
+        List<Place> InstallFolders()
+        {
+            List<Place> found = new List<Place>();
+            StringBuilder any = new StringBuilder();
+            foreach (Hashtable s in Sources)
+            {
+                string u = (string)s["Uninstall"];
+                if (!string.IsNullOrEmpty(u)) any.Append(any.Length > 0 ? "|" : "").Append("(?:").Append(u).Append(')');
+            }
+            if (any.Length == 0) return found;
+            Regex wanted = new Regex(any.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (Programs == null) Programs = ListPrograms();
+            foreach (InstalledProgram p in Programs)
+            {
+                if (p == null) continue;
+                try { AddInstallFolder(found, wanted, p.DisplayName, p.InstallLocation, p.DisplayIcon, p.UninstallString, false); }
+                catch (Exception e) { NotRead("Read uninstall entry", p.SubKeyName, e); }
+            }
+            foreach (string sub in UninstallKeys)
+            {
+                string at = UserRoot + "\\" + sub;
+                try
+                {
+                    using (RegistryKey root = Open(at))
+                    {
+                        if (root == null) continue;
+                        foreach (string name in root.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using (RegistryKey k = root.OpenSubKey(name, false))
+                                {
+                                    if (k == null) continue;
+                                    AddInstallFolder(found, wanted, Text(k.GetValue("DisplayName", "")), Text(k.GetValue("InstallLocation", "")),
+                                        Text(k.GetValue("DisplayIcon", "")), Text(k.GetValue("UninstallString", "")), true);
+                                }
+                            }
+                            catch (Exception e) { NotRead("Read uninstall entry", at + "\\" + name, e); }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return found;
+        }
+
+        // The manifests of the registered Vulkan layers
+        List<string> LayerFiles()
+        {
+            List<string> files = new List<string>();
+            foreach (string key in Have(LayerKeys, "VulkanKeys"))
+            {
+                try
+                {
+                    using (RegistryKey k = Open(key))
+                    {
+                        if (k == null) continue;
+                        bool ofAccount = !Starts(key, @"HKLM:\");
+                        foreach (string name in k.GetValueNames())
+                        {
+                            if (!JsonAtEnd.IsMatch(name)) continue;
+                            if (ofAccount && ((AccountPath != null && !AccountPath(name)) || HasLink(name))) continue;
+                            files.Add(name);
+                        }
+                    }
+                }
+                catch (Exception e) { NotRead("Read Vulkan layers for app folders", key, e); }
+            }
+            return files;
+        }
+
+        // The running programs with one of these names, all from one look at the list of processes. The lowest process ID first
+        static Dictionary<string, List<Process>> Running(HashSet<string> names, List<Process> all)
+        {
+            Dictionary<string, List<Process>> byName = new Dictionary<string, List<Process>>(StringComparer.OrdinalIgnoreCase);
+            if (names.Count == 0) return byName;
+            all.AddRange(Process.GetProcesses());
+            all.Sort(delegate(Process a, Process b) { return a.Id.CompareTo(b.Id); });
+            foreach (Process p in all)
+            {
+                string name;
+                try { name = p.ProcessName; } catch { continue; }
+                if (!names.Contains(name)) continue;
+                List<Process> list;
+                if (!byName.TryGetValue(name, out list)) { list = new List<Process>(); byName[name] = list; }
+                list.Add(p);
+            }
+            return byName;
+        }
+
+        static int SessionOf(Process p) { try { return p.SessionId; } catch { return -1; } }
+        static string FileOf(Process p) { try { return p.MainModule.FileName; } catch { return ""; } }
+
+        // Fills AppFolders and LeftOutFolders
+        public void FindAppFolders()
+        {
+            Sources = Have(Sources, "AppFolderSources");
+            List<AppFolder> found = new List<AppFolder>();
+            HashSet<string> seen = Set();
+            LeftOutFolders = Set();
+            List<Place> installed = InstallFolders();
+            List<string> layers = LayerFiles();
+            HashSet<string> wanted = Set();
+            foreach (Hashtable s in Sources) if (s["Processes"] != null) foreach (object name in ((Hashtable)s["Processes"]).Keys) wanted.Add((string)name);
+            List<Process> all = new List<Process>();
+            try
+            {
+                Dictionary<string, List<Process>> running = Running(wanted, all);
+                int mySession;
+                using (Process me = Process.GetCurrentProcess()) mySession = SessionOf(me);
+                foreach (Hashtable s in Sources)
+                {
+                    List<Place> candidates = new List<Place>();
+                    if (!string.IsNullOrEmpty((string)s["Uninstall"]))
+                    {
+                        Regex rx = Rx((string)s["Uninstall"]);
+                        foreach (Place p in installed) if (rx.IsMatch(p.Name)) candidates.Add(new Place { Folder = p.Folder, Name = "uninstall entry '" + p.Name + "'" });
+                    }
+                    if (s["Processes"] != null) AddRunning(candidates, (Hashtable)s["Processes"], running, mySession);
+                    if (!string.IsNullOrEmpty((string)s["Layer"])) AddLayers(candidates, Rx((string)s["Layer"]), (string)s["LayerRootMarker"], layers);
+                    foreach (object o in Items(s["Registry"]))
+                    {
+                        Hashtable reg = (Hashtable)o;
+                        string key = (string)reg["Path"];
+                        string val = FirstText(key, Items(reg["Names"]));
+                        if (val.Length == 0) continue;
+                        try
+                        {
+                            val = val.Trim().Trim('"');
+                            // Some values hold the exe path rather than the folder
+                            if (ExeAtEnd.IsMatch(val)) val = Path.GetDirectoryName(val);
+                            candidates.Add(new Place { Folder = val, Name = "registry " + key });
+                        }
+                        catch (Exception e) { NotRead("Read an app's folder from the registry", key, e); }
+                    }
+                    foreach (Place c in candidates)
+                    {
+                        // Each entry is looked at on its own: one that can't be read is left out, and never stops the whole search
+                        try
+                        {
+                            string root = Clean(c.Folder);
+                            if (!IsUsable(root)) continue;
+                            List<string> folders = new List<string>();
+                            foreach (object sub in Items(s["SubFolders"])) if (There(root + "\\" + (string)sub)) folders.Add(root + "\\" + (string)sub);
+                            if (folders.Count == 0) folders.Add(root);
+                            foreach (string f in folders)
+                            {
+                                if (seen.Add(f)) found.Add(new AppFolder { Group = (string)s["Group"], Path = f, PathLower = f.ToLowerInvariant() + "\\", Source = c.Name });
+                                foreach (object ex in Items(s["ExcludeSubFolders"])) LeftOutFolders.Add(f + "\\" + (string)ex);
+                            }
+                        }
+                        catch (Exception e) { NotRead("Check an app's folder", c.Folder, e); }
+                    }
+                }
+            }
+            finally { foreach (Process p in all) p.Dispose(); }
+            // The default folders of apps with excluded subfolders get the same exclusions
+            foreach (Hashtable s in Sources)
+            {
+                foreach (object d in Items(s["DefaultFolders"]))
+                {
+                    string f = Clean((string)d);
+                    if (f.Length > 0) foreach (object ex in Items(s["ExcludeSubFolders"])) LeftOutFolders.Add(f + "\\" + (string)ex);
+                }
+            }
+            AppFolders = ByLength(found, true).ToArray();
+        }
+
+        // A table's list, or the one thing that stands there without a list around it
+        static object[] Items(object value)
+        {
+            if (value == null) return new object[0];
+            object[] list = value as object[];
+            return list ?? new object[] { value };
+        }
+
+        // Sorted by the length of the path; folders of the same length keep their order
+        static List<AppFolder> ByLength(IEnumerable<AppFolder> folders, bool longestFirst)
+        {
+            List<AppFolder> sorted = new List<AppFolder>();
+            foreach (AppFolder f in folders)
+            {
+                int at = sorted.Count;
+                while (at > 0 && (longestFirst ? sorted[at - 1].Path.Length < f.Path.Length : sorted[at - 1].Path.Length > f.Path.Length)) at--;
+                sorted.Insert(at, f);
+            }
+            return sorted;
+        }
+
+        // The number says how many folders to go up from the program's file
+        void AddRunning(List<Place> candidates, Hashtable names, Dictionary<string, List<Process>> running, int mySession)
+        {
+            foreach (DictionaryEntry e in names)
+            {
+                List<Process> list;
+                if (!running.TryGetValue((string)e.Key, out list)) continue;
+                foreach (Process p in list)
+                {
+                    if (!AsSystem && mySession >= 0)
+                    {
+                        int session = SessionOf(p);
+                        if (session >= 0 && session != mySession) continue;
+                    }
+                    string file = FileOf(p);
+                    if (string.IsNullOrEmpty(file) || file.StartsWith("\\\\", StringComparison.Ordinal) || HasLink(file)) continue;
+                    string dir = Path.GetDirectoryName(file);
+                    for (int i = 0; i < (int)e.Value && !string.IsNullOrEmpty(dir); i++) dir = Path.GetDirectoryName(dir);
+                    if (string.IsNullOrEmpty(dir)) continue;
+                    if (AccountPath != null && !AdminOwned(dir) && !AccountPath(dir)) continue;
+                    candidates.Add(new Place { Folder = dir, Name = "running process " + (string)e.Key });
+                }
+            }
+        }
+
+        // Whether only administrators can change a file or folder. A field, so that a suite can say it of folders of its own
+        static readonly Func<string, bool> OnlyAdmins = SecNative.TestPathAdminOwnedOnly;
+
+        static bool AdminOwned(string path)
+        {
+            try { return OnlyAdmins(path); } catch { return false; }
+        }
+
+        void AddLayers(List<Place> candidates, Regex wanted, string rootMarker, List<string> layers)
+        {
+            foreach (string file in layers)
+            {
+                if (!wanted.IsMatch(file)) continue;
+                try
+                {
+                    string dir = Path.GetDirectoryName(file);
+                    // A layer can stay registered on a drive that is gone: an unplugged disk, or another letter since Windows was
+                    // set up again
+                    if (string.IsNullOrEmpty(dir) || !DriveThere(dir)) continue;
+                    if (!string.IsNullOrEmpty(rootMarker))
+                    {
+                        string parent = Path.GetDirectoryName(dir);
+                        if (!string.IsNullOrEmpty(parent) && !File.Exists(Path.Combine(dir, rootMarker)))
+                        {
+                            if (File.Exists(Path.Combine(parent, rootMarker))) dir = parent; else absent.Add(Path.Combine(parent, rootMarker));
+                        }
+                    }
+                    candidates.Add(new Place { Folder = dir, Name = "Vulkan layer manifest" });
+                }
+                catch (Exception e) { NotRead("Read a Vulkan layer's folder", file, e); }
+            }
+        }
+
+        // ---- RivaTuner Statistics Server ----
+
+        // Fills RtssFolders (the default paths, then the ones among the app folders) and RtssSign
+        public void FindRtss(AppFolder[] appFolders)
+        {
+            List<string> all = new List<string>();
+            all.Add(Environment.GetEnvironmentVariable("ProgramFiles(x86)") + @"\RivaTuner Statistics Server");
+            all.Add(Environment.GetEnvironmentVariable("ProgramFiles") + @"\RivaTuner Statistics Server");
+            if (appFolders != null) foreach (AppFolder a in appFolders) if (a != null && Same(a.Group, RtssGroup)) all.Add(a.Path);
+            List<string> folders = new List<string>();
+            HashSet<string> seen = Set();
+            foreach (string p in all)
+            {
+                string f = Clean(p);
+                if (f.Length == 0 || !There(f) || !seen.Add(f)) continue;
+                folders.Add(f);
+            }
+            RtssFolders = folders.ToArray();
+            RtssSign = SignOf(RtssFolders);
+        }
+
+        // RTSS's configuration files lie in its folder and in these two below it
+        static string[] SettingFolders(string folder) { return new string[] { folder, folder + @"\Config", folder + @"\Profiles" }; }
+        static bool IsSetting(FileInfo f) { return Same(f.Extension, ".cfg") || Same(f.Name, "Global"); }
+
+        // The DLLs and the configuration files of these folders with their times and sizes, and whether only administrators can change a folder.
+        // No file is opened for it
+        static string SignOf(string[] folders)
+        {
+            StringBuilder sign = new StringBuilder();
+            foreach (string folder in folders)
+            {
+                sign.Append(sign.Length > 0 ? ";" : "").Append(folder.ToLowerInvariant()).Append(AdminOwned(folder) ? "|1" : "|0");
+                foreach (string dir in SettingFolders(folder))
+                {
+                    sign.Append('|');
+                    if (!Directory.Exists(dir) || IsLink(dir)) continue;
+                    foreach (FileInfo f in PlainFiles(dir, "*"))
+                    {
+                        if (IsSetting(f) || (dir == folder && DllAtEnd.IsMatch(f.Name))) sign.Append(f.Name).Append(':').Append(f.LastWriteTimeUtc.Ticks).Append(':').Append(f.Length).Append('/');
+                    }
+                }
+            }
+            return sign.ToString();
+        }
+
+        static readonly Regex SettingLine = Rx(@"^\s*[^;=\[]+=\s*(.+?)\s*$");
+        static readonly Regex DllAtEnd = Rx(@"\.dll$");
+
+        // The files of a folder that aren't hidden, in the order Windows lists them. A folder that can't be read has none
+        static List<FileInfo> PlainFiles(string folder, string pattern)
+        {
+            List<FileInfo> files = new List<FileInfo>();
+            try { foreach (FileInfo f in new DirectoryInfo(char.ToUpperInvariant(folder[0]) + folder.Substring(1)).EnumerateFiles(pattern)) if ((f.Attributes & FileAttributes.Hidden) == 0) files.Add(f); }
+            catch { }
+            return files;
+        }
+
+        // RTSS 7.3.7+ can load RTSSHooks64.dll under another name set in its configuration file. A renamed hook is a DLL in the RTSS
+        // folder that is named RTSSHooks*.dll, or is named in an RTSS configuration file and is a 64-bit DLL. The rule for files that
+        // ZeroHook may change (Test-DllPathSafeForAcl) is applied to them afterwards, in Get-RtssRenamedHookFiles.
+        public string[] FindRenamedHooks(string[] folders)
+        {
+            List<string> result = new List<string>();
+            HashSet<string> seen = Set();
+            HashSet<string> known = Set();
+            foreach (string n in Have(Names, "TargetDLLs")) known.Add(n);
+            if (folders != null)
+            {
+                foreach (string folder in folders)
+                {
+                    if (string.IsNullOrWhiteSpace(folder) || IsLink(folder)) continue;
+                    foreach (FileInfo f in PlainFiles(folder, "RTSSHooks*.dll"))
+                    {
+                        if (!known.Contains(f.Name) && !IsLink(f.FullName) && seen.Add(f.FullName)) result.Add(f.FullName);
+                    }
+                    // Only trust arbitrary DLL names parsed from RTSS .cfg files when the RTSS install folder itself is admin-owned
+                    // (e.g. Program Files (x86)\RivaTuner Statistics Server), preventing non-admin .cfg poisoning.
+                    if (!AdminOwned(folder)) continue;
+                    foreach (string dir in SettingFolders(folder))
+                    {
+                        if (!Directory.Exists(dir) || IsLink(dir)) continue;
+                        foreach (FileInfo cfg in PlainFiles(dir, "*"))
+                        {
+                            if (!IsSetting(cfg)) continue;
+                            try
+                            {
+                                if (cfg.Length >= 1048576 || (cfg.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                                foreach (string hook in HooksNamedIn(File.ReadAllLines(cfg.FullName), folder, known)) if (seen.Add(hook)) result.Add(hook);
+                            }
+                            catch (Exception e) { NotRead("Read RTSS configuration", cfg.FullName, e); }
+                        }
+                    }
+                }
+            }
+            return result.ToArray();
+        }
+
+        // The 64-bit DLLs of this folder that the lines of a configuration file name, except RTSS's own (known)
+        public static List<string> HooksNamedIn(string[] lines, string folder, HashSet<string> known)
+        {
+            List<string> result = new List<string>();
+            foreach (string line in lines)
+            {
+                Match m = SettingLine.Match(line);
+                if (!m.Success) continue;
+                foreach (string token in m.Groups[1].Value.Split(',', ';'))
+                {
+                    // GetFileName throws at characters that no path can have, and the lines after this one would be lost
+                    string named = token.Trim().Trim('"');
+                    if (!DllAtEnd.IsMatch(named) || named.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue;
+                    string leaf = Path.GetFileName(named);
+                    if (!DllAtEnd.IsMatch(leaf) || known.Contains(leaf)) continue;
+                    string candidate = folder + "\\" + leaf;
+                    // A blocked file cannot be read; keep it so it can still be listed and restored
+                    if (File.Exists(candidate) && IsX64Dll(candidate) != false) result.Add(candidate);
+                }
+            }
+            return result;
+        }
+
+        // True for a PE file built for x64. null when the file cannot be read (for example, already blocked)
+        static bool? IsX64Dll(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    BinaryReader r = new BinaryReader(fs);
+                    if (fs.Length < 0x40 || r.ReadUInt16() != 0x5A4D) return false;
+                    fs.Position = 0x3C;
+                    int pe = r.ReadInt32();
+                    if (pe <= 0 || (long)pe + 6 > fs.Length) return false;
+                    fs.Position = pe;
+                    return r.ReadUInt32() == 0x00004550 && r.ReadUInt16() == 0x8664;
+                }
+            }
+            catch { return null; }
+        }
+
+        // ---- The folders to search ----
+
+        void AddPath(string path)
+        {
+            string p = Clean(path);
+            if (p.Length > 0 && pathsSeen.Add(p)) paths.Add(p);
+        }
+
+        // The default folders, Steam's and GOG Galaxy's. FinishPaths adds the rest
+        public void BeginPaths()
+        {
+            paths = new List<string>();
+            pathsSeen = Set();
+            Shallow = Set();
+            SteamRoot = "";
+            foreach (string p in Have(BasePaths, "BaseSearchPaths")) AddPath(p);
+            // Custom Steam install root (overlay DLLs live in Steam's root and \bin, never in secondary game library drives).
+            // Walk looks at just those two places, also when Steam sits in a drive's root.
+            foreach (string key in new string[] { UserRoot + @"\Software\Valve\Steam", @"HKLM:\SOFTWARE\Valve\Steam", @"HKLM:\SOFTWARE\WOW6432Node\Valve\Steam" })
+            {
+                string root = Clean(FirstText(key, "SteamPath", "InstallPath"));
+                if (root.Length == 0 || !(File.Exists(root) || There(root))) continue;
+                if (!Starts(key, @"HKLM:\"))
+                {
+                    if (AccountPath != null && !AccountPath(root))
+                    {
+                        Say("Left out the Steam folder the account's registry names: " + root);
+                        continue;
+                    }
+                    if (HasLink(root)) continue;
+                }
+                SteamRoot = root;
+                AddPath(root);
+                break;
+            }
+            // GOG Galaxy installed in a custom folder. Its registry entry can name a folder that must not be walked with everything
+            // below it: a drive's root would mean the whole drive at every launch and scan, and every overlay-named DLL anywhere on
+            // it listed as GOG Galaxy's. Of such a folder only its own files are looked at.
+            foreach (string key in new string[] { @"HKLM:\SOFTWARE\WOW6432Node\GOG.com\GalaxyClient\paths", @"HKLM:\SOFTWARE\GOG.com\GalaxyClient\paths" })
+            {
+                string client = FirstText(key, "client");
+                if (client.Length == 0) continue;
+                string root = Clean(client);
+                if (root.Length > 0 && Directory.Exists(root) && !pathsSeen.Contains(root) && !IsUsable(root))
+                {
+                    Shallow.Add(root);
+                    Say("GOG Galaxy's folder is too broad to search with its subfolders, only its own files are looked at: " + root);
+                }
+                AddPath(client);
+            }
+        }
+
+        // Launchers and overlay tools installed in custom folders (RTSS included), and then SearchPaths
+        public void FinishPaths(string[] rtssFolders, AppFolder[] appFolders)
+        {
+            if (rtssFolders != null) foreach (string p in rtssFolders) AddPath(p);
+            if (appFolders != null && appFolders.Length > 0)
+            {
+                appFolders = Array.FindAll(appFolders, delegate(AppFolder x) { return x != null && !string.IsNullOrEmpty(x.Path); });
+                List<string> covers = new List<string>();
+                foreach (string p in paths)
+                {
+                    // A folder of which only its own files are looked at covers nothing below it, and of Steam's folder only \bin
+                    if (Shallow.Contains(p)) continue;
+                    if (IsSteam(p, SteamRoot)) covers.Add(p + @"\bin\");
+                    else if (Directory.Exists(p)) covers.Add(p + "\\");
+                }
+                foreach (AppFolder a in ByLength(appFolders, false))
+                {
+                    // Skip a folder that an existing search path already covers
+                    bool covered = false;
+                    foreach (string c in covers) if (Starts(a.Path, c)) { covered = true; break; }
+                    if (covered) continue;
+                    AddPath(a.Path);
+                    if (Directory.Exists(a.Path)) covers.Add(a.Path + "\\");
+                }
+            }
+            SearchPaths = paths.ToArray();
+        }
+
+        static bool IsSteam(string path, string steamRoot)
+        {
+            return path.EndsWith(@"\Steam", StringComparison.OrdinalIgnoreCase) || (!string.IsNullOrEmpty(steamRoot) && Same(path, steamRoot));
+        }
+
+        // ---- The walk ----
+
+        // The files with one of these names in a folder and below it. It never descends into excluded folders (game libraries hold
+        // hundreds of thousands of files) and never follows a junction or link: EA's "EA Desktop\EA Desktop" link points at the
+        // versioned folder, which would list (and block/restore) the same DLL twice. A file that is a link is left out too.
+        public List<FileInfo> Find(string root, HashSet<string> names, int maxDepth, HashSet<string> leftOutFolders)
+        {
+            List<FileInfo> found = new List<FileInfo>();
+            if (string.IsNullOrWhiteSpace(root) || root.StartsWith("\\\\", StringComparison.Ordinal)) return found;
+            if (IsLink(root) || (InProfiles.IsMatch(root) && HasLink(root))) return found;
+            Stack<KeyValuePair<DirectoryInfo, int>> open = new Stack<KeyValuePair<DirectoryInfo, int>>();
+            open.Push(new KeyValuePair<DirectoryInfo, int>(Begin(root), 0));
+            while (open.Count > 0)
+            {
+                KeyValuePair<DirectoryInfo, int> next = open.Pop();
+                DirectoryInfo dir = next.Key;
+                try
+                {
+                    bool below = next.Value < maxDepth;
+                    bool phoenix = Same(dir.Name, "phoenix");
+                    // One listing per folder gives its files and its subfolders
+                    foreach (FileSystemInfo entry in dir.EnumerateFileSystemInfos())
+                    {
+                        FileAttributes attr = entry.Attributes;
+                        if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+                        if ((attr & FileAttributes.Directory) != 0)
+                        {
+                            if (!below || (SkipNames != null && SkipNames.Contains(entry.Name)) || (phoenix && Same(entry.Name, "media"))) continue;
+                            if (leftOutFolders != null && leftOutFolders.Contains(entry.FullName)) continue;
+                            if (IsLeftOut(entry.FullName + "\\")) continue;
+                            walked.Add((DirectoryInfo)entry);
+                            open.Push(new KeyValuePair<DirectoryInfo, int>((DirectoryInfo)entry, next.Value + 1));
+                        }
+                        else if (names.Contains(entry.Name) && !IsLeftOut(entry.FullName)) found.Add((FileInfo)entry);
+                    }
+                    if (!below && Debug) Say("Depth limit (" + maxDepth + ") reached, not searching below: " + dir.FullName);
+                }
+                catch (Exception e)
+                {
+                    // Access denied or folder removed during the scan: skip it, but count it, because a skipped folder is a common
+                    // reason for "app folder exists but no DLL found"
+                    Skipped++;
+                    NotRead("Enumerate folder (skipped)", dir.FullName, e);
+                }
+            }
+            return found;
+        }
+
+        // A folder the walk begins with, with the time it has now
+        DirectoryInfo Begin(string folder)
+        {
+            DirectoryInfo d = new DirectoryInfo(folder);
+            d.Refresh();
+            begins.Add(d);
+            return d;
+        }
+
+        void Add(FileInfo f)
+        {
+            if ((f.Attributes & FileAttributes.ReparsePoint) == 0 && Seen.Add(f.FullName)) Files.Add(f);
+        }
+
+        // One file by its path, when it is there
+        public void AddFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            try { Add(new FileInfo(path)); } catch { }
+        }
+
+        static readonly Regex StoreApps = Rx(@"[\\/]WindowsApps([\\/]|$)");
+
+        // Fills Files from these folders, in their order
+        public void Walk(string[] searchPaths, string steamRoot, HashSet<string> shallow, HashSet<string> leftOutFolders)
+        {
+            HashSet<string> names = Set();
+            foreach (string n in Have(Names, "TargetDLLs")) names.Add(n);
+            string system = Clean(Environment.GetEnvironmentVariable("SystemRoot") + @"\System32");
+            string wow = Clean(Environment.GetEnvironmentVariable("SystemRoot") + @"\SysWOW64");
+            foreach (string path in Have(searchPaths, "SearchPaths"))
+            {
+                string p = Clean(path);
+                if (p.Length == 0 || StoreApps.IsMatch(p)) continue;
+                if (!There(p))
+                {
+                    if (Debug) Say("Search path not present: " + p);
+                    continue;
+                }
+                int before = Files.Count, skippedBefore = Skipped;
+                // System32 / SysWOW64 are never searched recursively: only check the known NVIDIA and AMD files
+                if (Same(p, system) || Same(p, wow))
+                {
+                    foreach (string known in new string[] { system + @"\nvspcap64.dll", system + @"\amddvr64.dll", wow + @"\nvspcap.dll" })
+                    {
+                        if (File.Exists(known)) AddFile(known); else absent.Add(known);
+                    }
+                }
+                else if (IsSteam(p, steamRoot))
+                {
+                    try { foreach (FileInfo f in Begin(p).EnumerateFiles()) if (names.Contains(f.Name)) Add(f); } catch { }
+                    if (Directory.Exists(p + @"\bin")) foreach (FileInfo f in Find(p + @"\bin", names, 16, leftOutFolders)) Add(f);
+                }
+                else
+                {
+                    // Too broad to walk (BeginPaths): only the files in the folder itself
+                    int depth = shallow != null && shallow.Contains(p) ? 0 : 16;
+                    foreach (FileInfo f in Find(p, names, depth, leftOutFolders)) Add(f);
+                }
+                if (Debug) Say("Searched " + p + " | NewDLLs=" + (Files.Count - before) + " | UnreadableFolders=" + (Skipped - skippedBefore));
+            }
+        }
+
+        static readonly Regex GraphicsDriver = Rx(@"^u\d+\.inf_amd64_");
+
+        void AddAmdHooks(DirectoryInfo dir)
+        {
+            foreach (FileInfo f in dir.EnumerateFiles("amdihk*.dll")) if (Same(f.Name, "amdihk64.dll") || Same(f.Name, "amdihk32.dll")) Add(f);
+        }
+
+        // AMD's overlay hook: the copies in System32 and SysWOW64, and the ones in the display driver's DriverStore folders
+        public void AddAmdOverlay()
+        {
+            string windows = Environment.GetEnvironmentVariable("SystemRoot");
+            AddFile(Clean(windows + @"\System32") + @"\amdihk64.dll");
+            AddFile(Clean(windows + @"\SysWOW64") + @"\amdihk32.dll");
+            string store = windows + @"\System32\DriverStore\FileRepository";
+            if (!Directory.Exists(store)) return;
+            try
+            {
+                foreach (DirectoryInfo driver in new DirectoryInfo(store).EnumerateDirectories("u*.inf_amd64_*"))
+                {
+                    if (!GraphicsDriver.IsMatch(driver.Name) || (driver.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    try
+                    {
+                        AddAmdHooks(driver);
+                        foreach (DirectoryInfo sub in driver.EnumerateDirectories())
+                        {
+                            if ((sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            try { AddAmdHooks(sub); } catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        // RTX Dynamic Vibrance plugins from the driver's NGX updates
+        public void AddVibrance()
+        {
+            string models = Environment.GetEnvironmentVariable("ProgramData") + @"\NVIDIA\NGX\models";
+            if (!Directory.Exists(models)) return;
+            try
+            {
+                foreach (DirectoryInfo plugin in new DirectoryInfo(models).EnumerateDirectories("sl_deepdvc_*"))
+                {
+                    if ((plugin.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    string versions = plugin.FullName + @"\versions";
+                    if (!Directory.Exists(versions)) continue;
+                    Queue<KeyValuePair<DirectoryInfo, int>> open = new Queue<KeyValuePair<DirectoryInfo, int>>();
+                    open.Enqueue(new KeyValuePair<DirectoryInfo, int>(new DirectoryInfo(versions), 0));
+                    while (open.Count > 0)
+                    {
+                        KeyValuePair<DirectoryInfo, int> next = open.Dequeue();
+                        if ((next.Key.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        try
+                        {
+                            foreach (FileInfo f in next.Key.EnumerateFiles("*.dll")) Add(f);
+                            if (next.Value >= 2) continue;
+                            foreach (DirectoryInfo sub in next.Key.EnumerateDirectories())
+                            {
+                                if ((sub.Attributes & FileAttributes.ReparsePoint) == 0) open.Enqueue(new KeyValuePair<DirectoryInfo, int>(sub, next.Value + 1));
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // ---- Services ----
+
+        // One question to Windows for all of them. How each one starts is only read for those that ZeroHook looks at
+        public static ServiceEntry[] ListServices()
+        {
+            ServiceController[] all = ServiceController.GetServices();
+            try
+            {
+                ServiceEntry[] list = new ServiceEntry[all.Length];
+                for (int i = 0; i < all.Length; i++) list[i] = new ServiceEntry { Name = all[i].ServiceName, DisplayName = all[i].DisplayName, Status = all[i].Status.ToString() };
+                return list;
+            }
+            finally { foreach (ServiceController s in all) s.Dispose(); }
+        }
+
+        // ---- On a thread of its own, for the first check of the start ----
+
+        readonly ManualResetEvent done = new ManualResetEvent(false);
+        DateTime begun;
+        long foldersAt, doneAt;
+        bool filesTaken;
+        readonly List<DirectoryInfo> begins = new List<DirectoryInfo>(), walked = new List<DirectoryInfo>();    // where the walk began, and the folders below
+        readonly HashSet<string> absent = Set();                                                                // folders and files it looked for in vain
+        public Exception Failed;
+
+        public void Start()
+        {
+            System.Globalization.CultureInfo culture = Thread.CurrentThread.CurrentCulture;
+            begun = DateTime.UtcNow;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    Thread.CurrentThread.CurrentCulture = culture;
+                    BeginPaths();
+                    FindAppFolders();
+                    foldersAt = Stopwatch.GetTimestamp();
+                    FindRtss(AppFolders);
+                    HookCandidates = FindRenamedHooks(RtssFolders);
+                    FinishPaths(RtssFolders, AppFolders);
+                    Walk(SearchPaths, SteamRoot, Shallow, LeftOutFolders);
+                    Services = ListServices();
+                }
+                catch (Exception e)
+                {
+                    // The check does it all again and says there what it has to say: from here only that this went wrong
+                    Failed = e;
+                    notes.Clear();
+                    NotRead("Search for overlay files on a thread of its own", "", e);
+                }
+                doneAt = Stopwatch.GetTimestamp();
+                done.Set();
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        public bool Wait(int milliseconds) { return done.WaitOne(milliseconds); }
+
+        static double Since(long at) { return (Stopwatch.GetTimestamp() - at) / (double)Stopwatch.Frequency; }
+        // Seconds since that thread was done, and since it had the installed programs and the app folders
+        public double Age { get { return Since(doneAt); } }
+        public double FoldersAge { get { return Since(foldersAt); } }
+
+        // Whether the files of that thread can be used: once, only while they are young, and only when nothing has changed around them.
+        // Otherwise its services aren't used either
+        public bool TakeFiles(double seconds)
+        {
+            bool good = !filesTaken && SearchPaths != null && Failed == null && Age < seconds;
+            filesTaken = true;
+            try { good = good && !Changed(); } catch { good = false; }
+            if (!good) Services = null;
+            return good;
+        }
+
+        // Whether a folder is gone, or has another time than at the walk, and one since then. Asked once: from then on it holds the new time.
+        // (Of a folder that is gone it still holds the old one)
+        static bool Moved(DirectoryInfo d, DateTime since)
+        {
+            DateTime then = d.LastWriteTimeUtc;
+            d.Refresh();
+            return !d.Exists || (d.LastWriteTimeUtc != then && d.LastWriteTimeUtc >= since);
+        }
+
+        // Here a folder's own time tells that something came or went in it. FAT and exFAT, as on sticks and cards, keep it to two seconds at best,
+        // and a server goes by its own clock
+        static readonly string[] Telling = new string[] { "NTFS", "ReFS" };
+
+        static bool Tells(string drive)
+        {
+            DriveInfo d = new DriveInfo(drive);
+            return d.DriveType != DriveType.Network && Array.IndexOf(Telling, d.DriveFormat) >= 0;
+        }
+
+        // Some launchers update themselves right when Windows starts: the old version goes, and the new one comes a moment later. So: a file that is
+        // gone, any folder of the walk in which something came or went, anything it looked for in vain that is there now, or RTSS's settings
+        bool Changed()
+        {
+            foreach (FileInfo f in Files) if (!File.Exists(f.FullName)) return true;
+            // An update can also swap a whole folder for one that was made before. That changes the time of the folder above it, but nobody looks
+            // above those where the walk began: for them any other time counts
+            HashSet<string> asked = Set();
+            foreach (DirectoryInfo d in begins) if ((asked.Add(d.Root.FullName) && !Tells(d.Root.FullName)) || Moved(d, DateTime.MinValue)) return true;
+            foreach (DirectoryInfo d in walked) if (Moved(d, begun)) return true;
+            foreach (string path in absent) if (Directory.Exists(path) || File.Exists(path)) return true;
+            return SignOf(RtssFolders) != RtssSign;
+        }
+
+        // The same for its services. null: read them again
+        public ServiceEntry[] TakeServices(double seconds)
+        {
+            ServiceEntry[] list = Age < seconds ? Services : null;
+            Services = null;
+            return list;
+        }
+    }
+}
 '@
-    Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+    Add-Type -TypeDefinition $code -Language CSharp -ReferencedAssemblies System.ServiceProcess -ErrorAction Stop
 }
 
 # Before anything is read from ZeroHook's folder in ProgramData: one that isn't ZeroHook's, or that other programs can
@@ -10680,6 +12259,14 @@ function Resolve-JunctionTargetPath {
         }
     } catch { Write-DiagnosticSkip -Source "STORE" -Context "Resolve junction target" -Target $clean -ErrorRecord $_ }
     return $clean
+}
+
+# A program's path by the game's own folder when it is a game of the Xbox app, which Windows runs through a link in WindowsApps
+# (StoreNative.GameFile); any other path as it is
+function Resolve-XboxGamePath {
+    param([string]$Path)
+    if ($Path -notmatch '(?i)\\WindowsApps\\') { return $Path }
+    try { Ensure-StoreNativeWin32; return [string][ZeroHook.StoreNative]::GameFile($Path) } catch { return $Path }
 }
 
 # Converts a PowerShell registry path (HKLM:\..., HKCU:\..., HKU:\..., Registry::HKEY_...) to a .NET Registry key path
@@ -10958,36 +12545,8 @@ function Get-HklmUninstallSnapshot {
     if (-not $Force -and $Script:HklmUninstallCache -and ([DateTime]::UtcNow - $Script:HklmUninstallCache.Time).TotalSeconds -lt 30) {
         return $Script:HklmUninstallCache.Items
     }
-    $items = [System.Collections.Generic.List[object]]::new()
-    foreach ($subPath in @(
-        'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
-        'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
-    )) {
-        $rk = $null
-        try {
-            $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subPath, $false)
-            if ($null -eq $rk) { continue }
-            foreach ($sn in $rk.GetSubKeyNames()) {
-                $sk = $null
-                try {
-                    $sk = $rk.OpenSubKey($sn, $false)
-                    if ($null -eq $sk) { continue }
-                    [void]$items.Add([PSCustomObject]@{
-                        SubKeyName      = [string]$sn
-                        DisplayName     = [string]$sk.GetValue("DisplayName", "")
-                        DisplayVersion  = [string]$sk.GetValue("DisplayVersion", "")
-                        Publisher       = [string]$sk.GetValue("Publisher", "")
-                        InstallLocation = [string]$sk.GetValue("InstallLocation", "")
-                        DisplayIcon     = [string]$sk.GetValue("DisplayIcon", "")
-                        UninstallString = [string]$sk.GetValue("UninstallString", "")
-                    })
-                } catch { }
-                finally { if ($sk) { $sk.Close() } }
-            }
-        } catch { }
-        finally { if ($rk) { $rk.Close() } }
-    }
-    $arr = $items.ToArray()
+    Ensure-SecNative
+    $arr = [ZeroHook.OverlaySearch]::ListPrograms()
     $Script:HklmUninstallCache = [PSCustomObject]@{ Items = $arr; Time = [DateTime]::UtcNow }
     return $arr
 }
@@ -12128,6 +13687,7 @@ function Get-InstalledStoreGames {
 #   SubFolders        - if the found folder has any of these, they are searched instead of the whole folder
 #   ExcludeSubFolders - never searched below the found folder (game libraries, caches)
 #   LayerRootMarker   - a layer manifest in a subfolder is moved up to the folder holding this file
+#   DefaultFolders    - its folders among $BaseSearchPaths, for ExcludeSubFolders: the search goes there without finding them here
 $AppFolderSources = @(
     @{ Group = "DISCORD"; Uninstall = '^Discord( PTB| Canary)?$'
        Processes = @{ "Discord" = 1; "DiscordCanary" = 1; "DiscordPTB" = 1 } },
@@ -12139,7 +13699,7 @@ $AppFolderSources = @(
     @{ Group = "UBISOFT"; Uninstall = '^Ubisoft Connect$|^Uplay$'
        Processes = @{ "upc" = 0; "UplayWebCore" = 0 }
        Registry = @(@{ Path = "HKLM:\SOFTWARE\WOW6432Node\Ubisoft\Launcher"; Names = @("InstallDir") })
-       ExcludeSubFolders = @("games", "cache", "logs") },
+       ExcludeSubFolders = @("games", "cache", "logs"); DefaultFolders = @("${env:ProgramFiles(x86)}\Ubisoft\Ubisoft Game Launcher") },
     @{ Group = "OVERWOLF"; Uninstall = '^Overwolf$'; Layer = 'overwolf'
        Processes = @{ "Overwolf" = 0 } },
     @{ Group = "OBS / STREAMLABS"; Uninstall = '^OBS Studio$|^Streamlabs (OBS|Desktop)'; Layer = '(?<![a-z])obs(?![a-z])'
@@ -12154,252 +13714,93 @@ $AppFolderSources = @(
 # How long the uninstall, process and layer lookups are reused before being read again
 $AppFolderCacheSeconds = 60
 
-# False for folders that must never become a search root: drive roots, Windows, the top of Program Files,
-# ProgramData or the user profile, installer caches, and game libraries.
-function Test-IsUsableAppFolder {
-    param([string]$Path)
-    $p = Normalize-StorePath $Path
-    if (-not $p -or $p.Length -le 3 -or -not [IO.Path]::IsPathRooted($p)) { return $false }
-    if ($p.StartsWith('\\')) { return $false }
-    if (-not (Test-Path -LiteralPath $p -PathType Container)) { return $false }
-    if (Test-IsReparsePoint -Path $p) { return $false }
-    if ($p -match '(?i)^[A-Za-z]:\\Users\\' -and (Test-PathHasReparsePoint -Path $p)) { return $false }
-    if (($p + "\") -match $ExcludedPathRegex) { return $false }
-    if ($p -match '(?i)\\(Package Cache|Installer|Temp)(\\|$)') { return $false }
-    if (Test-Path -LiteralPath (Join-Path $p "steamapps")) { return $false }
-    $sysRoot = Normalize-StorePath $env:SystemRoot
-    if ($sysRoot -and ($p -ieq $sysRoot -or $p.StartsWith($sysRoot + "\", [System.StringComparison]::OrdinalIgnoreCase))) { return $false }
-    $broad = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:USERPROFILE, $env:LOCALAPPDATA,
-        $env:APPDATA, "$env:LOCALAPPDATA\Programs", $env:PUBLIC, $(if ($env:USERPROFILE) { Split-Path $env:USERPROFILE -Parent }))
-    # Working for another account or from SYSTEM (see WHOSE ACCOUNT): its folders are as broad as the running account's
-    if ($Script:UserContext.UseUserHive) { $broad += @([string]$Script:UserContext.ProfilePath, $UserLocalAppData, $UserAppData, "$UserLocalAppData\Programs") }
-    foreach ($b in $broad) {
-        $nb = Normalize-StorePath $b
-        if (-not $nb) { continue }
-        # The folder itself, or a folder above it, is too broad to search
-        if ($p -ieq $nb -or $nb.StartsWith($p + "\", [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+# --- THE SEARCH FOR OVERLAY FILES ---
+# Which folders belong to launchers and overlay tools, and the walk through them, is C# (OverlaySearch, beside SecNative). It only reads. The
+# functions below hand it ZeroHook's lists and rules, keep what it found, and write into the log what it has to say.
+function New-OverlaySearch {
+    Ensure-SecNative
+    $search = New-Object ZeroHook.OverlaySearch
+    $search.Sources = $AppFolderSources
+    $search.BasePaths = $BaseSearchPaths
+    $search.LayerKeys = $VulkanKeys
+    $search.UserRoot = "$UserRegRoot"
+    $search.Names = $TargetDLLs
+    $search.SkipNames = $Script:DllScanSkipDirNames
+    $search.LeftOutPattern = "$ExcludedPathRegex"
+    $search.Debug = [bool]$Script:DebugEnabled
+    $search.AsSystem = [bool]$Script:RunsAsSystem
+    # Working for another account or from SYSTEM (see WHOSE ACCOUNT)
+    if ($Script:UserContext.UseUserHive) { $search.MoreBroadFolders = @([string]$Script:UserContext.ProfilePath, $UserLocalAppData, $UserAppData, "$UserLocalAppData\Programs") }
+    if ($Script:UserContext.Other -or $Script:RunsAsSystem) {
+        $search.AccountPath = [Func[string, bool]]{ param($Path) Test-AccountNamedPathAllowed -Path $Path -ProfilePath ([string]$Script:UserContext.ProfilePath) -NoLinks }
     }
-    return $true
+    return $search
 }
 
-# Install folders from uninstall entries (both registry views, machine and user) whose name matches one of
-# the sources. Values are read straight from the keys, so the hundreds of other entries cost little.
-function Get-UninstallFolderEntries {
-    $entries = [System.Collections.Generic.List[object]]::new()
-    $namePattern = (@($AppFolderSources | Where-Object { $_.Uninstall } | ForEach-Object { "(?:$($_.Uninstall))" }) -join "|")
-    if (-not $namePattern) { return @() }
-    $nameRx = [regex]::new($namePattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
-    $extractFolder = {
-        param([string]$display, [string]$instLoc, [string]$dispIcon, [string]$uninstStr, [bool]$fromAccount = $false)
-        if ([string]::IsNullOrWhiteSpace($display) -or -not $nameRx.IsMatch($display)) { return }
-        $folder = $instLoc
-        if ([string]::IsNullOrWhiteSpace($folder)) {
-            $folder = $null
-            foreach ($v in @($dispIcon, $uninstStr)) {
-                if ([string]::IsNullOrWhiteSpace($v)) { continue }
-                $exe = (($v -split ',')[0]).Trim().Trim('"')
-                if ($exe -match '(?i)^([a-z]:\\.+?\.exe)') { $folder = [IO.Path]::GetDirectoryName($Matches[1]); break }
-            }
+function Write-OverlaySearchNotes {
+    param($Search)
+    foreach ($note in $Search.TakeNotes()) {
+        # Says so itself, and not more often than every 10 seconds
+        if ($note.Drive) { [void](Test-DriveLetterAvailable "$($note.Drive):\") }
+        elseif ($note.Missing) {
+            # An empty pattern fits every folder
+            $so = if ($note.Missing -eq "ExcludedPathRegex") { "it leaves out every folder" } else { "what only that list names isn't found" }
+            Write-DiagnosticLog -Level "WARN" -Source "SCAN" -Message "The search for overlay files runs without its list $($note.Missing), so $so. This is a fault in ZeroHook, not on this PC."
         }
-        if (-not $folder) { return }
-        if ($fromAccount) {
-            if (($Script:UserContext.Other -or $Script:RunsAsSystem) -and -not (Test-AccountNamedPathAllowed -Path $folder -ProfilePath ([string]$Script:UserContext.ProfilePath) -NoLinks)) {
-                Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Left out an install folder the account's registry names: '$display' -> $folder"
-                return
-            }
-            if (Test-PathHasReparsePoint -Path $folder) { return }
+        elseif ($note.Error) {
+            $record = [System.Management.Automation.ErrorRecord]::new($note.Error, "OverlaySearch", [System.Management.Automation.ErrorCategory]::ReadError, $null)
+            Write-DiagnosticSkip -Source "SCAN" -Context $note.Context -Target $note.Target -ErrorRecord $record
         }
-        [void]$entries.Add([PSCustomObject]@{ DisplayName = $display; Folder = $folder })
+        else { Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message $note.Message }
     }
-    foreach ($u in @(Get-HklmUninstallSnapshot)) {
-        & $extractFolder $u.DisplayName $u.InstallLocation $u.DisplayIcon $u.UninstallString
+}
+
+# The first check of the start would hold the window for this search. So a thread of its own does it, and lists the services, while the
+# launch gets everything else ready; Get-OverlayDLLs and Get-AllServicesFast take its answer once, as long as it is young and nothing
+# around its files has changed (TakeFiles). Whether a file is blocked is always looked at by the check itself. It starts with the window's
+# first picture: beside the building of the window it made that up to 0.1 s slower, and the check wasn't done any sooner.
+$Script:OverlaySearchAhead = $null
+$OverlaySearchAheadSeconds = 10
+function Start-OverlaySearchAhead {
+    # Not for another account: what its registry names is checked by Test-AccountNamedPathAllowed, which that thread can't ask. Not in Debug Mode,
+    # whose log shows each step where it happens. And not without the exe, where the C# would have to be compiled first.
+    if ($Script:UserContext.Other -or $Script:RunsAsSystem -or $Script:DebugEnabled -or -not ("ZeroHook.OverlaySearch" -as [type])) { return }
+    try {
+        $ahead = New-OverlaySearch
+        $ahead.Start()
+        $Script:OverlaySearchAhead = $ahead
+    } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Search for overlay files on a thread of its own" -Target "Start" -ErrorRecord $_ }
+}
+
+# That thread's search once it is done, or nothing. It is about done when the check asks; on a slow disk the window stays alive meanwhile.
+function Get-OverlaySearchAhead {
+    $ahead = $Script:OverlaySearchAhead
+    if (-not $ahead) { return }
+    while (-not $ahead.Wait(20)) {
+        if ($Script:WindowClosed) { return }
+        if ($Window) { try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { } }
     }
-    $openRegRo = {
-        param([string]$PsPath)
-        if ([string]::IsNullOrWhiteSpace($PsPath)) { return $null }
-        if ($PsPath.StartsWith("HKLM:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-            return [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($PsPath.Substring(6), $false)
-        } elseif ($PsPath.StartsWith("HKCU:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-            return [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($PsPath.Substring(6), $false)
-        } elseif ($PsPath.StartsWith("HKU:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-            return [Microsoft.Win32.Registry]::Users.OpenSubKey($PsPath.Substring(5), $false)
-        }
-        return $null
-    }
-    foreach ($root in @(
-        "$UserRegRoot\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        "$UserRegRoot\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
-    )) {
-        $rk = $null
-        try {
-            $rk = & $openRegRo $root
-            if ($null -eq $rk) { continue }
-            foreach ($sn in $rk.GetSubKeyNames()) {
-                $sk = $null
-                try {
-                    $sk = $rk.OpenSubKey($sn, $false)
-                    if ($null -eq $sk) { continue }
-                    & $extractFolder ([string]$sk.GetValue("DisplayName", "")) ([string]$sk.GetValue("InstallLocation", "")) ([string]$sk.GetValue("DisplayIcon", "")) ([string]$sk.GetValue("UninstallString", "")) $true
-                } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Read uninstall entry" -Target "$root\$sn" -ErrorRecord $_ }
-                finally { if ($sk) { $sk.Dispose() } }
-            }
-        } catch { }
-        finally { if ($rk) { $rk.Dispose() } }
-    }
-    return $entries.ToArray()
+    return $ahead
 }
 
 # Fills $Script:AppFolders (Group, Path, Source) with app folders found outside the default paths,
-# and $Script:ExcludedScanDirs with subfolders the DLL search must not enter.
+# and $Script:ExcludedScanDirs with subfolders the DLL search must not enter. -Ahead: a search that has found them already.
 function Update-AppFolders {
-    param([switch]$Force)
-    if (-not $Force -and $Script:AppFoldersTime -and ([DateTime]::UtcNow - $Script:AppFoldersTime).TotalSeconds -lt $AppFolderCacheSeconds) { return }
-
-    $found = [System.Collections.Generic.List[object]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $excluded = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $uninstall = @(Get-UninstallFolderEntries)
-
-    $layerFiles = [System.Collections.Generic.List[string]]::new()
-    foreach ($key in $VulkanKeys) {
-        $vk = $null
-        try {
-            if ($key.StartsWith("HKLM:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-                $vk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($key.Substring(6), $false)
-            } elseif ($key.StartsWith("HKCU:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-                $vk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($key.Substring(6), $false)
-            } elseif ($key.StartsWith("HKU:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-                $vk = [Microsoft.Win32.Registry]::Users.OpenSubKey($key.Substring(5), $false)
-            }
-            if ($null -eq $vk) { continue }
-            $isUserVk = (-not $key.StartsWith("HKLM:\", [System.StringComparison]::OrdinalIgnoreCase))
-            $checkNamed = ($isUserVk -and ($Script:UserContext.Other -or $Script:RunsAsSystem))
-            foreach ($valueName in $vk.GetValueNames()) {
-                if ($valueName -notmatch '(?i)\.json$') { continue }
-                if ($checkNamed -and -not (Test-AccountNamedPathAllowed -Path $valueName -ProfilePath ([string]$Script:UserContext.ProfilePath) -NoLinks)) { continue }
-                if ($isUserVk -and (Test-PathHasReparsePoint -Path $valueName)) { continue }
-                [void]$layerFiles.Add($valueName)
-            }
-        } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Read Vulkan layers for app folders" -Target $key -ErrorRecord $_ }
-        finally { if ($vk) { $vk.Dispose() } }
+    param([switch]$Force, $Ahead = $null)
+    $search = $Ahead
+    if ($Ahead) {
+        $Script:AppFoldersTime = [DateTime]::UtcNow.AddSeconds(-$Ahead.FoldersAge)
+        $Script:HklmUninstallCache = [PSCustomObject]@{ Items = $Ahead.Programs; Time = $Script:AppFoldersTime }
+    } else {
+        if (-not $Force -and $Script:AppFoldersTime -and ([DateTime]::UtcNow - $Script:AppFoldersTime).TotalSeconds -lt $AppFolderCacheSeconds) { return }
+        $search = New-OverlaySearch
+        $search.Programs = @(Get-HklmUninstallSnapshot)
+        $search.FindAppFolders()
+        Write-OverlaySearchNotes $search
+        $Script:AppFoldersTime = [DateTime]::UtcNow
     }
-
-    # Batch all running-process checks into one OS process snapshot instead of 16 separate Get-Process calls
-    $allAppProcNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($src in $AppFolderSources) {
-        if ($src.Processes) {
-            foreach ($pn in $src.Processes.Keys) { [void]$allAppProcNames.Add([string]$pn) }
-        }
-    }
-    $procsByName = New-Object 'System.Collections.Generic.Dictionary[string,System.Collections.Generic.List[object]]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $rawAppProcs = if ($allAppProcNames.Count -gt 0) { @(Get-Process -Name @($allAppProcNames) -ErrorAction SilentlyContinue) } else { @() }
-    try {
-    foreach ($proc in $rawAppProcs) {
-        $pn = [string]$proc.ProcessName
-        $plist = $null
-        if (-not $procsByName.TryGetValue($pn, [ref]$plist)) {
-            $plist = [System.Collections.Generic.List[object]]::new()
-            $procsByName[$pn] = $plist
-        }
-        [void]$plist.Add($proc)
-    }
-
-    foreach ($src in $AppFolderSources) {
-        $candidates = [System.Collections.Generic.List[object]]::new()
-
-        if ($src.Uninstall) {
-            foreach ($u in $uninstall) {
-                if ($u.DisplayName -match "(?i)$($src.Uninstall)") { [void]$candidates.Add(@($u.Folder, "uninstall entry '$($u.DisplayName)'")) }
-            }
-        }
-        if ($src.Processes) {
-            $mySessionId = try { [System.Diagnostics.Process]::GetCurrentProcess().SessionId } catch { -1 }
-            foreach ($procName in $src.Processes.Keys) {
-                $plist = $null
-                if (-not $procsByName.TryGetValue([string]$procName, [ref]$plist)) { continue }
-                foreach ($proc in $plist) {
-                    if (-not $Script:RunsAsSystem -and $mySessionId -ge 0) {
-                        $pSess = try { [int]$proc.SessionId } catch { -1 }
-                        if ($pSess -ge 0 -and $pSess -ne $mySessionId) { continue }
-                    }
-                    $exePath = try { [string]$proc.Path } catch { "" }
-                    if (-not $exePath -or $exePath.StartsWith('\\')) { continue }
-                    if (Test-PathHasReparsePoint -Path $exePath) { continue }
-                    $dir = [IO.Path]::GetDirectoryName($exePath)
-                    for ($i = 0; $i -lt [int]$src.Processes[$procName] -and $dir; $i++) { $dir = [IO.Path]::GetDirectoryName($dir) }
-                    if (-not $dir) { continue }
-                    if (($Script:UserContext.Other -or $Script:RunsAsSystem) -and
-                        -not (Test-AdminOwnedFileOrDir -Path $dir) -and
-                        -not (Test-AccountNamedPathAllowed -Path $dir -ProfilePath ([string]$Script:UserContext.ProfilePath) -NoLinks)) {
-                        continue
-                    }
-                    [void]$candidates.Add(@($dir, "running process $procName"))
-                }
-            }
-        }
-        # Each entry is looked at on its own: one that can't be read is left out, and never stops the whole scan
-        if ($src.Layer) {
-            foreach ($lf in $layerFiles) {
-                if ($lf -notmatch "(?i)$($src.Layer)") { continue }
-                try {
-                    $dir = [IO.Path]::GetDirectoryName($lf)
-                    # A layer can stay registered on a drive that is gone: an unplugged disk, or another letter since
-                    # Windows was set up again. For such a path PowerShell's Join-Path returns nothing, and Test-Path
-                    # then throws (up to 1.4.3 every scan failed on it). .NET only says that the file isn't there.
-                    if (-not $dir -or -not (Test-DriveLetterAvailable $dir)) { continue }
-                    if ($src.LayerRootMarker) {
-                        $parent = [IO.Path]::GetDirectoryName($dir)
-                        if ($parent -and -not [IO.File]::Exists([IO.Path]::Combine($dir, $src.LayerRootMarker)) -and [IO.File]::Exists([IO.Path]::Combine($parent, $src.LayerRootMarker))) { $dir = $parent }
-                    }
-                    [void]$candidates.Add(@($dir, "Vulkan layer manifest"))
-                } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Read a Vulkan layer's folder" -Target $lf -ErrorRecord $_ }
-            }
-        }
-        foreach ($reg in @($src.Registry)) {
-            if (-not $reg) { continue }
-            $val = Get-RegistryStringValue -Path $reg.Path -Names $reg.Names
-            if (-not $val) { continue }
-            try {
-                $val = $val.Trim().Trim('"')
-                # Some values hold the exe path rather than the folder
-                if ($val -match '(?i)\.exe$') { $val = [IO.Path]::GetDirectoryName($val) }
-                [void]$candidates.Add(@($val, "registry $($reg.Path)"))
-            } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Read an app's folder from the registry" -Target $reg.Path -ErrorRecord $_ }
-        }
-
-        foreach ($c in $candidates) {
-            try {
-                $root = Normalize-StorePath $c[0]
-                if (-not (Test-IsUsableAppFolder $root)) { continue }
-                $paths = @($root)
-                if ($src.SubFolders) {
-                    $subs = @($src.SubFolders | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
-                    if ($subs.Count -gt 0) { $paths = $subs }
-                }
-                foreach ($p in $paths) {
-                    if ($seen.Add($p)) { [void]$found.Add([PSCustomObject]@{ Group = $src.Group; Path = $p; PathLower = ($p.ToLowerInvariant() + "\"); Source = $c[1] }) }
-                    foreach ($ex in @($src.ExcludeSubFolders)) { if ($ex) { [void]$excluded.Add((Join-Path $p $ex)) } }
-                }
-            } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Check an app's folder" -Target "$($c[0])" -ErrorRecord $_ }
-        }
-    }
-    } finally {
-        foreach ($rp in $rawAppProcs) { try { $rp.Dispose() } catch { } }
-    }
-
-    # Default folders of apps with excluded subfolders get the same exclusions
-    foreach ($src in @($AppFolderSources | Where-Object { $_.ExcludeSubFolders })) {
-        foreach ($bp in $BaseSearchPaths) {
-            if ((Get-AppGroupName $bp) -eq $src.Group) {
-                foreach ($ex in $src.ExcludeSubFolders) { [void]$excluded.Add((Join-Path (Normalize-StorePath $bp) $ex)) }
-            }
-        }
-    }
-
-    # Longest path first, so the most specific folder decides the app group
-    $Script:AppFolders = @($found | Sort-Object { $_.Path.Length } -Descending)
-    $Script:ExcludedScanDirs = $excluded
-    $Script:AppFoldersTime = [DateTime]::UtcNow
+    $Script:AppFolders = $search.AppFolders
+    $Script:ExcludedScanDirs = $search.LeftOutFolders
     $Script:AppGroupCache = $null
     if ($Script:DebugEnabled) {
         foreach ($af in $Script:AppFolders) { Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "App folder $($af.Group): $($af.Path) (from $($af.Source))" }
@@ -12417,97 +13818,31 @@ function Get-AppGroupForPath {
     return $null
 }
 
-# RTSS folders: the default paths plus any found by Update-AppFolders
-function Get-RtssInstallFolders {
-    Update-AppFolders
-    $folders = [System.Collections.Generic.List[string]]::new()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $all = @("${env:ProgramFiles(x86)}\RivaTuner Statistics Server", "$env:ProgramFiles\RivaTuner Statistics Server") +
-        @($Script:AppFolders | Where-Object { $_.Group -eq "RTSS / RIVATUNER" } | ForEach-Object { $_.Path })
-    foreach ($p in $all) {
-        $n = Normalize-StorePath $p
-        if ($n -and (Test-Path -LiteralPath $n -PathType Container) -and $seen.Add($n)) { [void]$folders.Add($n) }
-    }
-    return $folders.ToArray()
-}
-
-# True for a PE file built for x64. Returns $null when the file cannot be read (for example, already blocked).
-function Test-IsPe64File {
-    param([string]$Path)
-    try {
-        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-        try {
-            $br = New-Object IO.BinaryReader($fs)
-            if ($fs.Length -lt 0x40 -or $br.ReadUInt16() -ne 0x5A4D) { return $false }
-            $fs.Position = 0x3C
-            $peOffset = $br.ReadInt32()
-            if ($peOffset -le 0 -or ($peOffset + 6) -gt $fs.Length) { return $false }
-            $fs.Position = $peOffset
-            if ($br.ReadUInt32() -ne 0x00004550) { return $false }
-            return ($br.ReadUInt16() -eq 0x8664)
-        } finally { $fs.Dispose() }
-    } catch { return $null }
-}
-
-# RTSS 7.3.7+ can load RTSSHooks64.dll under another name set in its configuration file.
-# A renamed hook is a DLL in the RTSS folder that is named RTSSHooks*.dll, or is named in an RTSS
-# configuration file and is a 64-bit DLL.
+# RTSS 7.3.7+ can load RTSSHooks64.dll under another name (see FindRenamedHooks in OverlaySearch). Only files that ZeroHook may change count.
 function Get-RtssRenamedHookFiles {
-    param([string[]]$Folders)
-    $result = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $known = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($td in $TargetDLLs) { [void]$known.Add($td) }
-    foreach ($folder in @($Folders)) {
-        if ([string]::IsNullOrWhiteSpace($folder)) { continue }
-        if (Test-IsReparsePoint -Path $folder) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $folder -Filter "RTSSHooks*.dll" -File -ErrorAction SilentlyContinue)) {
-            if (-not $known.Contains($f.Name) -and -not (Test-IsReparsePoint -Path $f.FullName) -and (Test-DllPathSafeForAcl -Path $f.FullName)) {
-                [void]$result.Add($f.FullName)
-            }
-        }
-        # Only trust arbitrary DLL names parsed from RTSS .cfg files when the RTSS install folder itself is
-        # admin-owned (e.g. Program Files (x86)\RivaTuner Statistics Server), preventing non-admin .cfg poisoning.
-        if (-not (Test-AdminOwnedFileOrDir -Path $folder)) { continue }
-        $cfgFiles = foreach ($dir in @($folder, (Join-Path $folder "Config"), (Join-Path $folder "Profiles"))) {
-            if (-not [System.IO.Directory]::Exists($dir) -or (Test-IsReparsePoint -Path $dir)) { continue }
-            Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
-                Where-Object { ($_.Extension -ieq ".cfg" -or $_.Name -ieq "Global") -and $_.Length -lt 1MB -and (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) }
-        }
-        foreach ($cfg in @($cfgFiles)) {
-            try {
-                foreach ($line in [IO.File]::ReadAllLines($cfg.FullName)) {
-                    if ($line -notmatch '^\s*[^;=\[]+=\s*(.+?)\s*$') { continue }
-                    foreach ($token in ($Matches[1] -split '[,;]')) {
-                        # GetFileName throws at characters that no path can have, and the lines after this one would be lost
-                        $named = $token.Trim().Trim('"')
-                        if ($named -notmatch '(?i)\.dll$' -or $named.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { continue }
-                        $leaf = [IO.Path]::GetFileName($named)
-                        if ($leaf -notmatch '(?i)\.dll$' -or $known.Contains($leaf)) { continue }
-                        $candidate = Join-Path $folder $leaf
-                        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
-                        if (-not (Test-DllPathSafeForAcl -Path $candidate)) { continue }
-                        # A blocked file cannot be read; keep it so it can still be listed and restored
-                        if ((Test-IsPe64File $candidate) -ne $false) { [void]$result.Add($candidate) }
-                    }
-                }
-            } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Read RTSS configuration" -Target $cfg.FullName -ErrorRecord $_ }
-        }
+    param([string[]]$Folders, $Ahead = $null)
+    if ($Ahead) { $found = $Ahead.HookCandidates }
+    else {
+        $search = New-OverlaySearch
+        $found = $search.FindRenamedHooks($Folders)
+        Write-OverlaySearchNotes $search
     }
-    return @($result)
+    return @(foreach ($file in $found) { if (Test-DllPathSafeForAcl -Path $file) { $file } })
 }
 
 $Script:RtssLocationsCacheKey = $null
 # Refreshes the RTSS folders and renamed hooks. Called by Update-SearchPaths, and once on first use by the Live tab.
 function Update-RtssLocations {
-    param([switch]$Force)
-    $newFolders = @(Get-RtssInstallFolders)
-    $sigParts = [System.Collections.Generic.List[string]]::new()
-    foreach ($f in $newFolders) {
-        $gCfg = Join-Path $f "Profiles\Global"
-        $ticks = if ([System.IO.File]::Exists($gCfg)) { try { [System.IO.File]::GetLastWriteTimeUtc($gCfg).Ticks } catch { -1L } } else { -1L }
-        [void]$sigParts.Add("$($f.ToLowerInvariant())|$ticks")
+    param([switch]$Force, $Ahead = $null)
+    $search = $Ahead
+    if (-not $search) {
+        Update-AppFolders
+        $search = New-OverlaySearch
+        $search.FindRtss($Script:AppFolders)
+        Write-OverlaySearchNotes $search
     }
-    $sig = $sigParts -join ";"
+    $newFolders = $search.RtssFolders
+    $sig = $search.RtssSign
     if (-not $Force -and $null -ne $Script:RtssLocationsCacheKey -and $sig -eq $Script:RtssLocationsCacheKey -and $null -ne $Script:RtssFolders) {
         return
     }
@@ -12516,7 +13851,7 @@ function Update-RtssLocations {
     $Script:RtssFolders = $newFolders
     $Script:RtssFoldersLower = @($Script:RtssFolders | ForEach-Object { $_.ToLowerInvariant() + "\" })
     $Script:RtssExtraHookPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($p in @(Get-RtssRenamedHookFiles -Folders $Script:RtssFolders)) { [void]$Script:RtssExtraHookPaths.Add($p) }
+    foreach ($p in @(Get-RtssRenamedHookFiles -Folders $Script:RtssFolders -Ahead $Ahead)) { [void]$Script:RtssExtraHookPaths.Add($p) }
     $Script:RtssLocationsCacheKey = $sig
     $newFoldersSig = (@($Script:RtssFolders) -join "|")
     $newExtraSig = ((@($Script:RtssExtraHookPaths) | Sort-Object) -join "|")
@@ -12539,86 +13874,28 @@ function Test-IsRtssModulePath {
     return $false
 }
 
+# Fills $Script:SearchPaths, and with it the folders above. -Ahead: a search that has done all of it already.
 function Update-SearchPaths {
-    $paths = [System.Collections.Generic.List[string]]::new()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $add = {
-        param($p)
-        $n = Normalize-StorePath $p
-        if ($n -and $seen.Add($n)) { [void]$paths.Add($n) }
+    param($Ahead = $null)
+    $search = $Ahead
+    if (-not $search) { $search = New-OverlaySearch; $search.BeginPaths() }
+    Write-OverlaySearchNotes $search
+    $Script:SteamRootPath = $search.SteamRoot
+    # Folders the registry names as an app's own that are too broad to walk: only the files in the folder itself are looked at
+    $Script:ShallowSearchPaths = $search.Shallow
+    if ($Ahead) {
+        Update-AppFolders -Ahead $Ahead
+        Update-RtssLocations -Ahead $Ahead
+    } else {
+        # Launchers and overlay tools installed in custom folders (RTSS included)
+        Update-RtssLocations
+        $search.FinishPaths($Script:RtssFolders, $Script:AppFolders)
+        Write-OverlaySearchNotes $search
     }
-    foreach ($p in $BaseSearchPaths) { & $add $p }
-    # Folders the registry names as an app's own that are too broad to walk (see GOG Galaxy below): Get-OverlayDLLs
-    # looks only at the files in the folder itself
-    $shallow = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-
-    # Custom Steam install root (overlay DLLs live in Steam's root and \bin, never in secondary game library drives).
-    # Get-OverlayDLLs looks at just those two places, also when Steam sits in a drive's root.
-    $steamRoot = ""
-    foreach ($sReg in @("$UserRegRoot\Software\Valve\Steam", "HKLM:\SOFTWARE\Valve\Steam", "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam")) {
-        $candPath = Get-RegistryStringValue -Path $sReg -Names @("SteamPath", "InstallPath")
-        $candRoot = Normalize-StorePath $candPath
-        if (-not $candRoot -or -not (Test-Path -LiteralPath $candRoot)) { continue }
-        if (-not $sReg.StartsWith("HKLM:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-            if (($Script:UserContext.Other -or $Script:RunsAsSystem) -and
-                -not (Test-AccountNamedPathAllowed -Path $candRoot -ProfilePath ([string]$Script:UserContext.ProfilePath) -NoLinks)) {
-                Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Left out the Steam folder the account's registry names: $candRoot"
-                continue
-            }
-            if (Test-PathHasReparsePoint -Path $candRoot) { continue }
-        }
-        $steamRoot = $candRoot
-        break
-    }
-    $Script:SteamRootPath = $steamRoot
-    if ($steamRoot -and (Test-Path -LiteralPath $steamRoot)) {
-        & $add $steamRoot
-    }
-    # GOG Galaxy installed in a custom folder. Its registry entry can name a folder that must not be walked with
-    # everything below it: a drive's root would mean the whole drive at every launch and scan, and every overlay-named
-    # DLL anywhere on it listed as GOG Galaxy's. Of such a folder only its own files are looked at.
-    foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\GOG.com\GalaxyClient\paths", "HKLM:\SOFTWARE\GOG.com\GalaxyClient\paths")) {
-        $galaxy = Get-RegistryStringValue -Path $key -Names @("client")
-        if (-not $galaxy) { continue }
-        $galaxyRoot = Normalize-StorePath $galaxy
-        if ($galaxyRoot -and [System.IO.Directory]::Exists($galaxyRoot) -and -not $seen.Contains($galaxyRoot) -and -not (Test-IsUsableAppFolder $galaxyRoot)) {
-            [void]$shallow.Add($galaxyRoot)
-            Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "GOG Galaxy's folder is too broad to search with its subfolders, only its own files are looked at: $galaxyRoot"
-        }
-        & $add $galaxy
-    }
-    $Script:ShallowSearchPaths = $shallow
-    # Launchers and overlay tools installed in custom folders (RTSS included)
-    Update-RtssLocations
-    foreach ($rtss in $Script:RtssFolders) { & $add $rtss }
-    if ($Script:AppFolders -and $Script:AppFolders.Count -gt 0) {
-        $existingPrefixes = [System.Collections.Generic.List[string]]::new()
-        foreach ($existing in $paths) {
-            # A folder of which only its own files are looked at covers nothing below it
-            if ($shallow.Contains($existing)) { continue }
-            # ... and of Steam's folder only its own files and \bin
-            if ($existing.EndsWith("\Steam", [System.StringComparison]::OrdinalIgnoreCase) -or ($steamRoot -and $existing -ieq $steamRoot)) {
-                [void]$existingPrefixes.Add($existing + "\bin\")
-                continue
-            }
-            if ([System.IO.Directory]::Exists($existing)) { [void]$existingPrefixes.Add($existing + "\") }
-        }
-        foreach ($af in @($Script:AppFolders | Where-Object { $_ -and $_.Path } | Sort-Object { $_.Path.Length })) {
-            # Skip a folder that an existing search path already covers
-            $covered = $false
-            foreach ($pref in $existingPrefixes) {
-                if ($af.Path.StartsWith($pref, [System.StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
-            }
-            if (-not $covered) {
-                & $add $af.Path
-                if ([System.IO.Directory]::Exists($af.Path)) { [void]$existingPrefixes.Add($af.Path + "\") }
-            }
-        }
-    }
-    $Script:SearchPaths = $paths.ToArray()
+    $Script:SearchPaths = $search.SearchPaths
     if ($Script:DebugEnabled) {
         $existing = @($Script:SearchPaths | Where-Object { [System.IO.Directory]::Exists($_) })
-        Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Search paths: $($existing.Count) of $($Script:SearchPaths.Count) exist | SteamRoot=$(if ($steamRoot) { $steamRoot } else { 'not found' })"
+        Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Search paths: $($existing.Count) of $($Script:SearchPaths.Count) exist | SteamRoot=$(if ($Script:SteamRootPath) { $Script:SteamRootPath } else { 'not found' })"
     }
 }
 
@@ -12630,64 +13907,17 @@ foreach ($sdn in @("BrowserCache", "Cache", "Cache_Data", "Code Cache", "GPUCach
     [void]$Script:DllScanSkipDirNames.Add($sdn)
 }
 
-# Recursive search that never descends into excluded folders (game libraries hold hundreds of thousands of files).
+# The files with one of these names in a folder and below it. Never in folders that are left out, never through a link.
 function Find-TargetFiles {
     param(
         [string]$Root,
         [System.Collections.Generic.HashSet[string]]$Names,
         [int]$MaxDepth = 16
     )
-    if ($null -eq $Script:ExcludedPathRegexCompiled) {
-        $Script:ExcludedPathRegexCompiled = [regex]::new($ExcludedPathRegex,
-            [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
-            [System.Text.RegularExpressions.RegexOptions]::CultureInvariant -bor
-            [System.Text.RegularExpressions.RegexOptions]::Compiled)
-    }
-    if ([string]::IsNullOrWhiteSpace($Root) -or $Root.StartsWith('\\')) { return }
-    if ((Test-IsReparsePoint -Path $Root) -or ($Root -match '(?i)^[A-Za-z]:\\Users\\' -and (Test-PathHasReparsePoint -Path $Root))) { return }
-    $exRx = $Script:ExcludedPathRegexCompiled
-    $skipDirs = $Script:DllScanSkipDirNames
-    $dirStack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
-    $depthStack = New-Object 'System.Collections.Generic.Stack[int]'
-    $dirStack.Push((New-Object System.IO.DirectoryInfo($Root)))
-    $depthStack.Push(0)
-    $dirFlag = [System.IO.FileAttributes]::Directory
-    $linkFlag = [System.IO.FileAttributes]::ReparsePoint
-    while ($dirStack.Count -gt 0) {
-        $dir = $dirStack.Pop()
-        $depth = $depthStack.Pop()
-        try {
-            $below = ($depth -lt $MaxDepth)
-            $nextDepth = $depth + 1
-            $dirIsPhoenix = ($dir.Name -ieq "phoenix")
-            # One listing per folder gives its files and its subfolders (asking Windows for each apart took almost
-            # twice as long). The files come out in the same order as before, and so do the subfolders.
-            foreach ($entry in $dir.EnumerateFileSystemInfos()) {
-                $attr = $entry.Attributes
-                # Do not follow junctions/symlinks: EA's "EA Desktop\EA Desktop" link points at the versioned
-                # folder, which would list (and block/restore) the same DLL twice. A file that is a link is left out too.
-                if (($attr -band $linkFlag) -ne 0) { continue }
-                if (($attr -band $dirFlag) -ne 0) {
-                    if (-not $below) { continue }
-                    if ($skipDirs -and $skipDirs.Contains($entry.Name)) { continue }
-                    if ($dirIsPhoenix -and $entry.Name -ieq "media") { continue }
-                    if ($Script:ExcludedScanDirs -and $Script:ExcludedScanDirs.Contains($entry.FullName)) { continue }
-                    if (-not $exRx.IsMatch($entry.FullName + "\")) {
-                        $dirStack.Push($entry)
-                        $depthStack.Push($nextDepth)
-                    }
-                } elseif ($Names.Contains($entry.Name) -and -not $exRx.IsMatch($entry.FullName)) { $entry }
-            }
-            if (-not $below -and $Script:DebugEnabled) {
-                Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Depth limit ($MaxDepth) reached, not searching below: $($dir.FullName)"
-            }
-        } catch {
-            # Access denied or folder removed during the scan: skip it, but count it, because a skipped
-            # folder is a common reason for "app folder exists but no DLL found"
-            $Script:ScanSkippedDirs++
-            Write-DiagnosticSkip -Source "SCAN" -Context "Enumerate folder (skipped)" -Target $dir.FullName -ErrorRecord $_
-        }
-    }
+    $search = New-OverlaySearch
+    $search.Find($Root, $Names, $MaxDepth, $Script:ExcludedScanDirs)
+    $Script:ScanSkippedDirs += $search.Skipped
+    Write-OverlaySearchNotes $search
 }
 
 # True when any parent folder of the file is a junction or symlink
@@ -13197,7 +14427,7 @@ $Script:ReportEventWork = {
             try {
                 $v = @($ev.Properties | ForEach-Object { "$($_.Value)" })
                 $row = [PSCustomObject]@{ Kind = $kind; At = [DateTime]$ev.TimeCreated; A = ""; B = ""; C = ""; ProcessId = 0 }
-                $procText = ""
+                $proc = $null
                 switch ($kind) {
                     "Vbs"        { $row.A = $v[2] }
                     "PowerLoss"  { $row.A = if ([long]$v[0] -ne 0) { "0x{0:x}" -f [long]$v[0] } else { "" }; if ($v.Count -gt 6 -and $v[6] -ne "0") { $row.B = "button" } }
@@ -13207,11 +14437,13 @@ $Script:ReportEventWork = {
                     # Security's app, and the Microsoft Store's apps (a service of its own, or a product number before the name).
                     # Told by numbers, because the titles are in Windows' language. A driver from Windows Update has no KB number.
                     "Update"     { if ($v[0] -match '\bKB(?:2267602|4052623|890830|5007651)\b' -or $v[0] -cmatch '^[0-9A-Z]{12}-' -or "$($v[3])" -eq "855e8a7c-ecb4-4ca3-b045-1dfa50104289") { $row = $null } else { $row.A = $v[0].Trim() } }
-                    "Crash"      { $row.A = $v[0]; $row.B = $v[3]; $row.C = $v[6]; $procText = $v[8] }
-                    "Hang"       { $row.A = $v[0]; $procText = $v[2] }
+                    "Crash"      { $row.A = $v[0]; $row.B = $v[3]; $row.C = $v[6]; $proc = @($ev.Properties)[8].Value }
+                    "Hang"       { $row.A = $v[0]; $proc = @($ev.Properties)[2].Value }
                     "DotNet"     { if ($v[0] -notmatch '(?i)\bZeroHook\.exe\b') { $row = $null } else { $row.A = "ZeroHook.exe" } }
                 }
-                if ($row -and $procText -match '^(?:0x)?([0-9a-fA-F]{1,8})$') { $row.ProcessId = [Convert]::ToInt64($Matches[1], 16) }
+                # Hexadecimal as text, but a plain number in newer versions of Windows (ConvertTo-EventProcessId)
+                if ($row -and $proc -is [string]) { if ($proc.Trim() -match '^(?:0x)?([0-9a-fA-F]{1,8})$') { $row.ProcessId = [Convert]::ToInt64($Matches[1], 16) } }
+                elseif ($row -and ($proc -is [int] -or $proc -is [uint32] -or $proc -is [long])) { $row.ProcessId = [long]$proc }
                 if ($row) { $row }
             } catch { } finally { try { $ev.Dispose() } catch { } }
         }
@@ -13287,7 +14519,9 @@ function Get-SessionEndCause {
     }
     $last = if ($Known) { $Known.LastLine } else { $null }
     $form = { param($At) ([DateTime]$At).ToString("yyyy-MM-dd HH:mm", [System.Globalization.CultureInfo]::InvariantCulture) }
-    $mine = @($Events | Where-Object { $_ -and $_.At -ge $Session.Started -and $_.At -le $Until } | Sort-Object At)
+    # Windows writes such an entry when its crash report is done, and ZeroHook can have been opened again by then. With this session's
+    # process number it is this session's all the same.
+    $mine = @($Events | Where-Object { $_ -and $_.At -ge $Session.Started -and ($_.At -le $Until -or ($_.Kind -in "Crash", "Hang" -and $_.ProcessId -gt 0 -and $_.ProcessId -eq [long]$Session.ProcessId -and $_.At -le $Until.AddMinutes(5))) } | Sort-Object At)
     $restart = @($mine | Where-Object { $_.Kind -in "Start", "PowerLoss", "BlueScreen" })[0]
     # The ones with a process number first: they say for certain whose they are
     foreach ($e in @(@($mine | Where-Object { $_.ProcessId -gt 0 }) + @($mine | Where-Object { $_.ProcessId -le 0 }))) {
@@ -13323,9 +14557,11 @@ function Get-SessionEndCause {
 function Set-PreviousSessionEnds {
     param($Events, [switch]$Log, $Since = $null, [string[]]$GuiLines = @())
     foreach ($s in @($Script:PreviousSessionEnds)) {
-        # "older" can still change: the report reads fewer days than the look-up after the start
-        if (-not $s -or ($s.Kind -and $s.Kind -ne "older")) { continue }
+        # "older" can still change: the report reads fewer days than the look-up after the start. So can "ended", which only says
+        # that Windows had no entry yet: a crash report of a big program takes Windows a while.
+        if (-not $s -or ($s.Kind -and $s.Kind -notin "older", "ended")) { continue }
         $cause = Get-SessionEndCause -Session $s -Events $Events -Until $s.Found -Since $Since -Known (Get-SessionLogFacts -SessionId $s.SessionId -GuiLines $GuiLines)
+        if ($s.Kind -eq "ended" -and $cause.Kind -eq "older") { continue }
         $s.Kind = $cause.Kind; $s.Text = $cause.Text
         if ($Log) { Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Previous session $($s.SessionId) ended like this: $($s.Text)" }
     }
@@ -13607,7 +14843,7 @@ function Get-ZeroHookSelfCheck {
 }
 
 # The versions of ZeroHook that wrote the lines of the change journal and the log, oldest first: Version and From (the
-# first line of it after another version). More than a few changes back and forth are two copies used in turn.
+# first line of it after another version).
 function Get-ReportVersions {
     param([string[]]$JournalLines = @(), [string[]]$GuiLines = @())
     $seen = [System.Collections.Generic.List[string]]::new()
@@ -13647,10 +14883,13 @@ function Get-ReportTimeline {
     if ($FirstUsed) { & $put $FirstUsed.ToString("yyyy-MM-dd HH:mm:ss", $inv) "First use of ZeroHook on this account (its folder was made)" 1 }
     $versions = @(Get-ReportVersions -JournalLines $JournalLines -GuiLines $GuiLines)
     $first = 1
-    if ($versions.Count -gt 7) {
-        # Two copies used in turn: the last changes are enough
+    # Two copies used in turn: the version from before the last change comes back, again and again. An update that is installed a second
+    # time does that once, and several older versions in a row never do.
+    $turns = @(for ($i = 2; $i -lt $versions.Count; $i++) { if ($versions[$i].Version -eq $versions[$i - 2].Version -and [string]::CompareOrdinal($versions[$i].From, $since) -ge 0) { $i } })
+    if ($turns.Count -ge 4) {
+        # The last changes are enough
         $first = $versions.Count - 3
-        & $put $versions[$first].From "Two versions of ZeroHook are used in turn ($($versions.Count - 1) changes back and forth); the last ones:" 1
+        & $put $versions[$first].From "Two versions of ZeroHook are used in turn ($($turns.Count + 1) changes back and forth); the last ones:" 1
     }
     for ($i = $first; $i -lt $versions.Count; $i++) { & $put $versions[$i].From "ZeroHook v$($versions[$i].Version) (before: v$($versions[$i - 1].Version))" 1 }
 
@@ -14306,7 +15545,7 @@ function Get-BugReportText {
     if ($Script:PcHealthItems -and @($Script:PcHealthItems).Count -gt 0) {
         $pcHealthReportLines = @($Script:PcHealthItems | ForEach-Object { "[$($_.Status)] $(Hide-Username $_.Title): $(Hide-BluetoothDeviceNames (Hide-Username $_.Summary))" })
     }
-    $dpcReportText = if ($Script:DpcCtx -and $Script:DpcCtx.ReportText) { [string]$Script:DpcCtx.ReportText } else { "" }
+    $dpcReportText = if ($Script:DpcCtx -and $Script:DpcCtx.ReportText -and $Script:DpcCtx.PastCheck -cne "file") { [string]$Script:DpcCtx.ReportText } else { "" }
     $msiReportLine = ""
     if ($Script:MsiDevices -and @($Script:MsiDevices).Count -gt 0) {
         $mDevs = @($Script:MsiDevices)
@@ -15925,6 +17164,8 @@ function Get-ExclusionKey {
     }
     if ($key.StartsWith("task|")) {
         $key = $key -replace '\\cuepkg-[0-9a-f]{8,}$', '\cuepkg-*'
+        # MSI Center's leftover update tasks (Test-IsMsiUpdateTask): "Push" and the date and number of the update
+        $key = $key -replace '^(task\|\\msi task host - push)\d{8,}$', '$1*'
     }
     if ($key -match '^(?:svc|task|run|shortcut)\|' -and $key -match '\d\.\d+\.\d|\{| \d{10}$') { $key = Get-VersionlessKey -Key $key }
     # An item read from another account's registry (HKU:\<SID>: see WHOSE ACCOUNT, and runs under SYSTEM) compares
@@ -16262,77 +17503,24 @@ function Get-RunningLaunchers {
 function Get-OverlayDLLs {
     param([switch]$IncludeOptional)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    Update-SearchPaths
-    $Found = [System.Collections.Generic.List[object]]::new()
-    $seenFull = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $sys32Path = Normalize-StorePath "$env:SystemRoot\System32"
-    $sysWow64Path = Normalize-StorePath "$env:SystemRoot\SysWOW64"
-    if ($null -eq $Script:TargetDllNameSet) {
-        $tns = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        foreach ($td in $TargetDLLs) { [void]$tns.Add($td) }
-        $Script:TargetDllNameSet = $tns
+    # The first check of the start finds the walk done already (Start-OverlaySearchAhead). Any other time, or when that is too old or something
+    # has changed since, it is done here.
+    $search = Get-OverlaySearchAhead
+    if ($Script:OverlaySearchAhead -and $Script:WindowClosed) { return @() }
+    if ($search -and $search.TakeFiles($OverlaySearchAheadSeconds)) { Update-SearchPaths -Ahead $search }
+    else {
+        if ($search -and $search.Failed) { Write-OverlaySearchNotes $search }
+        Update-SearchPaths
+        $search = New-OverlaySearch
+        $search.Walk($Script:SearchPaths, "$($Script:SteamRootPath)", $Script:ShallowSearchPaths, $Script:ExcludedScanDirs)
+        Write-OverlaySearchNotes $search
     }
-    $targetNameSet = $Script:TargetDllNameSet
-
-    $addFile = {
-        param($fileObj)
-        if ($fileObj -and (($fileObj.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and $seenFull.Add($fileObj.FullName)) {
-            [void]$Found.Add($fileObj)
-        }
-    }
-    $addFilePath = {
-        param([string]$filePath)
-        if (-not [string]::IsNullOrWhiteSpace($filePath) -and [System.IO.File]::Exists($filePath)) {
-            try {
-                $fi = New-Object System.IO.FileInfo($filePath)
-                if ((($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and $seenFull.Add($fi.FullName)) { [void]$Found.Add($fi) }
-            } catch { }
-        }
-    }
-
-    $Script:ScanSkippedDirs = 0
-    foreach ($BasePath in $Script:SearchPaths) {
-        $normBase = Normalize-StorePath $BasePath
-        if (-not $normBase -or ($normBase -match '(?i)[\\/]WindowsApps([\\/]|$)')) { continue }
-        if (-not [System.IO.Directory]::Exists($normBase)) {
-            if ($Script:DebugEnabled) { Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Search path not present: $normBase" }
-            continue
-        }
-        $foundBefore = $Found.Count
-        $skippedBefore = $Script:ScanSkippedDirs
-
-        # System32 / SysWOW64 are never searched recursively: only check the known NVIDIA and AMD files
-        if (($normBase -ieq $sys32Path) -or ($normBase -ieq $sysWow64Path)) {
-            & $addFilePath "$sys32Path\nvspcap64.dll"
-            & $addFilePath "$sys32Path\amddvr64.dll"
-            if ([System.IO.Directory]::Exists($sysWow64Path)) {
-                & $addFilePath "$sysWow64Path\nvspcap.dll"
-            }
-        } elseif ($normBase.EndsWith("\Steam", [System.StringComparison]::OrdinalIgnoreCase) -or ($Script:SteamRootPath -and ($normBase -ieq $Script:SteamRootPath))) {
-            try {
-                foreach ($f in ([System.IO.DirectoryInfo]::new($normBase)).EnumerateFiles()) {
-                    if ($targetNameSet.Contains($f.Name)) { & $addFile $f }
-                }
-            } catch { }
-            $steamBin = "$normBase\bin"
-            if ([System.IO.Directory]::Exists($steamBin)) {
-                foreach ($f in (Find-TargetFiles -Root $steamBin -Names $targetNameSet)) { & $addFile $f }
-            }
-        } elseif ($Script:ShallowSearchPaths -and $Script:ShallowSearchPaths.Contains($normBase)) {
-            # Too broad to walk (Update-SearchPaths): only the files in the folder itself
-            foreach ($f in (Find-TargetFiles -Root $normBase -Names $targetNameSet -MaxDepth 0)) { & $addFile $f }
-        } else {
-            foreach ($f in (Find-TargetFiles -Root $normBase -Names $targetNameSet)) { & $addFile $f }
-        }
-        if ($Script:DebugEnabled) {
-            Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Searched $normBase | NewDLLs=$($Found.Count - $foundBefore) | UnreadableFolders=$($Script:ScanSkippedDirs - $skippedBefore)"
-        }
-    }
+    $Script:ScanSkippedDirs = $search.Skipped
 
     # Renamed RTSS hook libraries (RTSS 7.3.7+), found by Update-SearchPaths
     foreach ($extra in @($Script:RtssExtraHookPaths)) {
         if ($extra -and [System.IO.File]::Exists($extra)) {
-            & $addFilePath $extra
+            $search.AddFile($extra)
             if ($Script:DebugEnabled) { Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "Renamed RTSS hook: $extra" }
         }
     }
@@ -16341,81 +17529,29 @@ function Get-OverlayDLLs {
     # Only looked for once 'AMD overlay' has been ticked (to block them, or to find copies to put back after unticking),
     # or when -IncludeOptional is explicitly requested (e.g. Exclusions picker / Restore Everything).
     $amdOvlOn = [bool](Get-BlockAmdOverlay)
-    if ($IncludeOptional -or $amdOvlOn -or (Test-AmdOverlayEverSet)) {
-        & $addFilePath "$sys32Path\amdihk64.dll"
-        & $addFilePath "$sysWow64Path\amdihk32.dll"
-        $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
-        if ([System.IO.Directory]::Exists($repo)) {
-            try {
-                foreach ($drvDir in ([System.IO.DirectoryInfo]::new($repo)).EnumerateDirectories("u*.inf_amd64_*")) {
-                    if ($drvDir.Name -notmatch '(?i)^u\d+\.inf_amd64_') { continue }
-                    if ($drvDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
-                    try {
-                        foreach ($f in $drvDir.EnumerateFiles("amdihk*.dll")) {
-                            if ($f.Name -ieq "amdihk64.dll" -or $f.Name -ieq "amdihk32.dll") { & $addFile $f }
-                        }
-                        foreach ($subDir in $drvDir.EnumerateDirectories()) {
-                            if ($subDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
-                            try {
-                                foreach ($f in $subDir.EnumerateFiles("amdihk*.dll")) {
-                                    if ($f.Name -ieq "amdihk64.dll" -or $f.Name -ieq "amdihk32.dll") { & $addFile $f }
-                                }
-                            } catch { }
-                        }
-                    } catch { }
-                }
-            } catch { }
-        }
-    }
+    if ($IncludeOptional -or $amdOvlOn -or (Test-AmdOverlayEverSet)) { $search.AddAmdOverlay() }
     # NVIDIA's telemetry library, only looked for once 'NVIDIA telemetry' has been ticked
     $nvTelOn = [bool](Get-BlockNvTelemetry)
     if ($IncludeOptional -or $nvTelOn -or (Test-NvTelemetryEverSet)) {
-        $nvTelDir = "$env:ProgramFiles\NVIDIA Corporation\NvTelemetry"
-        if ([System.IO.Directory]::Exists($nvTelDir)) {
-            foreach ($n in @("NvTelemetryAPI64.dll", "NvTelemetryAPI32.dll", "NvTelemetryBridge64.dll", "NvTelemetryBridge32.dll")) {
-                & $addFilePath "$nvTelDir\$n"
-            }
+        foreach ($n in "NvTelemetryAPI64.dll", "NvTelemetryAPI32.dll", "NvTelemetryBridge64.dll", "NvTelemetryBridge32.dll") {
+            $search.AddFile("$env:ProgramFiles\NVIDIA Corporation\NvTelemetry\$n")
         }
     }
 
     # Bonjour's name lookup add-on, only looked for once 'Bonjour' has been ticked
     $bonjourOn = [bool](Get-BlockBonjour)
     if ($IncludeOptional -or $bonjourOn -or (Test-BonjourEverSet)) {
-        foreach ($bjPath in @(Get-BonjourNspPaths)) { & $addFilePath $bjPath }
+        foreach ($bjPath in @(Get-BonjourNspPaths)) { $search.AddFile($bjPath) }
     }
 
     # RTX Dynamic Vibrance plugins from the driver's NGX updates, only looked for once its option has been ticked
     $deepDvcOn = [bool](Get-BlockDeepDvc)
     if ($IncludeOptional -or $deepDvcOn -or (Test-DeepDvcEverSet)) {
-        $ngxModels = Join-Path $env:ProgramData "NVIDIA\NGX\models"
-        if ([System.IO.Directory]::Exists($ngxModels)) {
-            try {
-                foreach ($dvcDir in ([System.IO.DirectoryInfo]::new($ngxModels)).EnumerateDirectories("sl_deepdvc_*")) {
-                    if ($dvcDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
-                    $verDir = Join-Path $dvcDir.FullName "versions"
-                    if (-not [System.IO.Directory]::Exists($verDir)) { continue }
-                    $dvcQueue = [System.Collections.Generic.Queue[object]]::new()
-                    $dvcQueue.Enqueue([PSCustomObject]@{ Dir = [System.IO.DirectoryInfo]::new($verDir); Depth = 0 })
-                    while ($dvcQueue.Count -gt 0) {
-                        $node = $dvcQueue.Dequeue()
-                        if ($node.Dir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { continue }
-                        try {
-                            foreach ($f in $node.Dir.EnumerateFiles("*.dll")) { & $addFile $f }
-                            if ($node.Depth -lt 2) {
-                                foreach ($subDir in $node.Dir.EnumerateDirectories()) {
-                                    if (-not $subDir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
-                                        $dvcQueue.Enqueue([PSCustomObject]@{ Dir = $subDir; Depth = ($node.Depth + 1) })
-                                    }
-                                }
-                            }
-                        } catch { }
-                    }
-                }
-            } catch { }
-        }
+        $search.AddVibrance()
         # ... and the copies games ship, found when the option was ticked or on Full Rescan
-        foreach ($gp in @(Get-DeepDvcGameFiles)) { & $addFilePath $gp }
+        foreach ($gp in @(Get-DeepDvcGameFiles)) { $search.AddFile($gp) }
     }
+    $Found = $search.Files
 
     $Results = [System.Collections.Generic.List[object]]::new()
     foreach ($F in $Found) {
@@ -25930,22 +27066,18 @@ function Get-CompiledCoreRegex {
 }
 
 function Get-AllServicesFast {
-    if (-not ("System.ServiceProcess.ServiceController" -as [type])) {
-        try { Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop } catch { }
-    }
     $list = [System.Collections.Generic.List[object]]::new()
-    $raw = $null
     try {
-        $raw = [System.ServiceProcess.ServiceController]::GetServices()
-        foreach ($sc in $raw) {
-            if (-not $sc) { continue }
-            [void]$list.Add([PSCustomObject]@{
-                Name        = [string]$sc.ServiceName
-                DisplayName = [string]$sc.DisplayName
-                Status      = "$($sc.Status)"
-                StartType   = ""
-            })
+        $all = $null
+        # Read already for the first check of the start (Start-OverlaySearchAhead), unless ZeroHook has changed one since
+        $ahead = Get-OverlaySearchAhead
+        if ($ahead -and -not $Script:AmdEventsPutBack -and @($Script:AmdTickNotices).Count -eq 0) { $all = $ahead.TakeServices($OverlaySearchAheadSeconds) }
+        $Script:OverlaySearchAhead = $null
+        if (-not $all) {
+            Ensure-SecNative
+            $all = [ZeroHook.OverlaySearch]::ListServices()
         }
+        foreach ($sc in $all) { [void]$list.Add([PSCustomObject]@{ Name = $sc.Name; DisplayName = $sc.DisplayName; Status = $sc.Status; StartType = "" }) }
         return $list.ToArray()
     } catch {
         $fbList = [System.Collections.Generic.List[object]]::new()
@@ -25964,10 +27096,6 @@ function Get-AllServicesFast {
             return $fbList.ToArray()
         } catch { return @() } finally {
             if ($fbRaw) { foreach ($sc in $fbRaw) { try { $sc.Dispose() } catch { } } }
-        }
-    } finally {
-        if ($raw) {
-            foreach ($sc in $raw) { try { $sc.Dispose() } catch { } }
         }
     }
 }
@@ -26416,6 +27544,19 @@ function Test-IsStartupWordTask {
     return $false
 }
 
+# MSI Center downloads small updates by itself and starts each one with a scheduled task, which also runs at every sign-in. It
+# deletes the task about a second later. Some of these updates close MSI Center first, and then nobody deletes it: from then on
+# MSI Center starts at every sign-in, also when its services are blocked (found on 2027-01-01, with MSI's update of 2026-12-30).
+# When such a task is there, its update has run already, so it isn't needed by anybody who uses MSI Center either.
+# Found by its folder: the name after "MSI Task Host - " is the one of the update's program, each time another one. MSI's other
+# tasks have that beginning too, so the beginning alone isn't enough.
+function Test-IsMsiUpdateTask {
+    param($Task)
+    if ([string]$Task.TaskPath -ne "\" -or -not ([string]$Task.TaskName).StartsWith("MSI Task Host - ", [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    foreach ($act in @($Task.Actions)) { if ("$($act.Execute)" -match '(?i)\\PushCast\\') { return $true } }
+    return $false
+}
+
 function Get-UtilityScheduledTasks {
     # -IncludeOptional also lists opt-in tasks (updaters) while their setting is off
     param($AllTasks = $null, [switch]$IncludeOptional)
@@ -26448,7 +27589,8 @@ function Get-UtilityScheduledTasks {
         # Check whether this task even matches any opt-in or startup keyword before enumerating CIM $Task.Actions
         $mayOpt = ($null -ne $taskOptPre -and $taskOptPre.IsMatch($tFull))
         $mayKw  = $skRx.IsMatch($tFull)
-        if (-not $mayOpt -and -not $mayKw) { continue }
+        $mayMsi = $tFull.StartsWith("\MSI Task Host - ", [System.StringComparison]::OrdinalIgnoreCase)
+        if (-not $mayOpt -and -not $mayKw -and -not $mayMsi) { continue }
         # Also by its folder (\MSI Center\OLED Care\), and below by what a script or cmd.exe starts for it
         if ($nbRx.IsMatch($tFull)) { continue }
         # ASUS laptops and handhelds: the task behind the Fn keys is kept
@@ -26466,7 +27608,7 @@ function Get-UtilityScheduledTasks {
                 continue
             }
         }
-        if ($mayKw -and (Test-IsStartupWordTask $Task)) { [void]$Matched.Add($Task) }
+        if (($mayKw -and (Test-IsStartupWordTask $Task)) -or ($mayMsi -and (Test-IsMsiUpdateTask $Task))) { [void]$Matched.Add($Task) }
     }
     return $Matched.ToArray()
 }
@@ -27071,13 +28213,15 @@ function Write-SteamFossilizeEnvHookLog {
 }
 
 $Script:LastModuleListSkipKey = ""
-# Returns @{ Modules = list of { Name; Path }; Method = "Toolhelp32" or ".NET" }
+# Returns @{ Modules = list of { Name; Path }; Method = "Toolhelp32" or ".NET" }. An Xbox app game's files have their real place as the path,
+# as in the events that tell of files being loaded (Read-ModuleLoadEvents).
 function Get-ProcessModuleList {
     param([int]$TargetPid)
     $nativeError = $null
+    Ensure-StoreNativeWin32
     try {
         Ensure-ModuleNativeWin32
-        $mods = @([ZeroHook.ModuleNative]::GetModules($TargetPid) | ForEach-Object { [PSCustomObject]@{ Name = [string]$_.Name; Path = [string]$_.Path } })
+        $mods = @([ZeroHook.ModuleNative]::GetModules($TargetPid) | ForEach-Object { [PSCustomObject]@{ Name = [string]$_.Name; Path = [ZeroHook.StoreNative]::GameFile([string]$_.Path) } })
         if ($mods.Count -gt 0) { return [PSCustomObject]@{ Modules = $mods; Method = "Toolhelp32" } }
     } catch {
         $nativeError = $_
@@ -27098,7 +28242,7 @@ function Get-ProcessModuleList {
     $proc = $null
     try {
         $proc = Get-Process -Id $TargetPid -ErrorAction Stop
-        $mods = @($proc.Modules | ForEach-Object { [PSCustomObject]@{ Name = [string]$_.ModuleName; Path = [string]$_.FileName } })
+        $mods = @($proc.Modules | ForEach-Object { [PSCustomObject]@{ Name = [string]$_.ModuleName; Path = [ZeroHook.StoreNative]::GameFile([string]$_.FileName) } })
         if ($mods.Count -gt 0) { return [PSCustomObject]@{ Modules = $mods; Method = ".NET" } }
     } catch {
         # The first error is the more useful one (usually "Access is denied" from a protected game)
@@ -27154,6 +28298,9 @@ function Get-ModuleFileInfo {
             Write-DiagnosticSkip -Source "LIVEHOOK" -Context "Read DLL version info" -Target $Path -ErrorRecord $_
         }
         if ($Script:ModuleInfoCache.Count -ge 2048) { $Script:ModuleInfoCache.Clear() }
+        # Mod: which mod it is when its product name doesn't say it, "?" until a background job has read the file's text
+        # FixedVersion: the version's four numbers, as Windows notes them when a program crashes
+        if ('ZeroHook.ModFileNative' -as [type]) { $info | Add-Member -NotePropertyMembers @{ Mod = [ZeroHook.ModFileNative]::Look($Path, $false); FixedVersion = [ZeroHook.ModFileNative]::FixedVersion($Path) } }
         $Script:ModuleInfoCache[$Path] = $info
     }
     if ($IncludeSignature -and -not $info.SignatureChecked) {
@@ -27933,14 +29080,16 @@ function Invoke-BlockLiveHookDll {
     $Script:HookDrawnScanVersion = [int]$Script:ScanDataVersion   # drawn above already, so the watch's next check doesn't do it again
 }
 
-# A proxy-named DLL (dsound.dll, winmm.dll ...) that ZeroHook could not identify from its version info:
-# .asi plugins next to it, or in scripts / plugins, mean it is an ASI Loader. Cached per folder.
+# A proxy-named DLL (dsound.dll, winmm.dll ...) that belongs to no mod ZeroHook knows. An ASI Loader is one that says so, or that looks
+# for .asi files (ModFileNative): .asi plugins alone can belong to another file. Their number is cached per folder.
 $Script:ProxyFolderCache = @{}
 function Get-ProxyDllDescription {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
     $fileLower = ([IO.Path]::GetFileName($Path)).ToLowerInvariant() -replace '\.scskiller-next\.dll\z', '.dll'
     $verFeat = Get-ModFeatureFromVersionInfo -Path $Path
+    $fileMod = [string](Get-ModuleFileInfo -Path $Path).Mod
+    if ($fileMod -eq "bitfix") { return "bitfix - loads the patches in the bitfix folder next to it" }
     if ($fileLower -eq "version.dll" -and (Test-CETContext -ModulePath $Path)) { return "Cyber Engine Tweaks loader (version.dll)" }
     if ($verFeat -ne "ProxyHook") {
         if ($fileLower -eq "dinput8.dll" -and (Test-REFrameworkContext -ModulePath $Path)) { return "REFramework loader (dinput8.dll)" }
@@ -27957,7 +29106,9 @@ function Get-ProxyDllDescription {
         $Script:ProxyFolderCache[$dir] = $asi
     }
     $n = [int]$Script:ProxyFolderCache[$dir]
-    if ($n -gt 0) { return "ASI Loader - loads $n .asi plugin$(if ($n -ne 1) { 's' }) from this folder" }
+    $isAsiLoader = ($verFeat -eq "ProxyHook" -or $fileMod -eq "asi")
+    if ($n -gt 0 -and $isAsiLoader) { return "ASI Loader - loads $n .asi plugin$(if ($n -ne 1) { 's' }) from this folder" }
+    if ($isAsiLoader) { return "ASI Loader - no .asi plugins next to it, in scripts or in plugins" }
     $info = Get-ModuleFileInfo -Path $Path -IncludeSignature
     $named = if ($info -and $info.Product) { " ($($info.Product)$(if ($info.Company) { ", $($info.Company)" }))" } else { "" }
     return "Not identified$named. A mod loader if you installed one here; otherwise probably the game's own file"
@@ -27968,7 +29119,16 @@ function Get-ModFeatureFromVersionInfo {
     param([string]$Path)
     $info = Get-ModuleFileInfo -Path $Path
     if (-not $info) { return $null }
+    # Before the product name: MFG Unlock has ReShade's. bitfix is a mod loader. "asi" only counts for a file with the name of a Windows DLL
+    # (Get-ProxyDllDescription): the sound plug-ins of some games look for .asi files too.
+    if ($info.Mod -and $info.Mod -notin @("?", "asi")) { return $(if ($info.Mod -eq "bitfix") { "ProxyHook" } else { [string]$info.Mod }) }
     $text = "$($info.Product) | $($info.OriginalFilename) | $($info.FileDescription)"
+    if ($text -match '(?i)\bRTX Encore\b') { return "RTXEncore" }
+    if ($text -match '(?i)\bMFG Unlocker\b') { return "MFGUnlocker" }
+    if ($text -match '(?i)\bMFG Unlock\b') { return "MFGUnlock" }
+    if ($text -match '(?i)\bDLSS[ -]Enabler\b') { return "DLSSEnabler" }
+    if ($text -match '(?i)\bGyro4All\b') { return "Gyro4All" }
+    if ($text -match '(?i)\bAnti-?Deadzone\b') { return "AntiDeadzone" }
     if ($text -match '(?i)\bReShade\b') { return "ReShade" }
     if ($text -match '(?i)OptiScaler') { return "OptiScaler" }
     if ($text -match '(?i)\bDXVK\b') { return "DXVK" }
@@ -28046,6 +29206,11 @@ function Get-LiveHookFeatureKey {
             if ($name -eq "version.dll" -and (Test-CETContext -ModulePath $ModulePath)) { return "CET" }
         }
         return $mapped
+    }
+    # ReShade's add-ons. Two of them are mods that have a row of their own in every form; the others stand in the row of ReShade, which loads them.
+    if ($name -match '\.addon(32|64)?$') {
+        if ($name -like 'renodx-mfgunlock*' -or (Get-ModFeatureFromVersionInfo -Path $ModulePath) -eq "MFGUnlock") { return "MFGUnlock" }
+        return $(if ($name -like 'bfipresenter.*') { "BFIMod" } else { "ReShade" })
     }
     # Special K: Windows loads it from its own folder into programs while its injection service runs, and it brings other files of
     # that folder along. A copy in the game's folder has another name (dxgi.dll ...) and is known by its version info.
@@ -28344,6 +29509,133 @@ function Get-LiveHookGraphicsInfo {
     }
 }
 
+# What the background job found in the game's folder (BesideNative), with the names that loaded mods have. Only what is a mod for certain
+# stays: by what the file says about itself, by ReShade's endings, or a plug-in with an ASI Loader beside it (some games have .asi files of
+# their own). The job has put what the files say into the cache before, so nothing is read here.
+function Get-HookBesideMods {
+    param([object[]]$Files)
+    $mods = @(foreach ($b in $Files) {
+        $info = if ($b) { $Script:ModuleInfoCache[[string]$b.Path] } else { $null }
+        if (-not $info) { continue }
+        $file = [IO.Path]::GetFileName($b.Path).ToLowerInvariant()
+        $kind = if ($file -match '\.addon(32|64)?$') { "addon" } elseif ($file -match '\.asi$') { "asi" } else { "dll" }
+        $id = [string]$(if ($kind -eq "addon") { Get-LiveHookFeatureKey -ModuleName $file -ModulePath $b.Path } else { Get-ModFeatureFromVersionInfo -Path $b.Path })
+        $loader = ($kind -eq "dll" -and ($info.Mod -eq "asi" -or ($id -eq "ProxyHook" -and $info.Mod -ne "bitfix")))
+        if ($loader) { $id = "ProxyHook" } elseif ($kind -eq "asi" -and $id -eq "ProxyHook") { $id = "" }
+        if (-not $id -and $kind -ne "asi") { continue }
+        $title = if (-not $id) { "ASI plugin" } elseif ($loader) { "ASI Loader" } elseif ($id -eq "ProxyHook") { "bitfix" }
+            elseif ($kind -eq "addon" -and $id -eq "ReShade") { Get-LiveHookDllDescription -ModuleName $file } else { [string]$LiveHookFeatures[$id].Label }
+        [PSCustomObject]@{
+            Path = [string]$b.Path; Name = [string]$b.Name; File = $file; Kind = $kind; Id = $id; Title = $title; Loader = $loader
+            Bits = [int]$b.Bits; CreatedUtc = $b.CreatedUtc; InMain = [bool]$b.InMain; LeftOut = [string]$b.LeftOut
+        }
+    })
+    $loaderIn = @($mods | Where-Object { $_.Loader } | ForEach-Object { [string]$_.InMain } | Select-Object -Unique)
+    return @(foreach ($m in $mods) {
+        # mss*.asi: the plug-ins of a sound library that many older games bring
+        if (-not $m.Id -and ($loaderIn -notcontains [string]$m.InMain -or $m.File -like "mss*")) { continue }
+        # The same mod lies beside the .exe too, an add-on perhaps for the other kind of game
+        if ($m.InMain -and @($mods | Where-Object { -not $_.InMain -and $_.Kind -eq $m.Kind -and ($_.File -replace '\.\w+$') -eq ($m.File -replace '\.\w+$') -or
+            (-not $_.InMain -and $m.Kind -eq "dll" -and $_.Title -eq $m.Title) }).Count -gt 0) { continue }
+        $m
+    })
+}
+
+# The mods in the game's folder that it hasn't loaded, and why when that is certain. Add-ons, and plug-ins, with the same reason share a row.
+# -Ready: the game draws and has run for a minute. Before that a mod can still load; only a place that NVIDIA's own file has taken is taken.
+# -Seen: every file that was loaded at some time. One that was, and has gone since, has done its work.
+function Get-HookFilesNotLoaded {
+    param([object[]]$Files, $Seen, [object[]]$Modules, [object[]]$Findings, [string]$GamePath, [string]$GameRoot, [string]$Bitness, $StartedUtc, [switch]$Ready, [string]$Noun = "game")
+    $from = @{}   # from where files with these names were loaded, now or since ZeroHook looks at this game
+    foreach ($f in $Files) { $from[$f.File] = @() }
+    foreach ($m in $Modules) { if ($m -and $m.Path -and $from.ContainsKey([string]$m.Name)) { [void]$Seen.Add([string]$m.Path) } }
+    foreach ($p in $Seen) { $n = [IO.Path]::GetFileName($p); if ($from.ContainsKey($n)) { $from[$n] += $p } }
+    $bits = if ($Bitness -match '^(32|64)-') { [int]$Matches[1] } else { 0 }
+    $ids = @($Findings | ForEach-Object { [string]$_.Id })
+    # What the loaded mod loaders are, and the files with such a name that nobody knows
+    $loaders = @($Findings | Where-Object { $_.Id -in @("ProxyHook", "LocalProxy") } | ForEach-Object { $_.Modules } | ForEach-Object { [string]$_.ShortDescription })
+    $reshade = (@($Findings | Where-Object { $_.Id -eq "ReShade" } | ForEach-Object { $_.Modules } | Where-Object { $_.Name -notmatch '\.addon(32|64)?$' }).Count -gt 0)
+    # MFG Unlock as a DLL is built on ReShade and takes its place when there is no other
+    $almost = (@($Findings | Where-Object { $_.Id -eq "MFGUnlock" } | ForEach-Object { $_.Modules } | Where-Object { $_.Name -notmatch '\.addon(32|64)?$' }).Count -gt 0)
+    $windows = "$env:SystemRoot".TrimEnd('\') + '\'
+    $apis = @{ "d3d8.dll" = "DirectX 8"; "d3d9.dll" = "DirectX 9"; "d3d10.dll" = "DirectX 10"; "d3d10core.dll" = "DirectX 10"; "d3d11.dll" = "DirectX 11"
+        "d3d12.dll" = "DirectX 12"; "dxgi.dll" = "DirectX 10 to 12"; "opengl32.dll" = "OpenGL" }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $Files) {
+        if ($Seen.Contains($f.Path)) { continue }
+        $same = @($from[$f.File])
+        # These two are NVIDIA's, also in Windows' folder, where the driver puts them
+        $ngx = ($f.File -in @("_nvngx.dll", "nvngx.dll"))
+        # A file with this name from a folder that isn't Windows' is the same mod: by another path, or a copy that the mod keeps elsewhere
+        if (@($same | Where-Object { -not $_.StartsWith($windows, [System.StringComparison]::OrdinalIgnoreCase) -and -not ($ngx -and $_ -match '(?i)\\NVIDIA( Corporation)?\\') }).Count -gt 0) { continue }
+        $nvidia = ($ngx -and -not $f.InMain -and $same.Count -gt 0)
+        if (-not $Ready -and -not ($nvidia -and $f.File -eq "_nvngx.dll")) { continue }
+        if ($f.Kind -eq "dll") {
+            # The mod is in the game with another of its files
+            if ($(if ($f.Id -eq "ProxyHook") { @($loaders | Where-Object { $_ -like "$($f.Title) -*" }).Count -gt 0 } elseif ($f.Id -eq "ReShade") { $reshade } else { $f.Id -in $ids })) { continue }
+        } elseif ($f.Kind -eq "asi") {
+            # A plug-in can do its work and go, and these four can load one as well. Or its mod runs with another of its files
+            if ($loaders.Count -gt 0 -or $f.Id -in $ids -or @($ids | Where-Object { $_ -in @("CET", "OptiScaler", "DLSSEnabler", "SpecialK") }).Count -gt 0) { continue }
+        } else {
+            # The add-on for the other kind of game beside the right one, and a file that can be ReShade without saying so
+            $base = [IO.Path]::GetFileNameWithoutExtension($f.File)
+            if ($bits -and $f.Bits -ne $bits -and @($Files | Where-Object { $_.Kind -eq "addon" -and $_.Bits -eq $bits -and [IO.Path]::GetFileNameWithoutExtension($_.File) -eq $base }).Count -gt 0) { continue }
+            if (-not $reshade -and ($almost -or @($loaders | Where-Object { $_ -match '^Not identified' }).Count -gt 0)) { continue }
+            if ($f.Id -ne "ReShade" -and $f.Id -in $ids) { continue }   # the mod runs without it
+        }
+        $why = if ($f.InMain) { "main" }
+            elseif ($bits -and $f.Bits -ne $bits) { "bits" }
+            elseif ($StartedUtc -and $f.CreatedUtc -gt $StartedUtc) { "later" }
+            elseif ($nvidia) { "driver" }
+            elseif ($f.Kind -eq "addon") { if ($reshade) { $f.LeftOut } else { "noreshade" } }
+            elseif ($f.Kind -eq "asi") { "noloader" }
+            elseif ($same.Count -gt 0) { "windows" }
+            elseif ($apis[$f.File] -and $f.Id -notin @("ProxyHook", "Gyro4All", "AntiDeadzone")) { "api" }   # these take any name and have nothing to do with graphics
+            elseif ($f.File -notin @("optiscaler.dll", "reshade32.dll", "reshade64.dll")) { "unasked" }   # nobody but another mod asks for these
+            else { "" }
+        # ReShade unloads its add-ons and loads them again in the middle of a session: only its own word counts
+        if ($f.Kind -eq "addon" -and -not $why) { continue }
+        $row = $null
+        if ($f.Kind -ne "dll") { foreach ($r in $rows) { if ($r.Kind -eq $f.Kind -and $r.Why -eq $why) { $row = $r } } }
+        if (-not $row) { $row = [PSCustomObject]@{ Kind = $f.Kind; Why = [string]$why; Files = [System.Collections.Generic.List[object]]::new() }; $rows.Add($row) }
+        $row.Files.Add($f)
+    }
+    # In the order in which loaded mods are listed
+    $order = @($LiveHookFeatures.Keys)
+    $made = @(foreach ($r in $rows) {
+        $f = $r.Files[0]
+        $one = ($r.Files.Count -eq 1)
+        $it = if ($one) { "it" } else { "them" }
+        $id = if ($r.Kind -eq "addon" -and -not $one) { "ReShade" } else { $f.Id }
+        $say = switch ($r.Why) {
+            "main"      { "In the main folder, but this $Noun runs from $([IO.Path]::GetDirectoryName($GamePath).Substring($GameRoot.TrimEnd('\').Length + 1))." }
+            "bits"      { "$(if ($one) { "It's a $($f.Bits)-bit file" } else { "They are $($f.Bits)-bit files" }), and this $Noun is $bits-bit." }
+            "later"     { "Added after the $Noun started." }
+            "driver"    { "The $Noun loaded NVIDIA's own file from the driver instead." }
+            "noreshade" { "$(if ($one) { 'Needs' } else { 'They need' }) ReShade, which isn't loaded." }
+            "limited"   { "This ReShade was installed without full add-on support." }
+            "off"       { "Switched off in ReShade's Add-ons tab." }
+            "version"   { "Made for another version of ReShade." }
+            "missing"   { "ReShade couldn't load ${it}: a file that $(if ($one) { 'it needs' } else { 'they need' }) is missing." }
+            "left"      { "ReShade left $it out (see ReShade.log)." }
+            "noloader"  { "$(if ($one) { 'Needs' } else { 'They need' }) an ASI Loader, and none is loaded." }
+            "windows"   { "The $Noun loaded Windows' own file instead." }
+            "api"       { "It's for $($apis[$f.File]), which this $Noun doesn't use." }
+            "unasked"   { "The $Noun isn't using a file with this name." }
+            default     { "" }
+        }
+        $place = [array]::IndexOf($order, $id)
+        $names = @($r.Files | ForEach-Object { $_.Name })
+        if ($names.Count -gt 8) { $names = @($names[0..5]) + "and $($names.Count - 6) more" }
+        [PSCustomObject]@{
+            Id = $id; Why = $r.Why; Reason = [string]$say; Place = $(if ($place -lt 0) { $order.Count } else { $place }); Kind = $(if ($r.Kind -eq "dll") { 0 } else { 1 })
+            Title = $(if ($one) { $f.Title } elseif ($r.Kind -eq "addon") { "ReShade add-ons" } else { "ASI plugins" })
+            Names = $names; Paths = @($r.Files | ForEach-Object { $_.Path })
+        }
+    })
+    return @($made | Sort-Object Place, Kind, { $_.Names[0] })
+}
+
 function Get-ProcessHookSnapshot {
     param([int]$TargetPid, $ExpectedStartUtc = $null, [string]$GamePath = "", $PreloadedListing = $null, $PreloadedError = $null)
     Ensure-LiveHookTables
@@ -28366,6 +29658,7 @@ function Get-ProcessHookSnapshot {
         $Script:HookWindowsFiles = $null
         $Script:HookForeignTable = $null
     }
+    $GamePath = Resolve-XboxGamePath $GamePath
     # Files in the Windows folder that belong to no group, by path: most of the list, and the answer stays the same while the
     # program runs. A file from anywhere else is looked at every time.
     if ($null -eq $Script:HookWindowsFiles) { $Script:HookWindowsFiles = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase) }
@@ -28539,9 +29832,19 @@ function Get-ProcessHookSnapshot {
         try { $gfxInfo = Get-LiveHookGraphicsInfo -Modules $allModules.ToArray() } catch { }
     }
 
+    # What lies in the game's folder is read by the background job (Start-HookMonitorStepAsync)
+    $notLoaded = @()
+    if ($state -eq "PASS" -and $Script:HookBeside -and $Script:HookBeside.Key -eq $ctxTargetKey -and @($Script:HookBeside.Files).Count -gt 0) {
+        try {
+            $ready = ($gfxInfo -and @($gfxInfo.Apis).Count -gt 0 -and $null -ne $ExpectedStartUtc -and ([DateTime]::UtcNow - $ExpectedStartUtc).TotalSeconds -ge 60)
+            $notLoaded = @(Get-HookFilesNotLoaded -Files $Script:HookBeside.Files -Seen $Script:HookBeside.Seen -Modules $allModules.ToArray() -Findings $findings -GamePath $GamePath `
+                -GameRoot $gameRoot -Bitness $bitness -StartedUtc $ExpectedStartUtc -Ready:$ready -Noun (Get-HookTargetNoun -Path $GamePath))
+        } catch { Write-DiagnosticSkip -Source "LIVEHOOK" -Context "Compare the mods in the game's folder" -Target "PID=$TargetPid" -ErrorRecord $_ }
+    }
+
     return [PSCustomObject]@{
         State = $state; Message = $message; ErrorCode = $errorCode; Findings = $findings; GameRoot = $gameRoot; TotalModuleCount = $allModules.Count; HistoricalCapture = $historicalCapture; OwnFileCount = $ownFileCount
-        Bitness = $bitness; ModuleMethod = $moduleMethod; AntiCheat = $antiCheat; ModuleKeys = @($allModules | ForEach-Object { $_.Key }); Graphics = $gfxInfo
+        Bitness = $bitness; ModuleMethod = $moduleMethod; AntiCheat = $antiCheat; ModuleKeys = @($allModules | ForEach-Object { $_.Key }); Graphics = $gfxInfo; NotLoaded = $notLoaded
     }
 }
 
@@ -34522,7 +35825,7 @@ function Start-UpdatedAutoRunCopy {
 # Every option in one line, for the log at each start and for bug reports
 function Get-OptionsSnapshotText {
     # Names, not { } blocks: Windows Defender looks at each block when it runs for the first time, and this line is written
-    # while the window waits for its first scan
+    # on the window's own thread
     $parts = [System.Collections.Generic.List[string]]::new()
     $items = @(
         @("Steam Fossilize", 'Get-BlockSteamFossilize'),
@@ -38839,6 +40142,7 @@ namespace ZeroHook
         public int MinHz;               // the lowest refresh rate that variable refresh reaches there, while it's on; 0: not clear
         public bool StateUnknown;       // whether it's on isn't known: not readable, or several monitors that say different things
         public bool NotAsked;           // two AMD chips with drivers from different releases: AMD's library isn't asked then
+        public string AskNote = "";     // for the log: how the process ended that asked AMD's library, when it gave no answer
     }
 
     public sealed class ProblemDeviceInfo
@@ -41875,7 +43179,8 @@ namespace ZeroHook
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void AdlxReleaseObj(IntPtr pObj)
         {
-            if (_amdFaulted || !IsPlausiblePtr(pObj)) return;
+            // A process that only asks is gone right after its answer (_endsAtOnce). The library could end it in here before it has given one
+            if (_amdFaulted || _endsAtOnce || !IsPlausiblePtr(pObj)) return;
             try
             {
                 AdlxReleaseDel rel = GetVtblFn<AdlxReleaseDel>(pObj, 1);
@@ -42089,7 +43394,8 @@ namespace ZeroHook
                 _amdFaulted = true;
             }
 
-            if (!faulted && !_amdFaulted)
+            // Not in a process that is gone right after this: the library could still end it before it has given the answer
+            if (!faulted && !_amdFaulted && !_endsAtOnce)
             {
                 if (pFs != IntPtr.Zero) AdlxReleaseObj(pFs);
                 if (pDisp != IntPtr.Zero) AdlxReleaseObj(pDisp);
@@ -42104,6 +43410,41 @@ namespace ZeroHook
         }
 
         private static readonly object _vrrSync = new object();
+
+        // AMD's library can end the whole program that asks it, by a fail-fast, which nothing in .NET can catch: opening PC Health Check
+        // ended ZeroHook that way. So ZeroHook.exe starts itself once more for this one question (the launcher sets this), and how that
+        // process ends is the answer. 0: it couldn't be started, 258: no answer in time. As a script the library is asked in here.
+        public static Func<uint> AskFreeSyncOutside;
+        const uint FreeSyncAnswer = 0x46530000u; // an exit code that is an answer, without its five flags
+        static bool _endsAtOnce;
+
+        // In that process: what AMD's library says, as its exit code
+        public static uint AnswerFreeSync()
+        {
+            _endsAtOnce = true;
+            GpuVrrInfo i = GetGpuVrrStatus();
+            return FreeSyncAnswer | (i.Detected ? 1u : 0u) | (i.MonitorSupportsVrr ? 2u : 0u) | (i.ActiveOnPrimary ? 4u : 0u) | (i.StateUnknown ? 8u : 0u) | (i.NotAsked ? 16u : 0u);
+        }
+
+        static void AskAmdOutside(GpuVrrInfo info)
+        {
+            uint said = AskFreeSyncOutside();
+            // The library doesn't end it every time, so it is asked once more. Not after it hung, or when no process could be started.
+            if ((said & ~31u) != FreeSyncAnswer && said != 0u && said != 258u)
+            {
+                info.AskNote = "AMD's library ended the process that asked it (0x" + said.ToString("X8") + "), asked again";
+                said = AskFreeSyncOutside();
+            }
+            if ((said & ~31u) != FreeSyncAnswer)
+            {
+                // Without an answer it isn't known, whatever the reason: asked in here, the library could end ZeroHook
+                info.AskNote = (info.AskNote.Length > 0 ? info.AskNote + ": " : "") + "no answer from AMD's library (0x" + said.ToString("X8") + ")";
+                ApplyAmdVrrResult(info, false, -1);
+                return;
+            }
+            info.NotAsked = (said & 16u) != 0;
+            if ((said & 1u) != 0) ApplyAmdVrrResult(info, (said & 2u) != 0, (said & 8u) != 0 ? -1 : (said & 4u) != 0 ? 1 : 0);
+        }
 
         public static GpuVrrInfo GetGpuVrrStatus()
         {
@@ -42139,7 +43480,9 @@ namespace ZeroHook
                 }
             }
 
-            lock (_vrrSync)
+            bool outside = AskFreeSyncOutside != null && priDevId.IndexOf("VEN_1002", StringComparison.OrdinalIgnoreCase) >= 0 && File.Exists(Path.Combine(Environment.SystemDirectory, "amdadlx64.dll"));
+            if (outside) AskAmdOutside(info);
+            else lock (_vrrSync)
             {
                 if (priDevId.IndexOf("VEN_10DE", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -44564,7 +45907,7 @@ $Script:ToolList = @(
     [PSCustomObject]@{ Key = "tweaks"; Group = "fps"; Icon = "E90F"; Button = "TileTweaks"; Row = "BtnWindowsTweaks"; New = ""
         Title = "Windows tweaks"; Text = "$($WindowsTweakProfiles.Count) settings for latency and everyday use"
         Words = "windows tweaks keyboard layout language alt shift whesvc health service latency power usb nic network mouse acceleration sysmain search index fast startup shader cache input lag"
-        Tip = "Optional, reversible Windows tweaks (all off by default): latency & power tweaks (FTH, MMCSS, NIC/USB/PCIe/Storage power-saving, sleep and power logs, GlobalLogger) plus Windows & QoL tweaks (Fast Startup, Shader Cache, Mouse accel, Search index, SysMain and more). Click to search, inspect and choose." }
+        Tip = "Optional, reversible Windows tweaks (all off by default): latency & power tweaks (FTH, MMCSS, NIC/USB/PCIe/Storage power-saving, sleep and power logs, GlobalLogger) plus Windows & QoL tweaks (Fast Startup, Shader Cache, Mouse accel, Search index, SysMain and more) and what Windows Update may install. Click to search, inspect and choose." }
     [PSCustomObject]@{ Key = "powerplan"; Group = "fps"; Icon = "E945"; Button = "TilePowerPlan"; Row = "BtnPowerPlan"; New = ""
         Title = "Power plan"; Text = "Made for games, measured against yours"
         Words = "power plan cpu balanced performance core parking"
@@ -45136,11 +46479,11 @@ $ThemeResources
                             <StackPanel>
                                 <DockPanel x:Name="PnlOptionsHead" Margin="0,0,0,12" LastChildFill="False">
                                     <TextBlock DockPanel.Dock="Left" Text="What to block" FontSize="14.5" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
-                                    <Button x:Name="BtnHomeFpsCost" DockPanel.Dock="Left" Content="FPS cost" Style="{StaticResource LinkButton}" Margin="12,0,0,0" VerticalAlignment="Center"
-                                            AutomationProperties.Name="Overlay and app FPS cost"
-                                            ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button x:Name="BtnBlockOverlaysOnly" Content="Block Overlay Hooks Only" Style="{StaticResource QuietButton}"
+                                        <Button x:Name="BtnHomeFpsCost" Content="FPS Cost" Style="{StaticResource QuietButton}"
+                                                AutomationProperties.Name="Overlay and app FPS cost"
+                                                ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
+                                        <Button x:Name="BtnBlockOverlaysOnly" Content="Block Overlay Hooks Only" Style="{StaticResource QuietButton}" Margin="8,0,0,0"
                                                 ToolTip="Block only overlay DLLs, Vulkan layers, Game Bar/DVR and RivaTuner's own start with Windows (respects the Exclusions List). Auto-Run then re-applies only these at sign-in, until you click Block Everything."/>
                                         <Button x:Name="BtnBlockSelected" Content="Block Selected" Style="{StaticResource QuietButton}" Margin="8,0,0,0"
                                                 ToolTip="Choose specific DLLs, Vulkan layers, services, startup items, tasks or settings that are still active, and block just those. Items on the Exclusions List aren't listed, and Auto-Run isn't turned on."/>
@@ -45466,8 +46809,13 @@ $ThemeResources
                                         ToolTip="The whole check on one picture, copied and ready to paste into Discord"/>
                             </StackPanel>
                             <StackPanel VerticalAlignment="Center">
+                                <DockPanel>
+                                <Border x:Name="BrdDpcHeadFile" DockPanel.Dock="Left" Background="#0D1722" BorderBrush="#1E4361" BorderThickness="1" CornerRadius="6" Padding="7,1,7,2" Margin="0,0,12,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                    <TextBlock Text="Opened file" FontSize="11.5" FontWeight="SemiBold" Foreground="#BAE6FD"/>
+                                </Border>
                                 <TextBlock x:Name="TxtDpcHeadTitle" Text="Measure your game or your PC" FontSize="18" FontWeight="SemiBold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" Padding="0,0,0,2"
                                            ToolTipService.Placement="Mouse"/>
+                                </DockPanel>
                                 <StackPanel x:Name="PnlDpcStartText">
                                     <TextBlock Text="FPS, stutters and PC latency of an open game, and how long your drivers hold up Windows." FontSize="12.5" Foreground="#A1A1AE" TextWrapping="Wrap"/>
                                     <TextBlock Text="Read-only: Windows' own tracer (logman / WPR) and Intel's PresentMon, no driver is installed." FontSize="12.5" Foreground="#A1A1AE" TextWrapping="Wrap" Margin="0,2,0,0"/>
@@ -45495,21 +46843,21 @@ $ThemeResources
                                 <ColumnDefinition Width="0"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Background="Transparent" Margin="0,0,10,0"
-                                        ToolTip="How late Windows fires a 1.25 ms wake-up timer (99th percentile / worst spike). A 99th percentile under 250 us (0.25 ms) is normal and invisible in games. Repeated spikes over 1 ms mean a driver or background task is stalling a CPU, which can feel like brief hitches or uneven camera panning.">
+                                        ToolTip="How late Windows fires a 1.25 ms wake-up timer (99th percentile / worst one). Green: 99% under 250 us and all under 1 ms. Blue: later, but nothing to fix, which is common on laptops. Amber: worth checking, because 99% reach 1.1 ms, one took 3 ms or more, or in a game 5 a minute took over 1 ms. Red: one took 5 ms or more, or 5 a minute took over 2 ms.">
                                 <TextBlock Text="Timer jitter (99% / worst)" Style="{StaticResource DpcFigureName}"/>
                                 <TextBlock x:Name="TxtDpcCardTimer" Text="-" Style="{StaticResource DpcFigure}"/>
                                 <TextBlock x:Name="TxtDpcCardTimerFoot" Text="how late Windows' timer fires" Style="{StaticResource DpcFigureFoot}"/>
                             </StackPanel>
                             <Border Grid.Column="1" Background="#24242F" Margin="0,4"/>
                             <StackPanel Grid.Column="2" Background="Transparent" Margin="18,0,10,0"
-                                        ToolTip="The single longest kernel driver pause during the check (DPC = queued driver work, ISR = immediate hardware interrupt). Under 100 us DPC / 25 us ISR is healthy; brief spikes over 250 us are worth investigating if they repeat or line up with stutters; spikes over 1,000 us (1 ms) can cause audio crackle or a visible frame hitch.">
+                                        ToolTip="The single longest kernel driver pause during the check (DPC = queued driver work, ISR = immediate hardware interrupt). Under 250 us is fine (green). Under 1 ms it is longer than usual, but too short to notice (blue). From 1 ms on it is worth checking, because sound can crackle (amber). Over 3 ms sound can drop out and games can hitch (red). Microsoft's guidelines for the makers of drivers are stricter: 100 us DPC, 25 us ISR.">
                                 <TextBlock Text="Worst driver DPC / ISR" Style="{StaticResource DpcFigureName}"/>
                                 <TextBlock x:Name="TxtDpcCardDriver" Text="-" Style="{StaticResource DpcFigure}"/>
                                 <TextBlock x:Name="TxtDpcCardDriverFoot" Text=" " Style="{StaticResource DpcFigureFoot}"/>
                             </StackPanel>
                             <Border Grid.Column="3" Background="#24242F" Margin="0,4"/>
                             <StackPanel x:Name="BrdDpcCardCpu" Grid.Column="4" Background="Transparent" Margin="18,0,10,0"
-                                        ToolTip="The CPU that spent the most of its time in DPCs and interrupts (drivers' work) during the check, and how much of its time that was. A higher share on a pinned GPU or mouse CPU is expected; heavy load on an unpinned core (especially CPU 0) alongside stutters can feel like micro-stutter or sluggish input. Every CPU's figures are under Per-CPU Interrupt &amp; DPC Load in the Overview.">
+                                        ToolTip="The CPU that spent the most of its time in DPCs and interrupts (drivers' work) during the check, and how much of its time that was. In a game, the graphics card alone usually takes 5 to 16% of one CPU. Amber: 30% and more in a game or on a CPU you pinned a device to, 10% and more without a game. Red: 50% and more. Every CPU's figures are under Per-CPU Interrupt &amp; DPC Load in the Overview.">
                                 <TextBlock x:Name="TxtDpcCardCpuTitle" Text="Busiest CPU (DPC + interrupt time)" Style="{StaticResource DpcFigureName}"/>
                                 <TextBlock x:Name="TxtDpcCardCpu" Text="-" Style="{StaticResource DpcFigure}"/>
                                 <TextBlock x:Name="TxtDpcCardCpuFoot" Text=" " Style="{StaticResource DpcFigureFoot}"/>
@@ -46677,6 +48025,7 @@ $PnlDpcHeadNumber      = $Window.FindName("PnlDpcHeadNumber")
 $TxtDpcHeadNumber      = $Window.FindName("TxtDpcHeadNumber")
 $TxtDpcHeadUnit        = $Window.FindName("TxtDpcHeadUnit")
 $TxtDpcHeadTitle       = $Window.FindName("TxtDpcHeadTitle")
+$BrdDpcHeadFile        = $Window.FindName("BrdDpcHeadFile")
 $PnlDpcStartText       = $Window.FindName("PnlDpcStartText")
 $PnlDpcSummary         = $Window.FindName("PnlDpcSummary")
 $LblDpcSeconds         = $Window.FindName("LblDpcSeconds")
@@ -48747,7 +50096,7 @@ function Render-HookLogFromState {
         $HookLogBox.Document.Blocks.Clear()
 
         Add-HookLog -Badge "`n=== $($target.Name) (PID $($target.Id)) ===" -BadgeColor "Cyan" -SkipDiagLog -NoScroll
-        if ($target.Path) { Add-HookLog -Message "  ${nounTitle}: $(Hide-Username $target.Path)" -MsgColor "Muted" -SkipDiagLog -NoScroll }
+        if ($target.Path) { Add-HookLog -Message "  ${nounTitle}: $(Hide-Username (Resolve-XboxGamePath $target.Path))" -MsgColor "Muted" -SkipDiagLog -NoScroll }
         $acText = Format-AntiCheatText $snap.AntiCheat
         # Module read method and live load events are in the diagnostic log and bug report, not here
         Add-HookLog -Message "  $($snap.Bitness)$(if (-not $Closed) { " | started $(Format-SinceStart -StartedUtc $target.StartedUtc) ago" })$(if ($acText) { " | Anti-cheat: $acText" })" -MsgColor "Muted" -SkipDiagLog -NoScroll
@@ -48843,6 +50192,13 @@ function Render-HookLogFromState {
                             -BlockPath $(if ($diskState -eq "ACTIVE") { $m.Path } else { "" }) -ExtraInlines $extras
                     }
                 }
+            }
+        }
+        $missing = @($snap.NotLoaded | Where-Object { $_ })
+        if ($missing.Count -gt 0) {
+            Add-HookLog -Badge "`n  IN THE $($noun.ToUpperInvariant())'S FOLDER, BUT NOT LOADED ($($missing.Count)) " -BadgeColor "Gray" -SkipDiagLog -NoScroll
+            foreach ($n in $missing) {
+                Add-HookLog -Badge "    $($n.Title) " -Message "- $($n.Names -join ', ')$(if ($n.Reason) { ": $($n.Reason)" })" -BadgeColor "Gray" -MsgColor "Muted" -SkipDiagLog -NoScroll
             }
         }
         # The program's own files are not listed; their count is in the diagnostic log for bug reports
@@ -49103,7 +50459,7 @@ function Add-HookFthLine {
         $tExe = if ($tPath) { [System.IO.Path]::GetFileName($tPath) } else { "$($Target.Name).exe" }
         $hit = $null
         foreach ($entry in @($fth.Entries)) {
-            if ($tPath -and $entry.Path.Equals($tPath, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $entry; break }
+            if ($tPath -and $entry.Path -in @($tPath, (Resolve-XboxGamePath $tPath))) { $hit = $entry; break }
             if (-not $tPath -and $entry.ExeName.Equals($tExe, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $entry; break }
         }
         if (-not $hit) { return }
@@ -49149,6 +50505,8 @@ function Get-TargetAppCompatFlags {
     )) {
         try {
             $val = Get-RegistryValueFast -Path $regPath -Name $p
+            # Explorer's Properties > Compatibility writes them for the place where it found the file
+            if (-not $val) { $own = Resolve-XboxGamePath $p; if ($own -ne $p) { $val = Get-RegistryValueFast -Path $regPath -Name $own } }
             if ($val -and -not [string]::IsNullOrWhiteSpace("$val")) {
                 $scope = if ($regPath.StartsWith("HKLM:", [System.StringComparison]::OrdinalIgnoreCase)) { "HKLM" } else { "HKCU" }
                 [void]$found.Add("$($val.ToString().Trim()) ($scope)")
@@ -49270,6 +50628,11 @@ $Script:HookFeatureLooks = @{
     ProxyHook         = "E9CE", "Mod loader", ""
     LocalProxy        = "E9CE", "Mod loader", ""
     MFGUnlocker       = "E945", "Frame generation", ""
+    MFGUnlock         = "E945", "Frame generation", ""
+    DLSSEnabler       = "E945", "Frame generation", ""
+    ANR               = "E945", "Upscaler mod", ""
+    Gyro4All          = "E7FC", "Controller", ""
+    AntiDeadzone      = "E7FC", "Controller", ""
     DLSSGMod          = "E945", "Frame generation", ""
     LumaMod           = "E790", "Shader mod", ""
     BFIMod            = "E7F4", "Black frame insertion", ""
@@ -49278,7 +50641,7 @@ $Script:HookFeatureLooks = @{
     UltraPlus         = "E706", "Mod", ""
     RED4ext           = "E8F1", "Script extender", ""
     CET               = "E8F1", "Mod loader", ""
-    RTXEncore         = "E790", "Mod", ""
+    RTXEncore         = "E945", "Frame generation", ""
     Bonjour           = "E774", "Network add-on", ""
     NetworkAddon      = "E774", "Network add-on", ""
     ForeignGame       = "E7BA", "Third-party", ""
@@ -49304,7 +50667,12 @@ function Get-HookFeatureLook {
     } elseif ($Finding.Id -in @("ProxyHook", "LocalProxy")) {
         # What the file itself says about it (Get-ProxyDllDescription)
         $look.What = if ($mods.Count -gt 0) { Get-HookModuleText $mods[0] } else { "" }
-        if (-not $look.What -or $look.What -match '^Not identified') {
+        # Several that aren't the same: each with its own words, and the mark of one that isn't identified
+        $kinds = @($mods | Group-Object { Get-HookModuleText $_ })
+        if ($kinds.Count -gt 1) {
+            $look.What = @($kinds | ForEach-Object { "$(@($_.Group | ForEach-Object { $_.Name }) -join ', '): $($_.Name)." }) -join " "
+            if (@($kinds | Where-Object { $_.Name -match '^Not identified' }).Count) { $look.Unknown = $true; $look.Kind = "Not identified" } else { $look.Icon = "E8F1" }
+        } elseif (-not $look.What -or $look.What -match '^Not identified') {
             $look.Unknown = $true
             $look.Kind = "Not identified"
             $maker = if ($look.What -match '^Not identified \((.+)\)\. A mod loader') { "$($Matches[1]). " } else { "" }
@@ -49831,7 +51199,7 @@ function Show-HookHead {
     elseif ($Script:HookWatchPaused) { Set-HookStatePill -Text "Watching stopped" -Tip $tip }
     else { Set-HookStatePill -Text "Scanned" -Tip $tip }
 
-    $Script:HookPathShown = if ($Target.Path) { Get-UserNameDisplayText $Target.Path } else { "" }
+    $Script:HookPathShown = if ($Target.Path) { Get-UserNameDisplayText (Resolve-XboxGamePath $Target.Path) } else { "" }
     Update-HookPathText
     Update-HookTopLinks
 }
@@ -49966,7 +51334,7 @@ function Get-TargetFthHit {
         $tPath = "$($Target.Path)".Trim()
         $tExe = if ($tPath) { [System.IO.Path]::GetFileName($tPath) } else { "$($Target.Name).exe" }
         foreach ($entry in @($fth.Entries)) {
-            if ($tPath -and $entry.Path.Equals($tPath, [System.StringComparison]::OrdinalIgnoreCase)) { return $entry }
+            if ($tPath -and $entry.Path -in @($tPath, (Resolve-XboxGamePath $tPath))) { return $entry }
             if (-not $tPath -and $entry.ExeName.Equals($tExe, [System.StringComparison]::OrdinalIgnoreCase)) { return $entry }
         }
     } catch { }
@@ -50407,11 +51775,30 @@ function New-HookForeignCard {
     return $made.Card
 }
 
+# The mods in the game's folder that it hasn't loaded: under a small heading at the end of the card, in gray. Not a warning.
+function Add-HookNotLoadedPart {
+    param($Body, [object[]]$Files, [string]$Noun = "game")
+    $alone = ($Body.Children.Count -le 1)   # only the card's heading is there
+    [void]$Body.Children.Add((New-HookText -Text "In the $Noun's folder, but not loaded" -Color "#C9C9D4" -Size 13 -Semi -Margin $(if ($alone) { "0,8,0,0" } else { "0,16,0,0" })))
+    foreach ($n in $Files) {
+        $icon = if ($n.Id -in @("", "ProxyHook")) { "E8F1" } else { (Get-HookFeatureLook -Finding ([PSCustomObject]@{ Id = $n.Id; Modules = @() })).Icon }
+        $line = New-HookText -Margin "0,3,0,0"
+        $line.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $file = [System.Windows.Documents.Run]::new($n.Names -join ", ")
+        $file.Foreground = Get-CachedBrush "#C9C9D4"
+        [void]$line.Inlines.Add($file)
+        $below = @($line)
+        if ($n.Reason -and $n.Names.Count -gt 1) { $below += New-HookText -Text $n.Reason -Margin "0,3,0,0" }
+        elseif ($n.Reason) { [void]$line.Inlines.Add([System.Windows.Documents.Run]::new("  $([char]0x00B7)  $($n.Reason)")) }
+        [void]$Body.Children.Add((New-HookRow -Code $icon -Title $n.Title -Below $below -Tip (@(@($n.Paths | Select-Object -First 20 | ForEach-Object { Get-UserNameDisplayText $_ }) + @(if ($n.Paths.Count -gt 20) { "and $($n.Paths.Count - 20) more" })) -join "`n")))
+    }
+}
+
 function New-HookModCard {
     # -Vulkan: the game uses Vulkan, so a file that is registered as a Vulkan layer gets a mark
-    param([object[]]$Findings, [string]$GameRoot = "", [string]$Noun = "game", [switch]$Vulkan)
-    if ($Findings.Count -eq 0) { return $null }
-    $made = New-HookCard -Title "Mods & third-party DLLs" -Note "fine if you added them yourself"
+    param([object[]]$Findings, [string]$GameRoot = "", [string]$Noun = "game", [switch]$Vulkan, [object[]]$NotLoaded = @())
+    if ($Findings.Count -eq 0 -and $NotLoaded.Count -eq 0) { return $null }
+    $made = New-HookCard -Title "Mods & third-party DLLs" -Note $(if ($Findings.Count -gt 0) { "fine if you added them yourself" })
     foreach ($f in $Findings) {
         $look = Get-HookFeatureLook -Finding $f
         $mods = @($f.Modules | Where-Object { $_ })
@@ -50459,6 +51846,7 @@ function New-HookModCard {
         }
         [void]$made.Body.Children.Add((New-HookRow -Code $look.Icon -Tone "warn" -Title $f.Label -Pills $pills -Below $below -Right $right))
     }
+    if ($NotLoaded.Count -gt 0) { Add-HookNotLoadedPart -Body $made.Body -Files $NotLoaded -Noun $Noun }
     Set-HookLastRow $made.Body
     return $made.Card
 }
@@ -50658,7 +52046,7 @@ function Render-HookOverviewPanel {
             if ($foreign) { [void]$Panel.Children.Add($foreign) }
         }
         $mods = New-HookModCard -Findings @($Snapshot.Findings | Where-Object { $_ -and $_.Id -ne "ForeignGame" -and (Get-HookFindingOrigin $_) -eq "Mod" }) -GameRoot $gameRoot -Noun $noun `
-            -Vulkan:([bool](@($Snapshot.ModuleKeys) | Where-Object { "$_" -match '^(?i)vulkan-1\.dll\|' } | Select-Object -First 1))
+            -Vulkan:([bool](@($Snapshot.ModuleKeys) | Where-Object { "$_" -match '^(?i)vulkan-1\.dll\|' } | Select-Object -First 1)) -NotLoaded @($Snapshot.NotLoaded | Where-Object { $_ })
         if ($mods) { [void]$left.Children.Add($mods) }
         $parts = New-HookComponentCard -Findings @($Snapshot.Findings | Where-Object { $_ -and (Get-HookFindingOrigin $_) -eq "Game" }) -Noun $noun
         if ($parts) { [void]$left.Children.Add($parts) }
@@ -50884,6 +52272,9 @@ $Script:HookModuleNeedsKey = ""
 $Script:HookAcDeniedKey = ""
 $Script:HookAcDeniedSnap = $null
 $Script:HookAcDeniedAt = $null
+# The mods in the game's folder (Get-HookBesideMods). Key: the program they were read for. Aged: it had run for a minute by then. Fresh: read since
+# the last drawing. Seen: the files that were loaded at some time. Shown: what the page says about the ones that aren't.
+$Script:HookBeside = $null
 
 # Non-blocking Live DLL Hooks scan: pre-warms uncached Authenticode signatures for unrecognised external DLLs
 # in parallel off the UI thread (up to 3 workers), populates $Script:ModuleInfoCache, then finishes synchronously.
@@ -50969,7 +52360,7 @@ function Start-HookMonitorStepAsync {
     }
     try {
         $listing = Get-ProcessModuleList -TargetPid $target.Id
-        $gamePath = [string]$target.Path
+        $gamePath = Resolve-XboxGamePath ([string]$target.Path)
         $gameDir = if ($gamePath) { [IO.Path]::GetDirectoryName($gamePath) } else { "" }
         $gameIsSys = [string]::IsNullOrWhiteSpace($gamePath) -or (Test-IsSystemModulePath $gamePath)
         $gameRoot = $null
@@ -51008,6 +52399,7 @@ function Start-HookMonitorStepAsync {
             if ($need -eq 0) { continue }
             if ($need -eq 2) { $needGameSig = $true }
             $cached = $Script:ModuleInfoCache[$modPath]
+            if ($cached -and $cached.Mod -eq "?") { $cached = $null }   # its text is still to be read
             if ($need -eq 3) {
                 if (-not $cached -and $seenCand.Add($modPath)) { [void]$uncachedVerOnly.Add($modPath) }
             } elseif ((-not $cached -or -not $cached.SignatureChecked) -and $seenCand.Add($modPath)) {
@@ -51026,7 +52418,33 @@ function Start-HookMonitorStepAsync {
         return
     }
 
-    if ($uncached.Count -eq 0 -and $uncachedVerOnly.Count -eq 0) {
+    # The mods in the game's folder, for those that aren't loaded. Some load late, so the folder is looked at again when the game has run for a minute.
+    $beside = $null
+    if ($gamePath -and -not $gameIsSys) {
+        $aged = ($null -ne $target.StartedUtc -and ([DateTime]::UtcNow - $target.StartedUtc).TotalSeconds -ge 60)
+        $first = (-not $Script:HookBeside -or $Script:HookBeside.Key -ne $needsKey)
+        if ($first) {
+            $Script:HookBeside = [PSCustomObject]@{ Key = $needsKey; Files = @(); Aged = $false; Fresh = $false; Shown = ""
+                Seen = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)) }
+        }
+        if ($first -or $ForceLogSnapshot -or ($aged -and -not $Script:HookBeside.Aged)) {
+            $Script:HookBeside.Aged = $aged
+            $besideMain = ([string](Get-GameRootForPath -GamePath $gamePath)).TrimEnd('\')
+            $belowMain = if ($gamePath.StartsWith("$besideMain\", [System.StringComparison]::OrdinalIgnoreCase)) { $gamePath.Substring($besideMain.Length) } else { [IO.Path]::GetFileName($gamePath) }
+            # Not for a launcher in the game's folder, by its file or folder name: what it doesn't load says nothing about the game
+            if ($belowMain -notmatch '(?i)launcher') {
+                $beside = @{
+                    Exe = $gamePath; Main = $besideMain; Started = $(if ($null -ne $target.StartedUtc) { $target.StartedUtc } else { [DateTime]::MaxValue })
+                    Loaded = [string[]]@(foreach ($m in @($listing.Modules)) { if ($m -and $m.Path) { [string]$m.Path } })
+                    # The names that mods take over from Windows, and the few that are a mod's own
+                    Names = [string[]](@($LiveHookMap.Keys | Where-Object { $LiveHookMap[$_] -eq "ProxyHook" }) + @("dxgi.dll", "d3d9.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll", "dinput8.dll",
+                        "winmm.dll", "dwmapi.dll", "dbghelp.dll", "_nvngx.dll", "nvngx.dll", "optiscaler.dll", "reshade32.dll", "reshade64.dll"))
+                }
+            }
+        }
+    }
+
+    if ($uncached.Count -eq 0 -and $uncachedVerOnly.Count -eq 0 -and -not $beside) {
         $Script:LiveHookAsyncBusy = $false
         Invoke-HookMonitorStep -ForceLogSnapshot:$ForceLogSnapshot -PreloadedListing $listing -PreloadedListingKeys $listingKeys
         return
@@ -51034,7 +52452,7 @@ function Start-HookMonitorStepAsync {
 
     $Script:LiveHookAsyncBusy = $true
     $scanDetail = if ($uncached.Count -gt 0) { "checking $($uncached.Count) DLL signature$(if ($uncached.Count -ne 1) { 's' })" } else { "reading $($uncachedVerOnly.Count) module header$(if ($uncachedVerOnly.Count -ne 1) { 's' })" }
-    Set-HookStatus -Text "Scanning $($target.Name) ($scanDetail)..."
+    if ($uncached.Count -gt 0 -or $uncachedVerOnly.Count -gt 0) { Set-HookStatus -Text "Scanning $($target.Name) ($scanDetail)..." }
     $stateObj = [PSCustomObject]@{
         TargetId         = $target.Id
         StartedUtc       = $target.StartedUtc
@@ -51044,9 +52462,15 @@ function Start-HookMonitorStepAsync {
     }
     $pathArr = $uncached.ToArray()
     $verOnlyArr = $uncachedVerOnly.ToArray()
-    Start-UiAsyncJob -Slot "LiveHook" -ArgumentList @($pathArr, $verOnlyArr) -State $stateObj -TimeoutMs 25000 -Work {
-        param([string[]]$Paths, [string[]]$VerOnlyPaths)
+    Start-UiAsyncJob -Slot "LiveHook" -ArgumentList @($pathArr, $verOnlyArr, $beside) -State $stateObj -TimeoutMs 25000 -Work {
+        param([string[]]$Paths, [string[]]$VerOnlyPaths, $Beside)
         $results = [System.Collections.Generic.List[object]]::new()
+        # The mods in the game's folder: what they say about themselves is read with the others
+        $near = @()
+        if ($Beside -and ('ZeroHook.BesideNative' -as [type])) {
+            $near = @([ZeroHook.BesideNative]::Look($Beside.Exe, $Beside.Main, $Beside.Names, $Beside.Loaded, $Beside.Started))
+            $VerOnlyPaths = @(@($VerOnlyPaths) + @($near | ForEach-Object { $_.Path }) | Where-Object { $_ -and $Paths -notcontains $_ } | Select-Object -Unique)
+        }
         foreach ($vp in @($VerOnlyPaths)) {
             if ([string]::IsNullOrWhiteSpace($vp)) { continue }
             $vInf = [PSCustomObject]@{
@@ -51166,6 +52590,10 @@ function Start-HookMonitorStepAsync {
         } else {
             foreach ($p in @($Paths)) { [void]$results.Add((& $readOne $p)) }
         }
+        if ('ZeroHook.ModFileNative' -as [type]) {
+            foreach ($r in $results) { $r | Add-Member -NotePropertyMembers @{ Mod = [ZeroHook.ModFileNative]::Look($r.Path, $true); FixedVersion = [ZeroHook.ModFileNative]::FixedVersion($r.Path) } }
+        }
+        if ($Beside) { [void]$results.Add([PSCustomObject]@{ Path = ""; Beside = $near }) }
         return $results.ToArray()
     } -OnComplete {
         param($out, $st)
@@ -51187,9 +52615,18 @@ function Start-HookMonitorStepAsync {
                     Signer           = $info.Signer
                     SignatureStatus  = $info.SignatureStatus
                     IsMicrosoft      = [bool]$info.IsMicrosoft
+                    Mod              = [string]$info.Mod
+                    FixedVersion     = [string]$info.FixedVersion
                 }
             }
         }
+        try {
+            foreach ($info in @($out)) {
+                if (-not $info -or -not $info.PSObject.Properties['Beside'] -or -not $Script:HookBeside -or $Script:HookBeside.Key -notlike "$($st.TargetId)|$($st.StartedUtc)|*") { continue }
+                $Script:HookBeside.Files = @(Get-HookBesideMods -Files $info.Beside)
+                $Script:HookBeside.Fresh = $true
+            }
+        } catch { Write-DiagnosticSkip -Source "LIVEHOOK" -Context "Name the mods in the game's folder" -Target "PID=$($st.TargetId)" -ErrorRecord $_ }
         try {
             Invoke-HookMonitorStep -ForceLogSnapshot:$st.ForceLogSnapshot -PreloadedListing $st.Listing -PreloadedListingKeys $st.ListingKeys
         } catch {
@@ -51272,13 +52709,14 @@ function Receive-HookLiveModuleEvents {
     if ($Target -and (Get-Command -Name 'Register-ModuleLoadEvents' -ErrorAction SilentlyContinue) -and (Get-Command -Name 'Read-ModuleLoadEvents' -ErrorAction SilentlyContinue)) {
         Register-ModuleLoadEvents -TargetPid $Target.Id
         $liveEventsArr = @(Read-ModuleLoadEvents -TargetPid $Target.Id)
-        $liveGameRoot = if ($liveEventsArr.Count -gt 0 -and $Target.Path) { Get-GameRootForPath -GamePath $Target.Path } else { "" }
+        $liveExe = if ($liveEventsArr.Count -gt 0) { Resolve-XboxGamePath ([string]$Target.Path) } else { "" }
+        $liveGameRoot = if ($liveExe) { Get-GameRootForPath -GamePath $liveExe } else { "" }
         foreach ($loadedPath in $liveEventsArr) {
             $loadedName = [IO.Path]::GetFileName($loadedPath)
-            $feat = Get-LiveHookFeatureKey -ModuleName $loadedName -ModulePath $loadedPath -GamePath $Target.Path
+            $feat = Get-LiveHookFeatureKey -ModuleName $loadedName -ModulePath $loadedPath -GamePath $liveExe
             $fromGame = $null
             if (-not $feat -or $feat -eq "GenericOverlay" -or ($OverlayHookCategories -notcontains $feat -and $DriverComponentHookCategories -notcontains $feat)) {
-                try { $fromGame = Get-HookForeignGame -Path $loadedPath -GamePath $Target.Path } catch { }
+                try { $fromGame = Get-HookForeignGame -Path $loadedPath -GamePath $liveExe } catch { }
             }
             if ($fromGame -and (-not $feat -or $feat -eq "GenericOverlay")) { $feat = "ForeignGame" }
             if (-not $feat) { continue }
@@ -51440,7 +52878,7 @@ function Invoke-HookMonitorStep {
             }
         }
         $prevCache = $Script:LastHookListingCache
-        if (-not $ForceLogSnapshot -and $liveEventCount -eq 0 -and
+        if (-not $ForceLogSnapshot -and $liveEventCount -eq 0 -and -not ($Script:HookBeside -and $Script:HookBeside.Fresh) -and
             $Script:HookBaseline -and $Script:HookBaseline.Pid -eq $target.Id -and
             $Script:LastHookSnapshot -and $Script:LastHookSnapshot.State -eq "PASS" -and
             $prevCache -and $prevCache.Pid -eq $target.Id -and $prevCache.StartedKey -eq "$($target.StartedUtc)" -and
@@ -51597,6 +53035,19 @@ function Invoke-HookMonitorStep {
             }
         }
     }
+    # The mods in its folder that aren't loaded: the page is drawn again when they change
+    $missingChanged = $false
+    if ($Script:HookBeside) {
+        $Script:HookBeside.Fresh = $false
+        $said = @($Script:HookBeside.Shown -split "`n")
+        $missing = @(foreach ($n in @($snap.NotLoaded)) {
+            if (-not $n) { continue }
+            $line = "[NOT LOADED][$($n.Id)] $($n.Names -join ', ') -> $(Hide-Username ([IO.Path]::GetDirectoryName($n.Paths[0])))$(if ($n.Reason) { " | $($n.Reason)" })"
+            if ($said -cnotcontains $line) { [void]$hookDiagBatch.Add($line) }
+            $line
+        }) -join "`n"
+        if ($missing -cne $Script:HookBeside.Shown) { $missingChanged = $true; $timelineAdded = $true; $Script:HookBeside.Shown = $missing }
+    }
     if ($hookDiagBatch.Count -gt 0) {
         Write-DiagnosticLogBatch -Level "INFO" -Source "LIVEHOOK" -Messages $hookDiagBatch.ToArray()
     }
@@ -51623,6 +53074,7 @@ function Invoke-HookMonitorStep {
         $Script:HookLogShownKey = ""   # a new scan: the log shows its end
         Render-HookLogFromState -ForceSnapshot
     } else {
+        if ($missingChanged -and $Script:HookViewMode -eq "Log" -and -not $Script:HookLogEmptied) { Render-HookLogFromState -ForceSnapshot }
         if ($Script:HookViewMode -eq "Log") { $HookLogBox.ScrollToEnd() }
         if ($timelineAdded -and (Get-Command -Name 'Update-HookOverviewDisplay' -ErrorAction SilentlyContinue)) { Update-HookOverviewDisplay }
     }
@@ -51906,7 +53358,7 @@ function Invoke-CopyLiveHookSummary {
     $lines = [System.Collections.Generic.List[string]]::new()
     [void]$lines.Add("ZeroHook v$AppDisplayVersion - Live DLL Hooks summary")
     [void]$lines.Add("Target: $($target.Name) (PID $($target.Id), $($snap.Bitness)) | Modules: $($snap.TotalModuleCount) | State: $($snap.State)")
-    if ($target.Path) { [void]$lines.Add("Path: $(Hide-Username $target.Path)") }
+    if ($target.Path) { [void]$lines.Add("Path: $(Hide-Username (Resolve-XboxGamePath $target.Path))") }
     if ($snap.PSObject.Properties['Graphics'] -and $snap.Graphics -and $snap.Graphics.Summary) {
         [void]$lines.Add("Graphics: $($snap.Graphics.Summary)")
     }
@@ -51921,7 +53373,7 @@ function Invoke-CopyLiveHookSummary {
         if ($fth.Supported -and $fth.Readable -and @($fth.Entries).Count -gt 0) {
             $tPath = "$($target.Path)".Trim()
             $tExe = if ($tPath) { [System.IO.Path]::GetFileName($tPath) } else { "$($target.Name).exe" }
-            $fthHit = @($fth.Entries | Where-Object { ($tPath -and $_.Path -ieq $tPath) -or (-not $tPath -and $_.ExeName -ieq $tExe) }).Count -gt 0
+            $fthHit = @($fth.Entries | Where-Object { ($tPath -and $_.Path -in @($tPath, (Resolve-XboxGamePath $tPath))) -or (-not $tPath -and $_.ExeName -ieq $tExe) }).Count -gt 0
             if ($fthHit) { [void]$lines.Add("FTH: ACTIVE (Fault Tolerant Heap enabled for this process)") }
         }
     } catch { }
@@ -51957,6 +53409,11 @@ function Invoke-CopyLiveHookSummary {
             }
         }
     }
+    $missing = @($snap.NotLoaded | Where-Object { $_ })
+    if ($missing.Count -gt 0) {
+        [void]$lines.Add("In the $(Get-HookTargetNoun -Path $target.Path)'s folder, but not loaded ($($missing.Count)):")
+        foreach ($n in $missing) { [void]$lines.Add("  - $($n.Title): $($n.Names -join ', ')$(if ($n.Reason) { " - $($n.Reason)" })") }
+    }
     try {
         [System.Windows.Clipboard]::SetText((Hide-Username ($lines -join "`r`n")))
         Set-HookStatus -Text "Summary copied ($($target.Name))" -Kind "good"
@@ -51972,7 +53429,7 @@ function Invoke-CopyLiveHookSummary {
 # in meanwhile wait until then (Read-ModuleLoadEvents).
 function Test-HookWatchWaitsForDpc {
     $ctx = $Script:DpcCtx
-    return [bool]($ctx -and $ctx.Running -and ([string]$ctx.Phase) -in @('Preparing', 'Countdown', 'Starting', 'Measuring'))
+    return [bool]($ctx -and $ctx.Running -and ([string]$ctx.Phase) -in @('Preparing', 'Countdown', 'Starting', 'Calm', 'Measuring'))
 }
 
 # After Scan once, Pick game window and Stop watching nothing asks for the program again. While its scan is on the page, this looks
@@ -53534,9 +54991,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "USB docks & 2.4 GHz dongles:", "if a wireless or docked controller drops out, reconnecting the dock/dongle or enabling USB power-saving off in Tools > Windows tweaks (AC power) often fixes it."
     )
     Add-GuideTerms $opt "Windows tweaks (none by default)" @(
-        "Overview:", "twenty-seven optional, reversible Windows tweaks under Windows tweaks on the Tools tab, grouped into latency & power and Windows & QoL tweaks.",
+        "Overview:", "twenty-seven optional, reversible Windows tweaks under Windows tweaks on the Tools tab, grouped into latency & power, Windows & QoL and Windows Update.",
         "Latency & power:", "Fault Tolerant Heap (FTH) off (x64), sleep and power diagnostic logs off, MMCSS background CPU reserve (20% -> 10%), PCI network adapter (NIC) power-saving off, USB power-saving off (Selective Suspend & USB 3 LPM, AC power only), PCIe Link State Power Management (ASPM) off (AC power only; not with an Intel Arc card, which needs it to save power at idle), Storage power-saving off (NVMe latency tolerance 0 ms, SATA AHCI LPM Active and HDD turn-off Never, AC power only), boot-time kernel logger off (GlobalLogger; only on PCs where other software switched it on, needs restart), undo leftovers of tweak packs (only where one is set, needs restart: puts back Windows' own values for processor threads that programs are kept off, for threaded DPCs and for a mouse queue that is too small; ZeroHook asks first), and Windows keeps back less video memory (separate graphics cards with 4 GB or more, needs restart. It only matters in games that run out of video memory, and how much it helps there hasn't been measured: if the game runs worse or no better, untick it and restart. ZeroHook asks first, and Block Everything, Auto-Run and profiles never switch it on).",
-        "Windows & QoL:", "Windows 11 Dynamic Lighting off, Windows Fast Startup off (keeps Hibernate), File Explorer background preloading off (Windows 11), Win32 Long Paths enabled (remove 260-character limit), Taskbar 'End task' button (Windows 11 23H2+), Startup app delay off (Explorer Serialize, best on SSDs), Communications audio ducking off (stop Windows lowering game volume by 80% on voice chat), Keep Windows from emptying the DirectX Shader Cache (its automatic clean-up then leaves it alone; also a tick box in the Shader Cache window), Mouse acceleration off (Enhance pointer precision; most newer first-person games ignore it, many strategy, MOBA and older games don't), Sticky Keys, Toggle Keys and Filter Keys shortcuts off (pressing Shift five times no longer interrupts a game; the features stay), Keyboard layout shortcuts off (Alt+Shift and Ctrl+Shift no longer switch the layout in the middle of a game, Win+Space still does; only with two or more layouts), Windows Search indexes less (Windows 11 24H2+ then stops adding the folders you use most to its search index by itself; it also takes back a policy that has Windows index at full speed while you play), driver updates through Windows Update off (you update your drivers yourself; Microsoft documents it for Pro, Education and Enterprise), Stay on this Windows release (Windows 11 only: Windows Update doesn't bring the next yearly release by itself, security updates keep coming until Microsoft stops them for yours. ZeroHook asks first, and Block Everything, Auto-Run and profiles never switch it on. After an upgrade by hand, untick it; the tile says 'check' then), early Windows features and optional updates off (only where somebody switched them on), Windows Health and Optimized Experiences service only when needed (desktops with Windows 11 24H2 or newer; it's set to Manual, so it no longer starts with Windows; no FPS effect), and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
+        "Windows & QoL:", "Windows 11 Dynamic Lighting off, Windows Fast Startup off (keeps Hibernate), File Explorer background preloading off (Windows 11), Win32 Long Paths enabled (remove 260-character limit), Taskbar 'End task' button (Windows 11 23H2+), Startup app delay off (Explorer Serialize, best on SSDs), Communications audio ducking off (stop Windows lowering game volume by 80% on voice chat), Keep Windows from emptying the DirectX Shader Cache (its automatic clean-up then leaves it alone; also a tick box in the Shader Cache window), Mouse acceleration off (Enhance pointer precision; most newer first-person games ignore it, many strategy, MOBA and older games don't), Sticky Keys, Toggle Keys and Filter Keys shortcuts off (pressing Shift five times no longer interrupts a game; the features stay), Keyboard layout shortcuts off (Alt+Shift and Ctrl+Shift no longer switch the layout in the middle of a game, Win+Space still does; only with two or more layouts), Windows Search indexes less (Windows 11 24H2+ then stops adding the folders you use most to its search index by itself; it also takes back a policy that has Windows index at full speed while you play), Windows Health and Optimized Experiences service only when needed (desktops with Windows 11 24H2 or newer; it's set to Manual, so it no longer starts with Windows; no FPS effect), and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
+        "Windows Update:", "driver updates through Windows Update off (you update your drivers yourself; Microsoft documents it for Pro, Education and Enterprise), early Windows features and optional updates off (only where somebody switched them on), and Stay on this Windows release (Windows 11 only: Windows Update doesn't bring the next yearly release by itself, security updates keep coming until Microsoft stops them for yours. ZeroHook asks first, and Block Everything, Auto-Run and profiles never switch it on. After an upgrade by hand, untick it; the tile says 'check' then).",
         "How Restore works:", "every item's original value (including each PCI network adapter's individual power-saving properties and the AC indexes of every power plan a tweak was applied on) is recorded before changing, so unticking or Restore Everything puts everything back cleanly without resetting Windows networking or power plans.",
         "Restart or sign-out:", "after Save, ZeroHook asks you to restart Windows only when a tweak that needs a restart (FTH, MMCSS, NIC power-saving, Win32 Long Paths, Windows Search, boot-time kernel logger, leftovers of tweak packs, video memory) really changed something. File Explorer background preloading, the taskbar 'End task' button and Startup app delay take effect after you sign out instead, and the Activity Log says so.",
         "Restarts for updates:", "not a tweak, but good to know: Windows restarts for updates outside your active hours. Set the hours you play under Settings > Windows Update > Advanced options > Active hours (Windows 10: Settings > Update & Security > Windows Update > Change active hours)."
@@ -53553,7 +55011,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Balanced + Best performance:", "Windows' own plan with its power mode Best performance: nearly as quick, without a plan of ZeroHook's.",
         "What to expect:", "next to nothing. In one of three games on my PC, both were 0.2 to 0.3% faster than Balanced and used 1 W more, and in the other two there was no difference, not even where the CPU was the limit. With a test program that loads the CPU like a game, the 1% low was 5 to 6% higher. The window helps most when it finds something red in your plan, such as a capped clock. Which CPU handles the graphics card's interrupts isn't part of the ZeroHook plan: Interrupt Affinity sets that.",
         "Short tasks on any CPU:", "some plans from the internet let Windows start short tasks on any CPU, where Balanced prefers the fastest ones on AMD CPUs and lets Windows decide on most others (Windows calls the setting Heterogeneous short running thread scheduling policy, and the value All processors). The window and PC Health Check tell you when yours does. On my PC, an older game ran 5% faster with it, and a newer one had 10% lower 1% lows. So the ZeroHook plan comes without it, and Compare in my game tries it both ways. When your game was faster with it, the plan's card gets a tick box to switch it on. It counts for every game then.",
-        "Compare in my game:", "switches between the plans while you stand still in your game, records every round with PresentMon, and says which differences are real and which ones chance alone can explain. It takes 6 to 14 minutes, depending on how many plans your PC can use. Your plan comes back at the end, also when you stop it or switch to another window. Copy result puts the figures and your PC's main parts on the clipboard, so you can share them.",
+        "Compare in my game:", "switches between the plans while you stand still in your game, records every round with PresentMon, and says which differences are real and which ones chance alone can explain, or that it can't tell because the FPS change too much by themselves. It takes 6 to 14 minutes, depending on how many plans your PC can use. Your plan comes back at the end, also when you stop it or switch to another window. Copy result puts the figures and your PC's main parts on the clipboard, so you can share them.",
         "Undo:", "Go back to my plan in the window, or Restore Everything: your plan and Windows' power mode come back, and the ZeroHook plan is deleted. Block Everything and Auto-Run never choose a plan. ZeroHook leaves the plan alone on laptops and handhelds, where the maker's own modes set the CPU and the graphics card together, and where a policy sets it."
     ) -Pill (New-GuideStatePill { [bool](Get-PowerPlanChoice) })
     Add-GuideTerms $opt "Game Mode list (nothing added by default)" @(
@@ -53653,9 +55111,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Mouse Polling Check:", "move the mouse in quick circles for 10 seconds and see how many times a second it really reports (125 to 8,000 Hz), whether it keeps that rate in fast movements, and whether it pauses. Test buttons counts your clicks and shows a button that clicks twice on one press. It reads only the mouse, only while its window is in front and a test runs, and keeps only the result, in ZeroHook's log on your PC.",
         "USB Port Map:", "read-only live view of every USB host controller (CPU-direct vs Chipset, MSI/Interrupt Affinity state, and free port counts), connected devices grouped under hubs, negotiated link speeds (flagging USB 3 devices that run slow, but not the hubs themselves), and live Awake/Suspended/Off (D0/D2/D3) power states. Plug or move a USB device while the window is open to watch it flash green with a 1-line verdict on which controller it landed on. Uses cached Windows queries so idle devices are never woken, and hides serial numbers and personal phone or Bluetooth names. PC Health Check's Mouse & controller USB card and the Interrupt Affinity tab open it too.",
         "Drivers & Firmware:", "version and date of your graphics, chipset, network, Wi-Fi, Bluetooth and sound drivers, your SSDs' firmware, your BIOS and your monitors in one list (also linked from PC Health Check's Device drivers card). It says something only when there is a reason, such as a driver with a known fault. Check for newer versions compares GeForce and Radeon drivers and AMD Chipset Software with a small list on ZeroHook's GitHub page. ZeroHook never downloads or installs a driver.",
-        "Disk Writes:", "shows which programs write the most to your drives, since they started and in the last minute, with what that makes in an hour and a day, and a card for every drive: how much of its rated life is left, how much was written to it in its life and since Windows started, and its temperature. NVMe drives tell all of this; most SATA and USB drives don't say how worn they are. A drive that reports a problem of its own (spare blocks running out, less reliable, read-only) shows Check this drive in red: back up your important files. The figures are what really reached the drives, not what a program wrote to files in memory. It warns you about programs that write far more than they should: the bugs of autumn 2026 in NVIDIA's drivers 621.14 and 621.24, AMD's 26.10.1 and 26.10.2 and the NVIDIA App 11.0.9, and other programs that keep writing at a rate of 20 GB a day or more. Programs that often write a lot (browsers, Steam, Windows itself) are listed, but not judged. For scale: an SSD with 1 TB is usually rated for 200 to 600 TB, so 30 GB a day is nothing to worry about. Copy copies it all as text. Nothing is measured while the window is closed.",
+        "Disk Writes:", "shows which programs write the most to your drives, since they started and in the last minute, with what that makes in an hour and a day, and a card for every drive: how much of its rated life is left, how much was written to it in its life and since Windows started, and its temperature. NVMe drives tell all of this; most SATA and USB drives don't say how worn they are. An NVMe drive also says how often it couldn't read data back (its share of life left turns amber then), and, from an hour on, for how long it was too hot in its life. A drive that reports a problem of its own (spare blocks running out, less reliable, read-only) shows Check this drive in red: back up your important files. The figures are what really reached the drives, not what a program wrote to files in memory. It warns you about programs that write far more than they should: the bugs of autumn 2026 in NVIDIA's drivers 621.14 and 621.24, AMD's 26.10.1 and 26.10.2 and the NVIDIA App 11.0.9, and other programs that keep writing at a rate of 20 GB a day or more. Programs that often write a lot (browsers, Steam, Windows itself) are listed, but not judged. For scale: an SSD with 1 TB is usually rated for 200 to 600 TB, so 30 GB a day is nothing to worry about. Copy copies it all as text. Nothing is measured while the window is closed.",
         "Overlay & app FPS cost:", "what overlays and background apps typically cost in FPS, frame time and 1% lows. The first card shows what you measured yourself. The others are typical ranges from independent testing and community captures, not measured on this PC.",
-        "What changed?:", "for games that ran better last week: lists by day what was updated, installed or set differently on this PC in the last 30 days (also behind the button of that name in PC Health Check). Graphics and other drivers, Windows updates, Core isolation, programs, Steam games and what ZeroHook changed. Nothing has to be saved beforehand, because Windows notes most of it by itself. ZeroHook also compares each PC Health Check with the ones before it, and shows the cards that looked different and a new BIOS. Copy list copies all of it without your user name."
+        "What changed?:", "for games that ran better last week: lists by day what was updated, installed or set differently on this PC in the last 30 days (also behind the button of that name in PC Health Check). Graphics and other drivers, Windows updates, Core isolation, programs, Steam games and what ZeroHook changed. Nothing has to be saved beforehand, because Windows notes most of it by itself. ZeroHook also compares each PC Health Check with the ones before it, and shows the cards that looked different and a new BIOS. If you kept FPS & Latency Checks of a game from different days, it also says whether the game ran slower, faster or about the same. Copy list copies all of it without your user name and the names of these games."
     )
     Add-GuideTerms $tools "More FPS, less latency" @(
         "Windows tweaks:", "settings for latency and everyday use, all off until you tick them, and each can be undone.",
@@ -53680,30 +55138,33 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "Share System Scan:", "helps me add bloat I have never seen, also under Help & logs. The next card says what is in it."
     )
     Add-GuideCard $tools "Share System Scan" @(
-        "On the Tools tab and under Help & logs. Saves a zip on your Desktop for GS: services, background programs and their CPU use, scheduled tasks, startup entries (with Enabled/Disabled state), Store apps' startup tasks, Vulkan layers (with Always vs Env-gated activation), non-Microsoft Winsock, AppInit_DLLs and OpenXR implicit layers, installed apps (games from the stores ZeroHook knows are only counted) and drivers, and which of them ZeroHook already handles. Also the problems Windows recorded in the last 30 days (.NET errors keep only the exception type or hex code, no file paths or messages; noting when Windows Error Reporting is disabled) and what blue screens' crash files say (names and codes only; the files stay on your PC), your PC's main parts (displays, page file, power plan with Fast Startup and AC core parking, any non-default timer tweaks, device driver health, sound devices with a driver problem, and privacy-safe audio output type/format/APO vendors with no personal Bluetooth device names), Core isolation / VBS (Memory integrity, and what keeps VBS running without it), Control Flow Guard (CFG) and Fault Tolerant Heap (FTH) status, whether Windows' boot-time kernel logger (GlobalLogger) is switched on, Windows Defender's status and how many exclusions it has (numbers only), the graphics card's memory, PC Health Check's results, and your ZeroHook options.",
+        "On the Tools tab and under Help & logs. Saves a zip on your Desktop for GS: services, background programs and their CPU use, scheduled tasks, startup entries (with Enabled/Disabled state), Store apps' startup tasks, Vulkan layers (with Always vs Env-gated activation), non-Microsoft Winsock, AppInit_DLLs and OpenXR implicit layers, installed apps (games from the stores ZeroHook knows are only counted) and drivers, and which of them ZeroHook already handles. Also the problems Windows recorded in the last 30 days (.NET errors keep only the exception type or hex code, no file paths or messages; noting when Windows Error Reporting is disabled) and what blue screens' crash files say (names and codes only; the files stay on your PC), your PC's main parts (displays, page file, power plan with Fast Startup and AC core parking, any non-default timer tweaks, device driver health, sound devices with a driver problem, and privacy-safe audio output type/format/APO vendors with no personal Bluetooth device names), Core isolation / VBS (Memory integrity, and what keeps VBS running without it), Control Flow Guard (CFG) and Fault Tolerant Heap (FTH) status, whether Windows' boot-time kernel logger (GlobalLogger) is switched on, Windows Defender's status and how many exclusions it has (numbers only), how many reports Windows keeps about parts of it that hung (numbers and the newest date only), the graphics card's memory, PC Health Check's results, and your ZeroHook options.",
         "GS uses scans to add new bloat and hooks and to find faults. A bar above the list on the first tab shows the progress, and Cancel next to it stops the scan without saving anything. A scan usually takes 10 to 30 seconds. When Windows doesn't answer, that part is left out and summary.txt says so.",
         "Add ZeroHook's own report, a tick box in the question, puts what Save Report writes into the same zip. GS needs it when something doesn't work. It can name games; untick it to leave it out.",
         "Your user name, display name, email, cloud organization (%ORG%), UNC server (%SERVER%) and PC name, VPN tunnel names, MAC addresses, home network addresses (192.168.x.x, 10.x.x.x and so on), IPv6 addresses and Steam IDs are hidden. No command lines of your programs, documents, browser data or passwords are included, and nothing is uploaded: you send the zip yourself. A random PC ID tells GS which scans came from the same PC; it isn't based on your hardware or account."
     )
     Add-GuideTerms $tools "FPS & Latency Check" @(
         "Read-only:", "ZeroHook only measures here and changes no settings.",
-        "Kernel trace & metrics:", "measures active system timer resolution, timer wake-up jitter (opting the probe thread out of Windows 11 background Power Throttling / EcoQoS with a brief warm-up so in-game checks stay accurate on hybrid CPUs, and recording timestamps for the worst > 500 us wake-up stalls), per-CPU interrupt/DPC load (with the CPUs your devices are pinned to, now or after a restart, and those that do your wired network adapter's receive work, RSS; when one CPU does most of the work, a note says whether it was for the graphics card and points to Interrupt Affinity) and per-driver DPC/ISR times for 15, 30, 60 (default) or 120 seconds (after a 3-second hands-off countdown) using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR), preserving lower-ranked drivers spiking >= 250 us beyond the top 10, and flagging nested hardware ISR preemption on long DPC spikes (inclusive vs exclusive time). Records your CPU, motherboard/BIOS (with its date), RAM, the network adapter you're online with (Wi-Fi or Ethernet, with its driver's version and date), Windows build, active power plan (with Windows' Power mode on Balanced, plus battery status when unplugged and active VBS / Memory integrity (HVCI) state when on) and GPU driver version in the header (no serials or PC/user names).",
-        "Plain-English Summary & built-in checks:", "appends a Plain-English Summary for drivers spiking >= 250 us (matching the figures at the top of the tab) plus read-only checks for laptop battery power (On battery), a PC that slept or stood still during the check (PC slept: run it again), timer stalls matching a driver spike (Timer match), drivers whose long spikes come at a fixed interval, which often points to an app that polls your hardware (Fixed rhythm), stutters without a known cause that do the same (Stutter rhythm), USB devices that left and came back (USB drop-out), a Windows Defender scan during the check (Windows Defender), dropped ETW events/buffers (Trace drops), extreme > 1.0 s freezes (Long freeze), majority ISR-preempted DPC spikes (Nested ISR) and lost saved interrupt pins (Saved pin, when a driver update resets a kept Interrupt Affinity layout). If the kernel trace cannot start, the report says that the per-driver tables are missing and to close other tracing or profiling tools or restart Windows before running the check again. When Windows' boot-time kernel logger (GlobalLogger) is switched on and keeps the NT Kernel Logger busy, so the check has to trace through WPR, the summary says so and names the Windows tweak that switches it off. When a device on the motherboard or its cards has no working driver, or an AMD PC lacks AMD Chipset Software and the drivers it brings, the summary ends with a note pointing to PC Health Check > Device drivers.",
+        "Kernel trace & metrics:", "measures active system timer resolution, timer wake-up jitter (opting the probe thread out of Windows 11 background Power Throttling / EcoQoS with a brief warm-up so in-game checks stay accurate on hybrid CPUs, asking Windows for the 1 ms clock that games use when no game is open, so the result doesn't depend on which programs run, and recording timestamps for the worst > 500 us wake-up stalls), per-CPU interrupt/DPC load (with the CPUs your devices are pinned to, now or after a restart, and those that do your wired network adapter's receive work, RSS; when one CPU does most of the work, a note says whether it was for the graphics card and points to Interrupt Affinity) and per-driver DPC/ISR times for 15, 30, 60 (default) or 120 seconds (after a 3-second hands-off countdown) using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR), preserving lower-ranked drivers spiking >= 250 us beyond the top 10, and flagging nested hardware ISR preemption on long DPC spikes (inclusive vs exclusive time). Records your CPU, motherboard/BIOS (with its date), RAM, the network adapter you're online with (Wi-Fi or Ethernet, with its driver's version and date), Windows build, active power plan (with Windows' Power mode on Balanced, plus battery status when unplugged and active VBS / Memory integrity (HVCI) state when on) and GPU driver version in the header (no serials or PC/user names).",
+        "Plain-English Summary & built-in checks:", "appends a Plain-English Summary that names the drivers with pauses of 1 ms or more (shorter ones only get a note that there is nothing to fix) plus read-only checks for laptop battery power (On battery), a PC that slept or stood still during the check (PC slept: run it again), timer stalls matching a driver spike (Timer match), one CPU that is busy with drivers' work (Busy CPU), drivers whose long spikes come at a fixed interval, which often points to an app that polls your hardware (Fixed rhythm), stutters that do the same without a long driver spike (Stutter rhythm), USB devices that left and came back (USB drop-out), a Windows Defender scan during the check (Windows Defender), dropped ETW events/buffers (Trace drops), extreme > 1.0 s freezes (Long freeze), majority ISR-preempted DPC spikes (Nested ISR) and lost saved interrupt pins (Saved pin, when a driver update resets a kept Interrupt Affinity layout). If the kernel trace cannot start, the report says that the per-driver tables are missing and to close other tracing or profiling tools or restart Windows before running the check again. When Windows' boot-time kernel logger (GlobalLogger) is switched on and keeps the NT Kernel Logger busy, so the check has to trace through WPR, the summary says so and names the Windows tweak that switches it off. When a device on the motherboard or its cards has no working driver, or an AMD PC lacks AMD Chipset Software and the drivers it brings, the summary ends with a note pointing to PC Health Check > Device drivers.",
+        "What the colors mean:", "a driver's longest pause (DPC or ISR) is green under 250 us, blue under 1 ms (longer than usual, but too short to hear or to make a game stutter), amber from 1 to 3 ms (worth checking, because sound can crackle) and red over 3 ms. Every driver counts the same, with and without a game. Microsoft's own media test draws its lines at 1 and 3 ms too; its stricter guideline (100 us DPC, 25 us ISR) is meant for the makers of drivers. The timer is green when 99% of its delays are under 250 us and all of them under 1 ms, and blue when they are longer, but nothing to fix. That's common on laptops, whose CPU sleeps more deeply. It turns amber when the 99% reach 1.1 ms or one delay takes 3 ms (in a game also from 5 a minute over 1 ms on), and red when one takes 5 ms or 5 a minute take over 2 ms. One CPU's time for drivers' work turns amber from 30% on in a game, where the graphics card alone takes 5 to 16%, or when you pinned a device to it, otherwise from 10% on, and red from 50% on.",
         "Timer & clock settings:", "the summary also names what forces a timer resolution under 1 ms while the PC is idle (the programs that hold it, from Windows' own energy report, powercfg /energy, which then runs for 5 seconds after the measurement; otherwise running tools such as ISLC / SetTimerResolution / TimerTool), GlobalTimerResolutionRequests = 1, forced HPET clocks, and timer flags from optimizer guides that Windows was started with (useplatformclock, useplatformtick, disabledynamictick), with the command that removes them; ZeroHook never runs it. In a check without a game, a Hidden cause note says when no driver work explains repeated timer stalls (the ones over 1 ms are looked up in the trace). Its advice goes by your actual VBS / Memory integrity state and points at the BIOS, a hypervisor, or hardware-monitor and RGB apps polling the motherboard, instead of blaming a driver.",
         "Baselines & multi-run checks:", "click Save as baseline before a GPU driver update or interrupt change (saved to dpc-baseline.json) so later runs automatically append a Comparison vs Saved Baseline table (an idle check compares kernel driver latency, not in-game FPS; for those, run the check with the game open). Set Runs to 3 or 5 to run the check that many times in a row, each with its own trace and countdown: the report starts with a table of every run (timer 99% / 99.9% / worst, delays over 500 us, the longest driver spike and its driver, the busiest CPU by DPC and interrupt time) with their average and range, marks unusual runs (> 2x the others) and runs with a game open. When the baseline has several runs too, a difference only counts as better or worse when chance can't explain it. The screen stays on and the PC awake during any check, Start check turns into Stop (keeping finished runs), and a falling beep signals completion. Auto-Optimize (Guided) and Verify Now always run once. Leave your PC idle for idle checks; if a game is open (from your store libraries, Windows' Game Mode list, or the foreground window when started with the hotkey), the report names the game and notes when only one side had a game open.",
-        "Overview & Past checks:", "the card at the top shows the average FPS and the game's name (without a game: the verdict), the summary's first line, and Show details for the other notes, your PC and what the check itself cost. Below it the results open in a visual Overview (what else the check found, when something needs a look; baseline comparison table with a GPU driver change badge when versions differ, color-coded driver DPC/ISR latency bars with plain-English fix tips and each driver's load in % of one CPU in hover tooltips, timer and spikes cards, and collapsible per-CPU load with a 1-click Open Interrupt Affinity shortcut on imbalance warnings), with a 1-click Full text report toggle showing the exact plain-text report. When a finding in the summary names one of ZeroHook's tools, a link under it opens that tool. Hover any figure in the row at the top, any figure of the Frame times card or any Overview section header for a plain-English explanation of what that number looks and feels like in games (also summarized inside How it works). Share picture stands beside Start check; Save as baseline, Copy report, Save report (.txt) and Clear are links above the report, and Clear baseline is behind the line about your baseline, once you have one. Live Interrupts & DPCs opens the live monitor. Past checks (N) shows your saved-check count and keeps the checks you finish on your PC only (the newest 100, at most 200 MB, plus every one you gave a note): open one to see its whole report again next to your baseline, make it your baseline, or click Compare on two of them.",
-        "Compare two checks:", "click Compare on two of your Past checks. The tab then shows the later one against the earlier one, with the comparison at the top and the earlier frame times as a grey line in the graph. End comparison goes back to your baseline.",
-        "Share picture:", "puts the whole check on one picture (2560x1440) and copies it, so you can paste it into Discord right away; you can also save it as a PNG. With Frame Generation on, its graph uses green Display time (ms on screen) so it matches the headline FPS, median and longest-frame tiles. It names the game, the drivers and, if you want, your PC's parts. With two past checks side by side, your notes on them are on it too. It never names your Windows account, your PC or other programs.",
-        "Frame times in your game:", "open a game (from your store libraries or Tools > Game Mode list), click Start check, switch back to the game (you get 10 seconds) and play - or press the hotkey inside any game (including standalone or custom games not on any list; the hotkey detects whichever game window is in front while skipping browsers, launchers and system tools): a rising beep tells you when it starts to record, and a falling one when it has ended. Next to the driver results, the report then shows the game's average FPS, 1% and 0.1% lows and stutters, worked out the same way as in CapFrameX, the number at the top is the average FPS, and the row of figures gets a fourth one with what limited them (the graphics card, the CPU, or an FPS cap or VSync). It also shows whether the CPU, the graphics card, an FPS cap or VSync set the pace, and what helps in that case; on PCs with two graphics chips, which one your game ran on, and how to change it when it was the slow one built into the CPU; and how Windows showed the frames (present mode, VSync, tearing). Your graphics driver works longer while it draws a game: if no frame stuttered, its spikes under 2 ms are blue and need no fix.",
-        "PC latency & frame latency:", "in games with NVIDIA Reflex, the report shows the PC latency: roughly the time from your click reaching the PC to the frame going to the screen, and how much of it went to the game, the graphics card and the way to the screen. Other games get the frame latency instead (not with an FPS cap, VSync or frame generation): the time from the start of a frame until the screen gets it, without your input's part.",
-        "What else can hold a game back:", "the report also shows how fast the CPU ran compared with its base speed, how much of the graphics card other programs used, by name, and how many frames never reached the screen (some are normal: without tearing, a screen can't show more of them than its refresh rate). The summary has a note when one of these stood out: a CPU that was held below its base speed for a good part of the check, or set the pace without reaching it (CPU speed); other programs that took 5% or more of the graphics card while it set the pace (Graphics card use); frames that got lost although the screen could have shown them (Frames not shown; ignore it with FSR frame generation on a Radeon card, where PresentMon can count shown frames as lost); a game that ran below the range of your screen's G-SYNC or FreeSync for 5% of the time or more (Variable refresh); and finished frames that waited longer than a whole frame for the graphics card, which adds input lag (Render queue). Section 2 of the report names the programs that read the most from the disk, had to wait for memory that was on the disk, and woke up the most.",
+        "Overview & Past checks:", "the card at the top shows the average FPS and the game's name (without a game: the verdict), the summary's first line, and Show details for the other notes, your PC and what the check itself cost. Below it the results open in a visual Overview (what else the check found, when something needs a look; baseline comparison table with a GPU driver change badge when versions differ, color-coded driver DPC/ISR latency bars, the longest first, with plain-English fix tips and each driver's load in % of one CPU in hover tooltips, timer and spikes cards, and collapsible per-CPU load with a 1-click Open Interrupt Affinity shortcut on imbalance warnings), with a 1-click Full text report toggle showing the exact plain-text report. When a finding in the summary names one of ZeroHook's tools, a link under it opens that tool. Hover any figure in the row at the top, any figure of the Frame times card or any Overview section header for a plain-English explanation of what that number looks and feels like in games (also summarized inside How it works). Share picture stands beside Start check; Save as baseline, Copy report, Save report (.txt) and Clear are links above the report, and Clear baseline is behind the line about your baseline, once you have one. Live Interrupts & DPCs opens the live monitor. Past checks (N) shows your saved-check count and keeps the checks you finish on your PC only (the newest 100, at most 200 MB, plus every one you gave a note): open one to see its whole report again next to your baseline, make it your baseline, or click Compare on two of them.",
+        "Compare two checks:", "click Compare on two of your Past checks. The tab then shows the later one against the earlier one, with the comparison at the top and the earlier frame times as a grey line in the graph. End comparison goes back to your baseline. Open somebody else's recording, at the top right of that list, shows a file like a check: an export from ZeroHook, a capture from CapFrameX, or a CSV file from PresentMon or NVIDIA FrameView. Compared with one of yours, it says how far apart the two are.",
+        "Share picture:", "puts the whole check on one picture (2560x1440) and copies it, so you can paste it into Discord right away; you can also save it as a PNG. With Frame Generation on, its graph uses green Display time (ms on screen) so it matches the headline FPS, median and longest-frame tiles. It names the game, the drivers and, if you want, your PC's parts and the mods and overlays in the game (a tick box each; the one for the mods is off until you tick it). With two past checks side by side, your notes on them are on it too. It never names your Windows account, your PC or any other program.",
+        "Frame times in your game:", "open a game (from your store libraries or Tools > Game Mode list), click Start check, switch back to the game (you get 10 seconds) and play - or press the hotkey inside any game (including standalone or custom games not on any list; the hotkey detects whichever game window is in front while skipping browsers, launchers and system tools): a rising beep comes right before it starts to count, and a falling one when it has ended. Next to the driver results, the report then shows the game's average FPS, 1% and 0.1% lows and stutters, worked out the same way as in CapFrameX, the number at the top is the average FPS, and the row of figures gets a fourth one with what limited them (the graphics card, the CPU, or an FPS cap or VSync). It also shows whether the CPU, the graphics card, an FPS cap or VSync set the pace, and what helps in that case; on PCs with two graphics chips, which one your game ran on, and how to change it when it was the slow one built into the CPU; and how Windows showed the frames (present mode, VSync, tearing).",
+        "PC latency & frame latency:", "in games with NVIDIA Reflex, the report shows the PC latency: roughly the time from your click reaching the PC to the frame going to the screen, and how much of it went to the game, the graphics card and the way to the screen. If a game reports it for too few of its frames, the report says so. Other games get the frame latency instead (not with an FPS cap, VSync or frame generation): the time from the start of a frame until the screen gets it, without your input's part.",
+        "What else can hold a game back:", "the report also shows how fast the CPU ran compared with its base speed, how much of the graphics card other programs used, by name, and how many frames never reached the screen (some are normal: without tearing, a screen can't show more of them than its refresh rate). The summary has a note when one of these stood out: a CPU that was held below its base speed for a good part of the check, or set the pace without reaching it (CPU speed); other programs that took 5% or more of the graphics card while it set the pace (Graphics card use); frames that got lost although the screen could have shown them (Frames not shown; ignore it with FSR frame generation on a Radeon card, where PresentMon can count shown frames as lost); a game that ran below the range of your main screen's G-SYNC or FreeSync for 5% of the time or more (Variable refresh); a game whose video memory was full for 10% of the time or more (Video memory); and finished frames that waited longer than a whole frame for the graphics card, which adds input lag (Render queue). Section 2 of the report names the programs that read the most from the disk, had to wait for memory that was on the disk, and woke up the most.",
         "What was behind each stutter:", "the check also records which programs ran, what was read from the disks, how full the graphics card's memory was and, in DirectX 12 games, which shaders were compiled. Every stutter then gets the cause that fits best: shaders being compiled, full video memory, the game loading from the disk, another program (by name, also an antivirus program that checked a file while the game waited), a driver, the graphics card, a USB device that dropped out, or the game itself, or Unknown when nothing fits. For svchost.exe it also says which Windows service it was, or that several share it. That is what fits, not proof, so run the check a second time before you blame a driver or a program. Windows doesn't report the shaders of DirectX 11 and Vulkan games, and the report says so.",
         "Video memory:", "the report says how much of it the game used of what Windows gives it, and for how long it was full. Windows then moves some of the game's data to the much slower RAM, which can cause stutter. Lower the texture quality first, then ray tracing and frame generation, and close browsers and other programs that use the graphics card. Integrated graphics use the PC's RAM, so there is no such line for them.",
-        "The graph & charts:", "five tabbed views (Frame Time, FPS, CPU & GPU, PC Latency, All tracks) with a Y-axis selector (Auto-fit, Tight, Full (0-based)). Frame Time shows both present/rendered frame time (blue) and on-screen display time (green) with clickable legend pills (showing stutter hit counts) and an optional Moving avg dashed overlay (off by default, drawn on top when toggled on). FPS defaults to a single green line (with a Rendered FPS pill when Frame Generation is on). CPU & GPU offers clickable CPU busy / GPU busy toggles (in DX12 / Reflex games, CPU busy can include frame-pacing wait). PC latency is drawn without the ups and downs that are only chance (NVIDIA's test clicks land at random moments within a frame). All tracks and Share picture stack frame pacing, CPU & GPU work, PC latency, other programs (large window) and events on one timeline - using green Display time - ms on screen when Frame Generation is on. Coral-red 2.5x threshold lines and numbered dots mark the 12 longest stutters, with a callout strip, Next stutter cycling, Reset view (Esc, or Home in the large window), and a color-coded hover popup (no duplicate Frame row under Frame Gen). The list under the graph says how long each stutter took and what was behind it. Open large shows the graph in a window of its own: turn the mouse wheel to zoom down to a bar for every frame, drag to move, and use Page Up and Page Down to go from stutter to stutter. Save as picture saves what you see, and Export for CapFrameX saves the frame times as a CSV file that CapFrameX opens. The charts under it show a horizontal FPS breakdown bar chart (P95, Average, P1, 1% low, P0.1, 0.1% low, plus Rendered FPS with Frame Generation, with an FPS / ms toggle right on the card), the time lost by cause, your last checks of the same game (click a point to open that check; on a laptop or handheld it also shows which ones ran on battery), the time spent at each frame rate and where the PC latency went.",
-        "Real or chance:", "Save as baseline keeps an in-game baseline of its own. Change one thing, check again in the same scene, and the report compares FPS, lows, stutters and PC latency. The comparison also says what you changed in ZeroHook between the two checks: items blocked or restored, Interrupt Affinity, power plan and more, and which known apps ran in only one of them. With at least two runs on each side (set Runs to 3 or 5) it also says which differences are real and which ones chance alone can explain. A real one also has to be larger than what restarting a game changes by itself: 2% of the average FPS, 5% of the 1% low and of PC latency, 10% of the 0.1% low and of the stutters. Two checks with two different FPS caps, or with frame generation on in only one of them, count as neither a gain nor a loss. Different refresh rates or VSync settings get a note, and so does a single check with under 3,000 frames, because its lows rest on few of them. If you can, alternate: without, with, without, with. In Past checks, Several on each side puts more than one check of a game on the Before and the After side. The FPS cost window then shows the difference you measured yourself.",
-        "PresentMon & how it works:", "the frame times come from Intel's free PresentMon, which reads them from Windows' own events; nothing is loaded into the game. PresentMon records both present time (MsBetweenPresents) and display time (MsBetweenDisplayChange). With Frame Generation off, FPS, lows and the graph use present times (matching CapFrameX's default); with Frame Generation on, ZeroHook switches automatically to display times so generated frames count with their real on-screen pacing, including NVIDIA hardware Flip Metering (read by PresentMon 2.4.1+ from the NVIDIA driver and added to display time). ZeroHook recognizes Frame Generation when the game hands over its frames in pairs or groups, as with NVIDIA's; AMD FSR 3 and Intel XeSS frame generation are untested and may count as normal FPS. ZeroHook uses the copy that came with Intel's PresentMon or CapFrameX, if it's version 2.4.1 or newer (older ones can get on-screen times wrong with frame generation on RTX 50 cards). If you have no such copy, your first click on Start check with a game open asks whether ZeroHook should download one (about 1 MB, from Intel's GitHub page; ZeroHook checks its SHA-256 and Intel's signature before using it). Nothing gets installed: no service and no driver. It runs only during a check or a power plan comparison. The hotkey doesn't ask: Get PresentMon on the check's Overview downloads it at any time, Remove PresentMon deletes it again, and the How it works link at the right of that row opens a full plain-English and technical breakdown.",
+        "The graph:", "five tabbed views (Frame Time, FPS, CPU & GPU, PC Latency, All tracks) with a Y-axis selector (Auto-fit, Tight, Full (0-based)). Frame Time shows both present/rendered frame time (blue) and on-screen display time (green) with clickable legend pills (showing stutter hit counts) and an optional Moving avg dashed overlay (off by default, drawn on top when toggled on). FPS defaults to a single green line (with a Rendered FPS pill when Frame Generation is on). CPU & GPU offers clickable CPU busy / GPU busy toggles (in DX12 / Reflex games, CPU busy can include frame-pacing wait). PC latency is drawn without the ups and downs that are only chance (NVIDIA's test clicks land at random moments within a frame). All tracks and Share picture stack frame pacing, CPU & GPU work, PC latency, other programs (large window) and events on one timeline - using green Display time - ms on screen when Frame Generation is on. Coral-red 2.5x threshold lines and numbered dots mark the 12 longest stutters, with a callout strip, Next stutter cycling, Reset view (Esc, or Home in the large window), and a color-coded hover popup (no duplicate Frame row under Frame Gen). The list under the graph says how long each stutter took and what was behind it. Open large shows the graph in a window of its own: turn the mouse wheel to zoom down to a bar for every frame, drag to move, and use Page Up and Page Down to go from stutter to stutter. Save as picture saves what you see, and Export for CapFrameX saves the frame times as a CSV file that CapFrameX opens.",
+        "In the game:", "the report names the mods and overlays that the game had loaded, if Live DLL Hooks knows them by name, and its versions of DLSS, FSR and XeSS. Loaded doesn't mean switched on. ZeroHook looks once, right after the recording, so it doesn't change what is measured, and it leaves out games that seem to have an anti-cheat. A comparison says which mods and overlays only one of the two checks had, and whether a version was another one.",
+        "The charts under the graph:", "a horizontal FPS breakdown bar chart (P95, Average, P1, 1% low, P0.1, 0.1% low, plus Rendered FPS with Frame Generation, with an FPS / ms toggle right on the card), the time lost by cause, your last checks of the same game (click a point to open that check; on a laptop or handheld it also shows which ones ran on battery; a dashed line marks another graphics driver, frame generation setting or DLSS version, and mods or overlays that came or went; FPS, Latency and Stutters beside its title switch the figure), the time spent at each frame rate and where the PC latency went.",
+        "Real or chance:", "Save as baseline keeps an in-game baseline of its own. Change one thing, check again in the same scene, and the report compares FPS, lows, stutters and PC latency. The comparison also says what you changed in ZeroHook between the two checks: items blocked or restored, Interrupt Affinity, power plan and more, and which known apps ran in only one of them. For checks from different days (up to 30 days back), the link 'What else changed on this PC?' opens the tool 'What changed?'. With at least two runs on each side (set Runs to 3 or 5) it also says which differences are real and which ones chance alone can explain. A real one also has to be larger than what restarting a game changes by itself: 2% of the average FPS, 5% of the 1% low and of PC latency, 10% of the 0.1% low and of the stutters. Two checks with two different FPS caps, or with frame generation on in only one of them, count as neither a gain nor a loss. Different screen resolutions, refresh rates or VSync settings get a note, and so do a CPU that ran much slower and other programs that took much more of the CPU or the graphics card in one of them. A single check with under 3,000 frames gets one too, because its lows rest on few of them. If you can, alternate: without, with, without, with. In Past checks, Several on each side puts more than one check of a game on the Before and the After side. The FPS cost window then shows the difference you measured yourself.",
+        "PresentMon & how it works:", "the frame times come from Intel's free PresentMon, which reads them from Windows' own events; nothing is loaded into the game. In games with EA's anti-cheat it can't record: Windows refuses every recording until such a game is closed, and the check says so. PresentMon records both present time (MsBetweenPresents) and display time (MsBetweenDisplayChange). With Frame Generation off, FPS, lows and the graph use present times (matching CapFrameX's default); with Frame Generation on, ZeroHook switches automatically to display times so generated frames count with their real on-screen pacing, including NVIDIA hardware Flip Metering (read by PresentMon 2.4.1+ from the NVIDIA driver and added to display time). ZeroHook recognizes Frame Generation when the game hands over its frames in pairs or groups, as with NVIDIA's; AMD FSR 3 and Intel XeSS frame generation are untested and may count as normal FPS. ZeroHook uses the copy that came with Intel's PresentMon or CapFrameX, if it's version 2.4.1 or newer (older ones can get on-screen times wrong with frame generation on RTX 50 cards). If you have no such copy, your first click on Start check with a game open asks whether ZeroHook should download one (about 1 MB, from Intel's GitHub page; ZeroHook checks its SHA-256 and Intel's signature before using it). Nothing gets installed: no service and no driver. It runs only during a check or a power plan comparison. The hotkey doesn't ask: Get PresentMon on the check's Overview downloads it at any time, Remove PresentMon deletes it again, and the How it works link at the right of that row opens a full plain-English and technical breakdown.",
         "What the check costs:", "with a test program that keeps every core of my CPU busy, a check cost 1% of the FPS at most. The 1% and 0.1% lows showed no difference that chance can't explain. Every report has a line with the CPU time it used and the data it wrote (into temporary files, 2.3 GB at most, which are deleted afterwards). While a check records, ZeroHook reads no hardware sensors (temperatures, power, fan speeds) and asks PresentMon for none, keeping it lighter than CapFrameX's default setup. The CPU's speed and the graphics card's use come from Windows' own performance counters, once every 5 seconds.",
-        "Hotkey for the check:", "$(if ($dpcKeys) { $dpcKeys } else { "The hotkey (switched off right now; Choose next to 'Hotkey off' on that tab sets one)" }) starts a check without leaving your game, as long as ZeroHook is open (minimized is fine), and also detects standalone or custom games in front even if they aren't in a store library or on Windows' Game Mode list. Press it again to end the check early: after $([int]$Script:DpcHotkeyMinSeconds) seconds you still get its report. While a part of Interrupt Affinity's test in your game waits for you, the keys start that part instead (for up to an hour). A low beep means that nothing was measured, or that a check can't start right now. Change, next to the hotkey's name beside Past checks, sets other keys, lets you switch between Instant (default) and a 3-second start delay (plays a short confirm tick right away, waits 3 seconds so your hands can return to your mouse and keyboard, then plays the rising start beep), or switches the hotkey off. A few games keep every key to themselves; use Start check there."
+        "Hotkey for the check:", "$(if ($dpcKeys) { $dpcKeys } else { "The hotkey (switched off right now; Choose next to 'Hotkey off' on that tab sets one)" }) starts a check without leaving your game, as long as ZeroHook is open (minimized is fine), and also detects standalone or custom games in front even if they aren't in a store library or on Windows' Game Mode list. Press it again to end the check early: after $([int]$Script:DpcHotkeyMinSeconds) seconds you still get its report. While a part of Interrupt Affinity's test in your game waits for you, the keys start that part instead (for up to an hour). A low beep means that nothing was measured, or that a check can't start right now. Change, next to the hotkey's name beside Past checks, sets other keys, lets you choose between a 3-second start delay (the default: a short tick says right away that the keys were heard, you have 3 seconds to put your hands back on your mouse and keyboard, and the rising beep comes a second before it counts) and Instant (it counts from about two seconds after the keys), or switches the hotkey off. A few games keep every key to themselves; use Start check there."
     )
     Add-GuideCard $tools "Live DLL Hooks: see what is loaded in a game" @(
         "1. Choose a running game or program (the list is read again every time you open it), or click Pick game window (3s) and switch to the game. Tick Auto-attach to games to start watching by itself whenever a game opens. 32-bit and 64-bit both work.",
@@ -53715,7 +55176,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "The number is green when no overlay is loaded, red while one isn't blocked, amber when a restart or the overlay's own app is needed, and blue when only overlays are loaded that you keep. With several files, Block all blocks them in one click.",
         "Red: overlays and capture. Amber: mods and other third-party DLLs. Blue: the game's own parts (DLSS, FSR, XeSS / XeLL, the DirectX 12 runtime) and NVIDIA's DLSS updates from your driver. Blue is normal, and its files are folded.",
         "Each hook that ZeroHook can block shows its state: Not blocked, with Block and Exclude; Blocked, restart the game (it was loaded before the block); or Kept, because it is on your Exclusions List or because the option that blocks it, Steam Fossilize, AMD overlay or Bonjour, is off. AMD's and Bonjour's have Turn on, which turns that option on after asking. Log view writes NOT BLOCKED, BLOCKED ON DISK, EXCLUDED and KEPT.",
-        "Mods such as ReShade, ReLimiter, Special K, OptiScaler, DXVK, Luma, REFramework, UE4SS, Ultra+, RED4ext, Cyber Engine Tweaks, SCSKiller's recorder and ASI Loader (with its plugin count) are shown for information only and never blocked. The one exception is DLSS 5 Vulkan Bridge: its layer has an option under What to block. CapFrameX's overlay is listed with them, and its Vulkan layer has an option there too. The mark Vulkan layer beside a mod means that it is registered for every Vulkan game, not only for this one. Other files from the game's own folder aren't listed: they're part of the game.",
+        "Mods such as ReShade with its add-ons, ReLimiter, Special K, OptiScaler, DXVK, Luma, REFramework, UE4SS, Ultra+, RED4ext, Cyber Engine Tweaks, SCSKiller's recorder, RTX Encore, Universal MFG Unlocker, MFG Unlock, DLSSG for SM86, DLSS Enabler, ANR, Gyro4All, Anti-Deadzone and ASI Loader (with its plugin count) are shown for information only and never blocked. The one exception is DLSS 5 Vulkan Bridge: its layer has an option under What to block. CapFrameX's overlay is listed with them, and its Vulkan layer has an option there too. The mark Vulkan layer beside a mod means that it is registered for every Vulkan game, not only for this one. Mods often take the name of a Windows file, such as version.dll: ZeroHook then looks at the file itself and at what lies beside it. Other files from the game's own folder aren't listed: they're part of the game.",
+        "In the game's folder, but not loaded: mods that lie there but don't run in this game stand in gray at the end of the mods' card, with the reason when it is certain: the game loaded Windows' or NVIDIA's own file instead, the file is 32-bit and the game 64-bit, ReShade isn't loaded or left the add-on out. ZeroHook looks into the folder of the game's .exe, and into the game's main folder when it is certain that the game doesn't run from there. It usually waits until the game has run for a minute, because some mods load late. A file that you switched off by giving it another ending isn't listed.",
         "DLL from another game: the game loaded a file out of another game's folder. That is usually a mod that registered itself for every game, for example as a Vulkan layer, and it can crash games it wasn't made for. The card says which game it belongs to and what to do. It has no Block, because that would turn the mod off in its own game. Only DLSS 5 Vulkan Bridge has an option for that, under What to block (ticked by default).",
         "Other Third-Party DLLs come from outside the game and Windows folders and aren't signed by Microsoft or the game's publisher, such as antivirus or recording tools.",
         "Bonjour network name lookup (Apple) and Network add-ons (loaded by Windows) are add-ons that a program you installed registered with Windows' network stack, so Windows loads them into every program that uses the network. Bonjour's only answers .local names, and the Bonjour option keeps it out. ZeroHook never blocks the other network add-ons: a program can lose its network when one can't load, so remove one by uninstalling its program.",
@@ -53751,7 +55213,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     )
     Add-GuideCard $tools "Defender Exclusions" @(
         "Adds your games to Windows Defender's exclusions, so Defender doesn't scan game files and shader caches while you play, which can cause stutter.",
-        "Exclude a whole game library, one game's folder, or a game's executables (.exe). Detected libraries and games load automatically on first open (use Rescan Games after installing new games, or search with Ctrl+F). Each game is a tile: click it to have Defender skip it, click it again to have it scanned, and right-click it (or click its three dots) for more: choose its .exe files, skip only its folder (or its folder too, when only its .exe is excluded), CFG for this game, check its settings (one small window with what Windows and ZeroHook have set for it, and what is worth a look), or open its folder. + Add something else covers the rest: a folder, a program (.exe), a game that is running now, or only the .exe files of several games. That last one lists every game shown with its most likely .exe for you to tick (skipping non-game helpers such as CefSharp, crash dumpers and installers).",
+        "Exclude a whole game library, one game's folder, or a game's executables (.exe). Detected libraries and games load automatically on first open (use Rescan Games after installing new games, or search with Ctrl+F). Each game is a tile: click it to have Defender skip it, click it again to have it scanned, and right-click it (or click its three dots) for more: choose its .exe files, skip only its folder (or its folder too, when only its .exe is excluded), CFG for this game, check its settings (one small window with what Windows and ZeroHook have set for it, whether it crashed or froze in the last 7 days, and what is worth a look), or open its folder. + Add something else covers the rest: a folder, a program (.exe), a game that is running now, or only the .exe files of several games. That last one lists every game shown with its most likely .exe for you to tick (skipping non-game helpers such as CefSharp, crash dumpers and installers).",
         "'Also skip the .exe file itself' (on by default) adds a file exclusion for the .exe alongside its process exclusion when its folder isn't already excluded. 'Also skip what the games open outside their folder' does both at once and is on by default: a click on a game or a library, and Skip all, also exclude every .exe of each detected game in that folder, the files that Choose its .exe files lists, and removing such a folder's exclusion also removes the .exe exclusions ZeroHook added for the games in it. Untick it to exclude only folders.",
         "CFG off per game (at the bottom of the tab) turns Control Flow Guard (CFG) off for the games you click, from each game's next start (no restart), and another click turns it back on. Nothing changes before Apply. The tooltip of a game shows its .exe, and why it can't be clicked if it is dimmed. It makes the same exact-file entry as Windows Security > App & browser control > Exploit protection > Program settings, so the game shows there too. 'Also turn Control Flow Guard (CFG) off for them' (off by default) does it for every game .exe you exclude, and removing that exclusion turns CFG back on. Riot Vanguard games keep CFG on (they won't start without it, error VAN 9002), launchers, anti-cheat programs and non-game helper EXEs are skipped, and other anti-cheats might not like it either: if a game misbehaves, turn CFG back on for it.",
         "A folder exclusion skips every file in that folder. An executable (process) exclusion skips the files that game opens while it runs, wherever they are. Excluding both covers the most: the executable adds what the game opens outside its folder, such as shader caches and DLSS files the NVIDIA driver keeps elsewhere.",
@@ -53765,8 +55227,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         "The card at the top says how many problems there are, how many are new, and of which kinds. Below it, a row of days shows when they happened: a small square for each problem, or a number per day when you look at 30 days. Point at one to see what it was. Red is for crashes and blue screens, blue for the graphics driver, amber for freezes, bad shutdowns, hardware, drives, network resets and low memory, and gray for Windows services and CPU slowdowns. Repeats of the same problem share one card that says how many times it happened. Each crash shows how long the program had been running, so a crash at launch stands out from one after hours of play; busy 30-day logs show the first 30 groups immediately with a Show more button. CPU slowed: Windows writes it once for each thread of the CPU and once a day at most, so its time and count don't say when or how often the PC was slow. The FPS & Latency Check shows how fast the CPU ran.",
         "Click a kind at the top (crashes, freezes ...) to show only that kind, and click it again to show everything, or use the search box (Ctrl+F, with an inline x clear button) to filter by app, game, DLL or error code. A card says in one sentence what happened. The area with the colored edge says where it happened and what helps: amber means you can do something, green that ZeroHook blocks that file already, gray that only the usual causes are known. Show details opens the whole explanation and what Windows recorded, Copy copies it, Copy All copies the visible filtered groups, Open Event Viewer opens Windows Event Viewer, Hide this app stops showing a program you don't care about, and New marks problems since you last looked.",
         "Repair Windows files, beside Open Event Viewer, has Windows check its own files and replace damaged ones with its originals (DISM, then sfc). It's worth a try when crashes point at Windows' own files. It usually takes 10 to 30 minutes, can download files from Windows Update, and says at the end in one sentence what came of it. It can't be undone: what Windows has replaced stays replaced, also after Restore Everything.",
-        "When a modded game crashes, ZeroHook reads the ReLimiter, UE4SS (noting active Ultra+ mods), REFramework and ReShade logs in its folder and lists them under Mods in this game, one row per mod that says whether its log has warnings. For RHI crashes, freezes or .NET errors, it reads RHI's crash and session logs in %LOCALAPPDATA%\RHI\logs under App log (redacting user names, SIDs and tokens). Copy, Copy All and Save Report take only the type of the error, RHI's version, the log's file name and counts from it; its messages and activity stay on your PC. Show lines opens the warnings and errors from that session, the mods or installed plugins/scripts found and the log file, and Show dump shows a crash dump that UE4SS or REFramework saved.",
-        "GPU reset: the graphics card or a part of it didn't answer in time, so Windows had it reset. One reset is one entry, also when Windows and NVIDIA's driver both noted it. Where the event logs have none, ZeroHook takes it from Windows' own reports about it (C:\Windows\LiveKernelReports) and reads only their code and time.",
+        "When a modded game crashes, ZeroHook reads the ReLimiter, UE4SS (noting active Ultra+ mods), REFramework, ReShade and RED4ext (Cyberpunk 2077) logs in its folder and lists them under Mods in this game, one row per mod that says whether its log has warnings; RED4ext's row names the plugins it left out because they don't fit the game's version. When Special K caught the crash itself, its row leads to its report. For RHI crashes, freezes or .NET errors, it reads RHI's crash and session logs in %LOCALAPPDATA%\RHI\logs under App log (redacting user names, SIDs and tokens). Copy, Copy All and Save Report take only the type of the error, RHI's version, the log's file name and counts from it; its messages and activity stay on your PC. Show lines opens the warnings and errors from that session, the mods or installed plugins/scripts found and the log file, and Show dump shows a crash dump that UE4SS or REFramework saved.",
+        "GPU reset: the graphics card or a part of it didn't answer in time, so Windows had it reset. One reset is one entry, also when Windows and NVIDIA's driver both noted it. When a game crashes or freezes right after one, its card says so. Where the event logs have none, ZeroHook takes it from Windows' own reports about it (C:\Windows\LiveKernelReports) and reads only their code and time.",
         "Snipping Tool, NVIDIA's RTX Dynamic Vibrance plugin (sl.deepdvc.dll), the copies of DLSS and Streamline files that the NVIDIA driver downloads (160_E658700.bin, 1B0_E658703.dll), SCSKiller's recorder, Microsoft GameInput, Xbox Service and XBoxStat.exe get notes on what they are and what helps. For a copy of the RTX Dynamic Vibrance plugin that you allowed, the card points to Choose games. Snipping Tool's card can close the copies it leaves running in the background. A crash in crashhandler64.dll is one that Steam's crash reporter only wrote down: the cause is usually the game itself or something loaded into it, and the card says so. Crashes of Windows' desktop (dwm.exe), of sound drivers and effects in Windows' audio engine, in Microsoft's toolkit for app windows, in ReShade add-ons and Special K, and in files a program had already unloaded are explained too, and so are freezes of Store apps that Windows was only pausing.",
         "When Explorer crashes in a Windows file that draws the taskbar, the card names the program that changes the taskbar from inside Explorer, if there is one (TranslucentTB, Windhawk, ExplorerPatcher, StartAllBack, StartIsBack, Start11, Start10 or Open-Shell), and says what to try. ZeroHook looks at what Explorer has loaded now, not at the time of the crash, so a program you removed since then isn't named.",
         "If Windows has put programs on its Fault Tolerant Heap (FTH) list after repeated crashes, an amber card at the top lists them with a one-click Clear FTH list button. With FTH itself switched off, the card says they are left on the list from before.",
@@ -53824,7 +55286,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     ) -Detail ($defaultSvcPatterns -join ", ")
     $defaultStartupKw = @($StartupUtilityKeywords)
     Add-GuideCard $block "Startup entries, shortcuts and scheduled tasks ($($defaultStartupKw.Count) names)" @(
-        "Startup entries with one of these words in their name or program, Startup-folder shortcuts with one in their name, scheduled tasks (not Windows' own) with one in their name or folder, and MSI Center's Microsoft Store startup task. Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words, and $($WordStartStartupKeywords -join ', ') only at the start of a word. A OneDrive or Dropbox folder in a program's path doesn't count: a program kept in your OneDrive Documents isn't OneDrive. A task of your own that only has OneDrive, Dropbox or Adobe in its name is left alone."
+        "Startup entries with one of these words in their name or program, Startup-folder shortcuts with one in their name, scheduled tasks (not Windows' own) with one in their name or folder, and MSI Center's Microsoft Store startup task. MSI Center can leave tasks of its own updates behind (MSI Task Host - Push and a number) that start it again at every sign-in, even when its services are blocked: they're turned off too. Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words, and $($WordStartStartupKeywords -join ', ') only at the start of a word. A OneDrive or Dropbox folder in a program's path doesn't count: a program kept in your OneDrive Documents isn't OneDrive. A task of your own that only has OneDrive, Dropbox or Adobe in its name is left alone."
     ) -Detail ($defaultStartupKw -join ", ")
     $corePolNames = @($WindowsPolicyItems | Where-Object { $_.Core } | ForEach-Object { $_.Name })
     if ($corePolNames.Count -gt 0) {
@@ -54791,10 +56253,22 @@ $ProblemEventQueries = @(
     @{ Kind = "Service";    Filter = @{ LogName = "System"; ProviderName = "Service Control Manager"; Id = @(7023, 7024, 7031, 7034) } },
     # Windows ran low on memory (and may have closed programs); the message names the programs using the most
     @{ Kind = "LowMemory";  Filter = @{ LogName = "System"; ProviderName = "Microsoft-Windows-Resource-Exhaustion-Detector"; Id = 2004 } },
-    # Drive problems: a bad block (7), a read or write that had to be retried (153), file system corruption (55)
-    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "disk"; Id = @(7, 153) } },
+    # Drive problems: a bad block (7), a drive that predicts its own failure (52), a read or write that had to be retried (153)
+    # or failed (154), file system corruption (55)
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "disk"; Id = @(7, 52, 153, 154) } },
     @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "Ntfs"; Id = 55 } },
     @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "Microsoft-Windows-Ntfs"; Id = 55 } },
+    # A built-in drive that didn't answer in time and was reset. The driver of its controller notes it: Windows' own for NVMe and
+    # SATA, Intel's (RST, VMD), AMD's RAID driver, Samsung's and Micron's for NVMe. USB drives and image files have drivers of their own.
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "stornvme"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "storahci"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "iaStorVD"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "iaStorAC"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "iaStorAVC"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "iaStorA"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "rcraid"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "secnvme"; Id = 129 } },
+    @{ Kind = "Disk";       Filter = @{ LogName = "System"; ProviderName = "mtinvme"; Id = 129 } },
     # A network adapter that stopped working and was restarted: noted by Realtek's drivers (9: nothing could be sent any more, 10: a
     # regular check found its settings gone), and by Windows for every maker (10400). Realtek's 2 is no sign of it: some PCs have it
     # at every start.
@@ -56356,8 +57830,8 @@ function Get-ProblemHintNow {
 }
 
 function Get-CrashModuleHint {
-    # Code: the crash's error code, lower case and without 0x
-    param([string]$Module, [string]$ModulePath, [string]$AppName, [string]$AppPath, [string]$Code)
+    # Code: the crash's error code, lower case and without 0x. ModuleVersion: the file's version at that time, as Windows noted it
+    param([string]$Module, [string]$ModulePath, [string]$AppName, [string]$AppPath, [string]$Code, [string]$ModuleVersion = "")
     # What Windows writes instead of a name when it couldn't read which program it was
     if ($AppName -ieq "bad_module_info") {
         return [PSCustomObject]@{ Text = "bad_module_info isn't a file or a program: Windows writes it when it couldn't read what crashed. If a game closed at that moment, look at the entries around the same time."; Color = "#B4B4C2"
@@ -56368,6 +57842,32 @@ function Get-CrashModuleHint {
     # "x.dll_unloaded": the program ran into the place where that file had been before it was unloaded. The graphics
     # driver's files keep their own text further down.
     if ($m -match '^(.+)_unloaded\z' -and $m -notmatch $GpuDriverModuleRegex) {
+        $unFile = $Module.Substring(0, $Module.Length - 9); $unName = $m.Substring(0, $m.Length - 9)
+        $unLines = @(); $unType = "Hook"
+        Ensure-LiveHookTables
+        if ($unName -match '^reshade(32|64)?\.dll\z') {
+            # ReShade's own setting against it (since 5.1) keeps its own file loaded, not its add-ons. With this name it reads the
+            # ReShade.ini beside the game's .exe
+            $unLines = @("A known crash with ReShade and its add-ons, usually when a game closes. Update both first.",
+                "Still crashing? Open ReShade.ini beside the game's .exe and add PreventUnloading=1 below [INSTALL]: ReShade then stays loaded until the game has ended.")
+        } elseif ($unName -match '\.addon(32|64)?\z') {
+            # ReShade unloads its add-ons when the game's graphics device closes, and something an add-on left behind runs on
+            $unLines = @("It's a ReShade add-on (a mod). This usually happens when a game closes. Update the add-on and ReShade first.",
+                "Still crashing? Take the add-on out of the game's folder.")
+        } elseif ($unName -in @("atiadlxx.dll", "atiadlxy.dll")) {
+            $unType = ""
+            $unLines = @("It's the part of the AMD driver that programs use to read the graphics card. Usually a bug in the program: update it and the AMD driver.")
+        } elseif ("$($LiveHookMap[$unName])" -notin @("ProxyHook", "LocalProxy")) {
+            # Any other mod, overlay or tool that ZeroHook knows: the same helps as when a crash happens inside it
+            $unKnown = Get-CrashModuleHint -Module $unFile -AppName $AppName -Code $Code
+            if ($unKnown -and $unKnown.PSObject.Properties['Type'] -and $unKnown.Type -eq "Hook") { $unLines = @($unKnown.Lines | Where-Object { $_ }) }
+        }
+        if ($unLines.Count) {
+            $unHint = [PSCustomObject]@{ Text = "The program tried to use $unFile after that file had already been unloaded from it. $($unLines -join ' ')"; Color = "#FBBF24"
+                Head = "It used $unFile after that file had been unloaded"; Lines = $unLines }
+            if ($unType) { $unHint | Add-Member -NotePropertyName Type -NotePropertyValue $unType }
+            return $unHint
+        }
         return [PSCustomObject]@{ Text = "The program tried to use $($Module.Substring(0, $Module.Length - 9)) after that file had already been unloaded from it. If the file belongs to a mod, an overlay or a tool, update or remove that first; otherwise it's usually a bug in the program."; Color = "#FBBF24"
             Head = "It used $($Module.Substring(0, $Module.Length - 9)) after that file had been unloaded"; Lines = @("If the file belongs to a mod, an overlay or a tool, update or remove that first. Otherwise it's usually a bug in the program.") }
     }
@@ -56482,6 +57982,17 @@ function Get-CrashModuleHint {
     # (D3D12Core.dll too: Windows has its own next to the ones games bring; only a graphics driver's is something else)
     if (($hookGroup -in @("ProxyHook", "LocalProxy") -or ($hookGroup -eq "D3D12Runtime" -and -not (Test-IsDriverStorePath $ModulePath))) -and $ModulePath -and
         $ModulePath.StartsWith("$env:SystemRoot".TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) { $hookGroup = $null }
+    # Several mods use the same file names (version.dll, winmm.dll, dxgi.dll ...). What the file says about itself tells which one it is, as in
+    # Live DLL Hooks. Like the recorder above, only from what a background job has read. Add-ons and Special K's own files have their words below.
+    # Since the crash another mod can have come under the same name: only a file of the version that Windows noted is asked. Windows notes the four
+    # numbers; the version's text only counts where they are missing ("1.7.0" is 1.7.0.0).
+    if ($isLocalMod -and (-not $hookGroup -or $hookGroup -in @("ProxyHook", "LocalProxy")) -and $m -notmatch '\.addon(32|64)?\z|^specialk(32|64)\.dll\z' -and $Script:ModuleInfoCache -and
+        $Script:ModuleInfoCache[$ModulePath] -and -not $ModulePath.StartsWith("$env:SystemRoot".TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $fileVer = [string]$Script:ModuleInfoCache[$ModulePath].FixedVersion
+        if (-not $fileVer) { $fileVer = "$($Script:ModuleInfoCache[$ModulePath].FileVersion).0.0.0.0".TrimStart('.').Split('.')[0..3] -join '.' }
+        $namedMod = if (-not $ModuleVersion -or $ModuleVersion -eq $fileVer) { Get-ModFeatureFromVersionInfo -Path $ModulePath }
+        if ($namedMod -and $namedMod -ne "ProxyHook") { $hookGroup = $namedMod }
+    }
     # A Visual C++ runtime file (msvcp140.dll) and the Bink video player are also names mod loaders take, and many programs
     # keep their own copy next to the exe. The file's signature and version info tell them apart (Test-IsShippedProxyFile):
     # the real one gets the wording further down, any other stays a mod. When the file can't be looked at (no path in the
@@ -56571,9 +58082,10 @@ function Get-CrashModuleHint {
         return [PSCustomObject]@{ Text = "It happened inside $Module, a part of the mod Special K. Update it first. If this keeps happening, turn it off for this game."; Color = "#F87171"; Type = "Hook"
             Head = "It happened in the mod Special K ($Module)"; Lines = @("Update it first. If this keeps happening, turn it off for this game.") }
     }
-    if ($m -eq "nvml.dll") {
-        return [PSCustomObject]@{ Text = "It happened in $Module, the part of the NVIDIA driver that programs use to read the graphics card's temperature, clocks and load. Update the program that crashed and the graphics driver."; Color = "#B4B4C2"
-            Head = "It happened in $Module, a part of the NVIDIA driver"; Lines = @("Programs read the graphics card's temperature, clocks and load with it. Update the program that crashed and the graphics driver.") }
+    $readsCard = if ($m -eq "nvml.dll") { "NVIDIA" } elseif ($m -in @("atiadlxx.dll", "atiadlxy.dll")) { "AMD" } else { "" }
+    if ($readsCard) {
+        return [PSCustomObject]@{ Text = "It happened in $Module, the part of the $readsCard driver that programs use to read the graphics card's temperature, clocks and load. Update the program that crashed and the graphics driver."; Color = "#B4B4C2"
+            Head = "It happened in $Module, a part of the $readsCard driver"; Lines = @("Programs read the graphics card's temperature, clocks and load with it. Update the program that crashed and the graphics driver.") }
     }
     # The part of Windows that installs updates, in one of Windows' own files. No mod or overlay is in it, so the usual causes stay away,
     # except where the error itself names one: too little memory, a file that couldn't be read, an unstable processor.
@@ -57182,10 +58694,10 @@ function ConvertTo-ProblemEvent {
             $p.Say = if ($short) { $short.Say } else { $p.Explain }
             if ($short -and $short.Head) { $p.Area = [PSCustomObject]@{ Head = $short.Head; Lines = @($short.Line | Where-Object { $_ }); Kind = [string]$short.Kind } }
             # A crash loop makes hundreds of the same: worked out once for each read of the log, which starts the table anew
-            $hintKey = "$mod|$modPath|$app|$($p.AppPath)|$code"
+            $hintKey = "$mod|$modPath|$modVer|$app|$($p.AppPath)|$code"
             if ($null -ne $Script:CrashHintCache -and $Script:CrashHintCache.ContainsKey($hintKey)) { $p.Hint = $Script:CrashHintCache[$hintKey] }
             else {
-                $p.Hint = Get-CrashModuleHint -Module $mod -ModulePath $modPath -AppName $app -AppPath $p.AppPath -Code $code
+                $p.Hint = Get-CrashModuleHint -Module $mod -ModulePath $modPath -AppName $app -AppPath $p.AppPath -Code $code -ModuleVersion $modVer
                 if ($null -ne $Script:CrashHintCache) { $Script:CrashHintCache[$hintKey] = $p.Hint }
             }
             $details.Add("Program: $app $ver"); if ($appPath) { $details.Add("Path: $(Hide-Username $appPath)") }
@@ -57482,6 +58994,26 @@ function ConvertTo-ProblemEvent {
                 $p.Say = "Windows found damage in the drive's file system, often after a power cut or a forced shutdown."
                 $p.Area = [PSCustomObject]@{ Head = $(if ($vol -match ':$') { "Check the drive $vol" } else { "Check each of your drives" }); Kind = "warn"
                     Lines = @($(if ($vol -match ':$') { "Run 'chkdsk $vol /scan' in a Command Prompt opened as administrator." } else { "Windows gave no drive letter here: run 'chkdsk C: /scan' in a Command Prompt opened as administrator, then the same with each other letter." })) }
+            } elseif ($EventRecord.Id -eq 129) {
+                # The event names no drive, only its controller. Whose driver wrote it says at least what kind of drive it is
+                $isNvme = "$($EventRecord.ProviderName)" -in @("stornvme", "secnvme", "mtinvme")
+                $p.App = if ($isNvme) { "NVMe SSD" } elseif ("$($EventRecord.ProviderName)" -eq "storahci") { "SATA drive" } else { "Drive" }
+                $p.Harmless = "Few"
+                $p.Title = "$(if ($isNvme) { "An NVMe SSD" } elseif ($p.App -eq "SATA drive") { "A SATA drive" } else { "A drive" }) stopped answering and was reset"
+                $p.Say = "It didn't answer in time, so Windows reset it. Until then everything that needs the drive waits: a game, or the whole PC, can freeze for many seconds."
+                $usual = "Common causes: $(if (-not $isNvme) { "a loose or failing cable, " })a failing drive, or outdated storage drivers or drive firmware."
+                $p.Explain = "$($p.Say) One now and then can happen, many can mean a failing drive. If it comes back, back up important files. $usual"
+                $p.Area = [PSCustomObject]@{ Head = "One now and then can happen, many can mean a failing drive"; Lines = @("If it comes back, back up important files. $usual"); Kind = "" }
+            } elseif ($EventRecord.Id -in 52, 154) {
+                if ($EventRecord.Id -eq 52) {
+                    $p.Title = "$(if ($diskNo) { "Disk $diskNo" } else { 'A drive' }) may fail soon"
+                    $p.Say = "The drive's own health check (SMART) predicts that it will fail."
+                } else {
+                    $p.Title = "A read or write on $(if ($diskNo) { "Disk $diskNo" } else { 'a drive' }) failed"
+                    $p.Say = "Windows couldn't finish a read or write because of a hardware error."
+                }
+                $p.Explain = "$($p.Say) The drive may be failing: back up important files and check its health with the drive maker's tool or CrystalDiskInfo."
+                $p.Area = [PSCustomObject]@{ Head = "The drive may be failing: back up important files"; Lines = @("Then check its health with the drive maker's tool or CrystalDiskInfo."); Kind = "warn" }
             } elseif ($EventRecord.Id -eq 7) {
                 $p.Title = "$(if ($diskNo) { "Disk $diskNo" } else { 'A drive' }) has a bad block"
                 $p.Explain = "Windows couldn't read part of the drive. A drive that reports bad blocks may be failing: back up important files and check its health with the drive maker's tool or CrystalDiskInfo."
@@ -57783,18 +59315,32 @@ function Read-ModLogText {
     }
 }
 
-# The same message repeated becomes one line ending in "(x5)". Keeps the last $Max (closest to the crash).
+# A long line of a log, shortened for the page and for texts. What is private in it has to be hidden before: nobody can tell any more what half an
+# address or half a key at its end was.
+function Get-ShortLogLine {
+    param([string]$Line, [int]$Max = 220)
+    $times = if ($Line -match '  \(x\d+\)\z') { $Matches[0] } else { "" }
+    $said = $Line.Substring(0, $Line.Length - $times.Length)
+    if ($said.Length -gt $Max) { $said = $said.Substring(0, $Max - 3) + "..." }
+    return "$said$times"
+}
+
+# The same message repeated becomes one line ending in "(x5)". Keeps the last $Max (closest to the crash). Lines with the same first 217
+# characters count as the same. They stay whole here: whoever shows them hides what is private first and shortens them then.
 function Compress-ModLogLines {
     param([string[]]$Lines, [int]$Max = 8)
     $order = [System.Collections.Generic.List[string]]::new()
-    $count = @{}
+    $count = @{}; $whole = @{}
     foreach ($l in $Lines) {
         $k = ([string]$l).Trim()
         if (-not $k) { continue }
-        if ($k.Length -gt 220) { $k = $k.Substring(0, 217) + "..." }
+        if ($k.Length -gt 220) {
+            $all = $k.Substring(0, [Math]::Min($k.Length, 2000)); $k = $k.Substring(0, 217) + "..."
+            if (-not $whole.ContainsKey($k)) { $whole[$k] = $all }
+        }
         if ($count.ContainsKey($k)) { $count[$k]++ } else { $count[$k] = 1; $order.Add($k) }
     }
-    $out = @($order | ForEach-Object { if ($count[$_] -gt 1) { "$_  (x$($count[$_]))" } else { $_ } })
+    $out = @($order | ForEach-Object { $t = if ($whole.ContainsKey($_)) { $whole[$_] } else { $_ }; if ($count[$_] -gt 1) { "$t  (x$($count[$_]))" } else { $t } })
     if ($out.Count -gt $Max) {
         $skipped = $out.Count - $Max
         $out = @("... $skipped earlier line$(if ($skipped -ne 1) { 's' }) not shown") + @($out | Select-Object -Last $Max)
@@ -57819,21 +59365,26 @@ function Get-ReLimiterLogForProblem {
     $files = @(@("relimiter_$ExeBase.log", "relimiter_$ExeBase.prev.log") | ForEach-Object { Join-Path $Folder $_ } |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } |
         Sort-Object LastWriteTime -Descending)
-    $pick = $null; $text = $null; $match = ""
+    $pick = $null; $text = $null; $match = ""; $laterLaunch = $false
     foreach ($f in $files) {
         # Older than the crash by days: a different session, even if Windows reused the process id
         if ($f.LastWriteTime -lt $Time.AddDays(-2) -or $f.LastWriteTime -gt $Time.AddDays(2)) { continue }
         if ($ProcId) {
             $t = Read-ModLogText $f.FullName
             if ($t -and $t -match "\(PID $ProcId\)") { $pick = $f; $text = $t; $match = "same game session (PID $ProcId)"; break }
-        } elseif ($f.LastWriteTime -le $Time.AddMinutes(5) -and $f.LastWriteTime -ge $Time.AddHours(-6)) {
+            # Another launch's: when it was written to after the crash, a later one took the place of the crashed one's
+            if ($f.LastWriteTime -gt $Time.AddSeconds(10)) { $laterLaunch = $true }
+        } elseif ($f.LastWriteTime -gt $Time.AddSeconds(10)) {
+            # One that was written to after the crash belongs to a later launch
+            $laterLaunch = $true
+        } elseif ($f.LastWriteTime -ge $Time.AddHours(-6)) {
             $pick = $f; $text = Read-ModLogText $f.FullName; $match = "last written $(Format-RelativeTime $f.LastWriteTime)"; break
         }
     }
     if (-not $pick) {
         # Its newest log is from after the crash, so a later launch replaced the crashed session's log (one launch
         # can replace both). Say ReLimiter is installed, as for UE4SS and ReShade.
-        if ($files.Count -and $files[0].LastWriteTime -gt $Time.AddMinutes(1)) {
+        if ($files.Count -and ($laterLaunch -or $files[0].LastWriteTime -gt $Time.AddMinutes(1))) {
             $newest = Read-ModLogText $files[0].FullName
             $newVersion = if ($newest -and $newest -match '(?m)^ReLimiter\s+(\d[\w.]*)') { $Matches[1] } else { "" }
             return (New-ModLogItem -Tool "ReLimiter" -Version $newVersion -File $files[0].FullName -Match "installed, but its log was replaced by a later launch" -NoLog)
@@ -57887,8 +59438,10 @@ function Get-UE4SSLogForProblem {
                 try { $start = [DateTime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } catch { }
             }
             $sameSession = $false
-            if ($start) {
-                if ($StartTime) { $sameSession = [Math]::Abs(($start - $StartTime).TotalMinutes) -le 3 }
+            # A log that began after the crash is from a later launch, however soon that was (its times are cut to whole seconds, never later),
+            # and one that began before the program from the launch before it
+            if ($start -and $start -le $Time) {
+                if ($StartTime) { $sameSession = ($start -ge ([DateTime]$StartTime).AddSeconds(-2) -and ($start - $StartTime).TotalMinutes -le 3) }
                 else { $sameSession = ($start -le $Time.AddMinutes(1) -and $start -ge $Time.AddHours(-12)) }
             }
             if ($sameSession) {
@@ -57947,7 +59500,7 @@ function Get-REFrameworkLogForProblem {
         }
     }
 
-    $version = ""; $problems = @(); $match = ""; $logFile = ""
+    $version = ""; $problems = @(); $match = ""; $logFile = ""; $laterLaunch = $false
     if ($logPath) {
         $text = Read-ModLogText $logPath
         if ($text) {
@@ -57957,11 +59510,14 @@ function Get-REFrameworkLogForProblem {
             }
             $f = Get-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
             $sameSession = $false
-            if ($start) {
-                if ($StartTime) { $sameSession = [Math]::Abs(($start - $StartTime).TotalMinutes) -le 3 }
+            # A log that began after the crash is from a later launch, however soon that was
+            if ($start -and $start -gt $Time) { $laterLaunch = $true }
+            elseif ($start) {
+                if ($StartTime) { $sameSession = ($start -ge ([DateTime]$StartTime).AddSeconds(-2) -and ($start - $StartTime).TotalMinutes -le 3) }
                 else { $sameSession = ($start -le $Time.AddMinutes(1) -and $start -ge $Time.AddHours(-12)) }
             } elseif ($f) {
-                $sameSession = ($f.LastWriteTime -ge $Time.AddMinutes(-1) -and $f.LastWriteTime -le $Time.AddMinutes(5))
+                $laterLaunch = ($f.LastWriteTime -gt $Time.AddSeconds(10))
+                $sameSession = ($f.LastWriteTime -ge $Time.AddMinutes(-1) -and -not $laterLaunch)
             }
             if ($sameSession) {
                 $logFile = $logPath
@@ -57997,7 +59553,7 @@ function Get-REFrameworkLogForProblem {
     }
     if ($logPath) {
         $logItem = Get-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
-        if ($logItem -and $logItem.LastWriteTime -gt $Time.AddMinutes(5)) {
+        if ($logItem -and ($laterLaunch -or $logItem.LastWriteTime -gt $Time.AddMinutes(5))) {
             return (New-ModLogItem -Tool "REFramework" -File $logPath -Match "installed, but its log was replaced by a later launch" -Notes $notes -NoLog)
         }
     }
@@ -58008,6 +59564,7 @@ function Get-REFrameworkLogForProblem {
 # so the date comes from the file time.
 function Get-ReShadeLogForProblem {
     param([string]$Folder, [string]$ExeName, [DateTime]$Time, $StartTime)
+    $best = $null; $laterLaunch = $false
     foreach ($name in @("ReShade.log", "ReShade.log1")) {
         $path = Join-Path $Folder $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
@@ -58016,10 +59573,19 @@ function Get-ReShadeLogForProblem {
         if (-not $text -or $text -notmatch '^\s*(\d\d):(\d\d):(\d\d)') { continue }
         $start = $f.LastWriteTime.Date.AddHours([int]$Matches[1]).AddMinutes([int]$Matches[2]).AddSeconds([int]$Matches[3])
         if ($start -gt $f.LastWriteTime.AddMinutes(1)) { $start = $start.AddDays(-1) }   # Started before midnight
-        $sameSession = if ($StartTime) { ($start -le $Time.AddMinutes(1)) -and ([Math]::Abs(($start - $StartTime).TotalMinutes) -le 3) } else { $start -le $Time.AddMinutes(1) -and $start -ge $Time.AddHours(-12) -and $f.LastWriteTime -ge $Time.AddMinutes(-1) }
+        # One that began after the crash is from a later launch, however soon that was. Of two that fit, the one closest to the program's start
+        if ($start -gt $Time) { $laterLaunch = $true; continue }
+        # One that began before the program is from the launch before it (the log's time is cut to whole seconds)
+        if ($StartTime -and $start -lt ([DateTime]$StartTime).AddSeconds(-2)) { continue }
+        $gap = if ($StartTime) { [Math]::Abs(($start - $StartTime).TotalMinutes) } else { ($Time - $start).TotalMinutes }
+        $sameSession = if ($StartTime) { $gap -le 3 } else { $start -ge $Time.AddHours(-12) -and $f.LastWriteTime -ge $Time.AddMinutes(-1) }
         if (-not $sameSession) { continue }
         # ReShade also loads into helper programs in other folders; only use a log for this exe
         if ($ExeName -and $text -match "into '(.+?\.exe)'" -and ([IO.Path]::GetFileName($Matches[1]) -ne $ExeName)) { continue }
+        if (-not $best -or $gap -lt $best.Gap) { $best = [PSCustomObject]@{ Path = $path; Text = $text; Start = $start; Gap = $gap } }
+    }
+    if ($best) {
+        $path = $best.Path; $text = $best.Text; $start = $best.Start
         $version = if ($text -match "ReShade version '([\d.]+)'") { $Matches[1] } else { "" }
         $addons = @([regex]::Matches($text, 'Registered add-on "([^"]+)" v([\w.]+)') | ForEach-Object { if ($_.Groups[2].Value -match '^0(\.0)*$') { $_.Groups[1].Value } else { "$($_.Groups[1].Value) $($_.Groups[2].Value)" } } | Select-Object -Unique)
         $problems = @($text -split "\r?\n" | Where-Object { $_ -match '\|\s*(ERROR|WARN)\s*\|' -and $_ -notmatch $ModLogNoiseRegex } |
@@ -58032,7 +59598,7 @@ function Get-ReShadeLogForProblem {
     # Still say ReShade is installed and which add-ons are in the folder now.
     # A log from before the crash is something else: ReShade didn't run in the crashed session (its DLL is gone, for example).
     $latest = Join-Path $Folder "ReShade.log"
-    if ((Test-Path -LiteralPath $latest -PathType Leaf) -and (Get-Item -LiteralPath $latest).LastWriteTime -gt $Time.AddMinutes(1)) {
+    if ((Test-Path -LiteralPath $latest -PathType Leaf) -and ($laterLaunch -or (Get-Item -LiteralPath $latest).LastWriteTime -gt $Time.AddMinutes(1))) {
         $addonFiles = @(Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @(".addon", ".addon64", ".addon32") } |
             ForEach-Object { $_.BaseName } | Sort-Object -Unique)
         $notes = @()
@@ -58040,6 +59606,157 @@ function Get-ReShadeLogForProblem {
         return (New-ModLogItem -Tool "ReShade" -File $latest -Match "installed, but its log was replaced by a later launch" -Notes $notes -NoLog)
     }
     return $null
+}
+
+# RED4ext, the mod loader of Cyberpunk 2077: <game>\red4ext\logs\red4ext-<time>.log, a new one for each start, the last five are kept.
+# It says which plugins it loaded and which ones it left out because they don't fit the game's version or its own.
+function Get-RED4extLogForProblem {
+    param([string]$LogsDir, [DateTime]$Time, $StartTime)
+    # Normal programs can write into the game's folder, and ZeroHook runs as administrator: a link is never followed
+    if (Test-PathHasReparsePoint -Path $LogsDir) { return $null }
+    $from = if ($StartTime) { ([DateTime]$StartTime).AddMinutes(-5) } else { $Time.AddHours(-12) }
+    $files = @()
+    try { $files = @(Get-ChildItem -LiteralPath $LogsDir -Filter "red4ext*.log" -File -ErrorAction Stop | Where-Object { $_.LastWriteTime -ge $from } | Sort-Object LastWriteTime -Descending | Select-Object -First 6) } catch { return $null }
+    $pick = $null; $started = $null; $text = $null
+    $fits = @(foreach ($f in $files) {
+        # When the session began is in the file's name (with an older RED4ext in its first line): only the right one is read
+        $stamp = if ($f.Name -match '(\d{4}-\d\d-\d\d)-(\d\d)-(\d\d)-(\d\d)\.log\z') { "$($Matches[1]) $($Matches[2]):$($Matches[3]):$($Matches[4])" }
+                 elseif ("$(Read-ModLogText $f.FullName -MaxBytes 1KB)" -match '^\s*\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { $Matches[1] } else { "" }
+        $begin = [DateTime]::MinValue
+        if (-not [DateTime]::TryParseExact($stamp, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$begin)) { continue }
+        # One that began after the crash is from a later launch, however soon that was, and one that began before the program from the
+        # launch before it. Of several that fit, the one closest to the program's start (without that, the last one before the crash)
+        if ($begin -gt $Time -or ($StartTime -and $begin -lt ([DateTime]$StartTime).AddSeconds(-2))) { continue }
+        $gap = if ($StartTime) { [Math]::Abs(($begin - [DateTime]$StartTime).TotalMinutes) } else { ($Time - $begin).TotalMinutes }
+        $same = if ($StartTime) { $gap -le 3 } else { $gap -le 720 -and $f.LastWriteTime -ge $Time.AddMinutes(-1) }
+        if ($same) { [PSCustomObject]@{ File = $f; Begin = $begin; Gap = $gap } }
+    })
+    foreach ($fit in @($fits | Sort-Object Gap)) {
+        # The plugins are loaded at the start, so they are in the first 32 KB, which are always read. An empty file or a locked one says
+        # nothing: then the next one of this session (the game was started twice)
+        $text = Read-ModLogText $fit.File.FullName -MaxBytes 256KB
+        if ($text) { $pick = $fit.File; $started = $fit.Begin; break }
+    }
+    if (-not $pick) { return $null }
+    # "[2026-12-30 18:22:11.123] [warning ] [ 1234] [RED4ext] text". The page is drawn while this is read, so only the lines that matter are
+    # taken out of it, in one go, with limits of length and time: any program can write such a file. An ordinary one takes 5 to 20 ms; after a
+    # second it goes on with what it has
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not $Script:RED4extWarnings) {
+        $Script:RED4extWarnings = [regex]::new('^\[\d{4}-[^\]\r\n]{1,40}\][ \t]*\[(?<level>(?i:warning|warn|error|err|critical))[ \t]*\](?>[ \t]*)(?:\[[ \t]*\d{1,10}\](?>[ \t]*))?(?:\[[^\]\r\n]{1,80}\](?>[ \t]*))?(?<said>[^\r\n]{1,2000})(?=\r?$)',
+            [System.Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromMilliseconds(200))
+    }
+    $warnings = @(try { foreach ($hit in $Script:RED4extWarnings.Matches($text)) { $hit; if ($clock.ElapsedMilliseconds -gt 1000) { break } } } catch [System.Text.RegularExpressions.RegexMatchTimeoutException] { })
+    $loaded = New-Object System.Collections.Generic.List[string]; $at = 0; $tries = 0
+    while ($loaded.Count -lt 300 -and ++$tries -le 2000 -and $clock.ElapsedMilliseconds -le 1000 -and ($at = $text.IndexOf(' has been loaded', $at, [System.StringComparison]::Ordinal)) -ge 0) {
+        $lineAt = $text.LastIndexOf([char]10, $at, [Math]::Min($at + 1, 2001)) + 1
+        if ($at - $lineAt -le 2000 -and $text.Substring($lineAt, $at - $lineAt) -match '\]\s*([^\]]+?) \(version: ([^,)]+), author\(s\): .*\)\z') { $loaded.Add("$($Matches[1]) $($Matches[2])") }
+        $at++
+    }
+    $version = if ($text.Substring(0, [Math]::Min(4000, $text.Length)) -match 'RED4ext \(v([\w.+-]+)\) is initializing') { $Matches[1] } else { "" }
+    # Left out: Game: made for another version of the game; Loader: too old for RED4ext itself; Failed: couldn't be loaded for another reason
+    $problems = New-Object System.Collections.Generic.List[string]; $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $left = @{ Game = New-Object System.Collections.Generic.List[object]; Loader = New-Object System.Collections.Generic.List[object]; Failed = New-Object System.Collections.Generic.List[object] }
+    foreach ($hit in $warnings) {
+        if ($clock.ElapsedMilliseconds -gt 1000) { break }
+        $said = $hit.Groups['said'].Value.Trim()
+        [void]$problems.Add("[$($hit.Groups['level'].Value.ToLowerInvariant())] $said")
+        # The same line again says nothing new, and after hundreds of others no plugin is left out any more
+        if (-not $seen.Add($said) -or $seen.Count -gt 600) { continue }
+        if ($said -match '^(.+?) \(version: ([^,)]+)\) is incompatible with the current patch') { [void]$left.Game.Add([PSCustomObject]@{ Name = $Matches[1]; Version = $Matches[2] }) }
+        elseif ($said -match '^(.+?) \(version: ([^,)]+)\) uses RED4ext\.SDK') { [void]$left.Loader.Add([PSCustomObject]@{ Name = $Matches[1]; Version = $Matches[2] }) }
+        elseif ($said -match "^Could not load plugin '([^']+)'") { [void]$left.Failed.Add([PSCustomObject]@{ Name = $Matches[1]; Version = "" }) }
+        elseif ($said -match '^(.+?) did not initialize properly, unloading') { [void]$left.Failed.Add([PSCustomObject]@{ Name = $Matches[1]; Version = "" }) }
+    }
+    $named = { param($List) @($List | ForEach-Object { "$($_.Name)$(if ($_.Version) { " $($_.Version)" })" }) }
+    $few = { param([string[]]$Names, [int]$Max = 3) if ($Names.Count -gt $Max + 1) { @($Names[0..($Max - 1)]) + "$($Names.Count - $Max) more" } else { $Names } }
+    $notes = @()
+    if ($left.Game.Count) { $notes += "Not loaded: $((& $few (& $named $left.Game) 12) -join ', ') (too old or too new for this version of the game)" }
+    if ($left.Loader.Count) { $notes += "Not loaded: $((& $few (& $named $left.Loader) 12) -join ', ') (too old for this version of RED4ext)" }
+    if ($left.Failed.Count) { $notes += "Not loaded: $((& $few (& $named $left.Failed) 12) -join ', ') (an error while they were loaded)" }
+    if ($loaded.Count) { $notes += "Plugins loaded: $((& $few $loaded.ToArray() 12) -join ', ')" }
+    $item = New-ModLogItem -Tool "RED4ext" -Version $version -File $pick.FullName -Match "game started $($started.ToString('HH:mm'))" -Lines (Compress-ModLogLines $problems.ToArray()) -Notes $notes
+    # The row says what to do about the plugins it left out, with their names; the rest is under Show lines
+    $what = if ($left.Game.Count) { "Game" } elseif ($left.Loader.Count) { "Loader" } elseif ($left.Failed.Count) { "Failed" } else { "" }
+    if ($what) {
+        $names = @($left[$what] | ForEach-Object { $_.Name }); $who = Join-NameList (& $few $names); $one = ($names.Count -eq 1)
+        $say = switch ($what) {
+            "Game"   { "Update ${who}: $(if ($one) { "it doesn't" } else { "they don't" }) fit this version of the game" }
+            "Loader" { "Update ${who}: $(if ($one) { "it doesn't" } else { "they don't" }) fit this version of RED4ext" }
+            "Failed" { "RED4ext couldn't load $who" }
+        }
+        $sum = $left.Game.Count + $left.Loader.Count + $left.Failed.Count
+        $item | Add-Member -NotePropertyMembers @{ Summary = $say; Mark = "$sum plugin$(if ($sum -ne 1) { 's' }) not loaded" } -Force
+    }
+    return $item
+}
+
+# Special K, when it caught the crash itself: it then puts its logs, and a crash dump when that is switched on, into a folder named after
+# the moment (logs\crash\2026-12-30__18'22'11), in the game's folder or in the game's profile in its own folder. Only one from the
+# same minute is this crash. Its report is for Special K's maker, so ZeroHook only says where it is.
+function Get-SpecialKCrashForProblem {
+    param([string]$Folder, [string[]]$Profiles, [string]$ExeName, [DateTime]$Time)
+    $exeBase = "$ExeName" -replace '(?i)\.exe\z', ''
+    # The crash folders of one place (the game's folder, or a folder with a profile for each game), looked up once for all cards that are
+    # drawn together. Normal programs can write into all of them, and ZeroHook runs as administrator: a link is never followed
+    $foldersIn = {
+        param([string]$Place, [bool]$HasProfiles)
+        $key = "special-k|$Place"; $known = $Script:ModLogCache[$key]
+        if ($known -and ([DateTime]::UtcNow - $known.At).TotalSeconds -le 30) { return $known.Folders }
+        $list = New-Object System.Collections.Generic.List[object]
+        if (-not (Test-PathHasReparsePoint -Path $Place) -and [System.IO.Directory]::Exists($Place)) {
+            $games = @(if ($HasProfiles) { try { [System.IO.Directory]::GetDirectories($Place) } catch { } } else { $Place })
+            foreach ($g in $games) {
+                $crashes = "$g\logs\crash"
+                if (-not [System.IO.Directory]::Exists($crashes) -or (Test-PathHasReparsePoint -Path $crashes -StopAtRoot $Place)) { continue }
+                foreach ($d in @(try { [System.IO.Directory]::GetDirectories($crashes) } catch { })) {
+                    if ($d -notmatch "\\(\d{4})-(\d\d)-(\d\d)__(\d\d)'(\d\d)'(\d\d)\z") { continue }
+                    $at = try { [DateTime]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4], [int]$Matches[5], [int]$Matches[6]) } catch { $null }
+                    if ($at) { $list.Add([PSCustomObject]@{ Dir = $d; Game = [System.IO.Path]::GetFileName($g); At = $at }) }
+                }
+            }
+        }
+        $Script:ModLogCache[$key] = [PSCustomObject]@{ At = [DateTime]::UtcNow; Folders = $list.ToArray() }
+        return $list.ToArray()
+    }
+    $found = @(foreach ($place in @($Folder) + @($Profiles | Where-Object { $_ })) {
+        $inGame = ($place -eq $Folder)
+        foreach ($c in @(& $foldersIn $place (-not $inGame))) {
+            # Special K writes it before Windows notes the crash
+            $gap = ($Time - $c.At).TotalSeconds
+            if ($gap -lt -5 -or $gap -gt 60) { continue }
+            [PSCustomObject]@{ Dir = $c.Dir; Own = ($inGame -or $c.Game -ieq $ExeName -or $c.Game -ieq $exeBase); Gap = [Math]::Abs($gap) }
+        }
+    })
+    $isFile = { param([string]$Path) $Path -and [System.IO.File]::Exists($Path) -and -not (Test-IsReparsePoint -Path $Path) }
+    $best = $null; $version = ""; $log = ""; $file = $null; $dump = $null
+    foreach ($c in @($found | Sort-Object @{ Expression = { -not $_.Own } }, Gap)) {
+        if (Test-PathHasReparsePoint -Path $c.Dir) { continue }
+        $version = ""; $whose = ""; $log = ""
+        # Its log is named after the DLL it was installed as
+        foreach ($n in "SpecialK.log", "dxgi.log", "d3d11.log", "d3d12.log", "d3d9.log", "OpenGL32.log", "dinput8.log", "d3d8.log", "ddraw.log") {
+            $head = if (& $isFile "$($c.Dir)\$n") { Read-ModLogText "$($c.Dir)\$n" -MaxBytes 8KB }
+            if (-not $head) { continue }
+            $log = "$($c.Dir)\$n"
+            if ($head -match 'Special K\s+v?\s*(\d+(?:\.\d+)+)') { $version = $Matches[1] }
+            if ($head -match '>>\s*\((.+?)\)\s*\[') { $whose = $Matches[1] }
+            break
+        }
+        # The head of the log names the program it was in: ">> (Game.exe) [SpecialK64.dll] <<". When a game crashes, its launcher or an
+        # overlay can crash in the same minute, and the game's report doesn't belong on their cards
+        $mine = if ($whose) { $whose -ieq $ExeName } else { $c.Own }
+        if (-not $mine) { continue }
+        # An empty folder, or empty files, are no report
+        $file = if ("$(Read-ModLogText "$($c.Dir)\crash.log" -MaxBytes 4KB)".Trim()) { "$($c.Dir)\crash.log" } elseif ($log) { $log } else { $null }
+        $dump = if (& $isFile "$($c.Dir)\crash.dmp") { New-Object System.IO.FileInfo("$($c.Dir)\crash.dmp") } else { $null }
+        if ($dump -and $dump.Length -eq 0) { $dump = $null }
+        if ($file -or $dump) { $best = $c; break }
+    }
+    if (-not $best) { return $null }
+    $item = New-ModLogItem -Tool "Special K" -Version $version -File $(if ($file) { $file } else { $dump.FullName }) -Match "caught this crash" `
+        -Dump $(if ($dump) { $dump.FullName } else { "" }) -DumpBytes $(if ($dump) { $dump.Length } else { 0 }) -NoLog
+    if (-not $dump) { $item | Add-Member -NotePropertyName Summary -NotePropertyValue "Saved a crash report for the mod's author" -Force }
+    return $item
 }
 
 # Classifies a log line's explicit severity prefix: "Error", "Warn", "Info", or "" when untagged.
@@ -58375,6 +60092,18 @@ function Get-ModLogsForProblem {
                     (Get-REFrameworkLogForProblem -Folder $folder -Time $Problem.Time -StartTime $Problem.StartTime)
                     (Get-ReShadeLogForProblem -Folder $folder -ExeName $exeName -Time $Problem.Time -StartTime $Problem.StartTime)
                 ) | Where-Object { $_ }
+                # Cyberpunk 2077's mod loader lies two folders above the .exe. Special K's crash folders are in the game's folder or in
+                # a profile in its own (its installer's place, all users', and its old one in Documents)
+                $red4ext = "$($folder -replace '(?i)\\bin\\x64\\?\z', '')\red4ext\logs"
+                if ($folder -match '(?i)\\bin\\x64\\?\z' -and [System.IO.Directory]::Exists($red4ext) -and -not (Test-PathHasReparsePoint -Path $red4ext)) {
+                    $result = @(@($result) + @(Get-RED4extLogForProblem -LogsDir $red4ext -Time $Problem.Time -StartTime $Problem.StartTime) | Where-Object { $_ })
+                }
+                $skProfiles = @(foreach ($r in "$UserLocalAppData\Programs\Special K", "$env:ProgramFiles\Special K", "$("$UserLocalAppData" -replace '(?i)\\AppData\\Local\\?\z', '')\Documents\My Mods\SpecialK") {
+                    if ($r -match '^[A-Za-z]:\\' -and [System.IO.Directory]::Exists("$r\Profiles")) { "$r\Profiles" }
+                })
+                if ($skProfiles.Count -or [System.IO.Directory]::Exists("$folder\logs\crash")) {
+                    $result = @(@($result) + @(Get-SpecialKCrashForProblem -Folder $folder -Profiles $skProfiles -ExeName $exeName -Time $Problem.Time) | Where-Object { $_ })
+                }
             }
         }
     } catch {
@@ -58390,6 +60119,20 @@ function Get-ReLimiterCrashNote {
     return ""
 }
 
+# What a mod's log can hold besides names of accounts, for the texts that leave the PC: other forms of Steam IDs, keys, Discord's webhook
+# links and addresses of servers. Numbers with dots can be versions (ReShade 6.9.1.2251, FSR 3.1.4.0): an address only counts with a port
+# or behind a word such as server. The words for keys are often a part of a longer one (access_token, clientSecret). A key has a digit
+# in it or is long, a word in an error message ("unexpected token: identifier") isn't; what stands behind password is always hidden.
+$ModLogPrivate = @(
+    @('\bSTEAM_[0-5]:[01]:\d{1,10}\b|\[[A-Za-z]:1:\d{1,10}(?::\d{1,10})?\]|(?<=[\\/](?i:userdata)[\\/]{1,2})\d{4,10}\b', '%STEAMID%'),
+    @('(?i)\bhttps?://(?:\w+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/[^\s"''<>]+', '%WEBHOOK%'),
+    @('(?i)((?:(?<!PublicKey)token|oauth|api[ _-]?key|(?<=[?&])key)["'']?\s*[:=]\s*["'']?)(?!%)(?=[A-Za-z._~+/=-]*\d|[A-Za-z._~+/=-]{20})[A-Za-z0-9._~+/=-]{8,}', '$1[hidden]'),
+    @('(?i)((?:password|passwd|secret)["'']?\s*[:=]\s*)(?:"[^"\r\n]*"?|''[^''\r\n]*''?|[^\s"'']+)', '$1[hidden]'),
+    @('(?i)(\bauthorization["'']?\s*[:=]\s*["'']?(?:[a-z]+\s+)?|\bbearer\s+)(?!%)[A-Za-z0-9._~+/=-]{8,}', '$1[hidden]'),
+    @('(?i)(\b(?:server|host|address|addr|ip|peer|remote|endpoint|(?:dis)?connect(?:ed|ing|ion)?)\b["'']?(?:\s+(?:to|from|with|at|is))?\s*[:=]?\s*["'']?)(?!127\.|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}\b', '$1%IP%'),
+    @('(?<![\d.])(?!127\.|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}(?=:\d{2,5}\b)', '%IP%')
+)
+
 # Text for Copy, Copy All and bug reports, all of which leave the PC. RHI's logs tell what the user did, with names of games and folders:
 # only the types of the errors, the version, the file's name and counts are taken from them. The page and its Show lines have the lines.
 function Format-ModLogText {
@@ -58398,6 +60141,7 @@ function Format-ModLogText {
     if (-not @($Logs).Count) { return @() }
     $safeVerRe = '^v?\d+(?:\.\d+){0,3}(?:[- ](?:alpha|beta|rc|preview|dev|nightly|pre|hotfix)(?:[. ]?\d{1,3})?)?$'
     $safeFileRe = '^(?:crash|session)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?\.txt$'
+    $safeLine = { param([string]$T) $T = Hide-Username $T; foreach ($rule in $ModLogPrivate) { $T = [regex]::Replace($T, $rule[0], $rule[1]) }; $T }
     $allApp = (@($Logs | Where-Object { -not ($_.PSObject.Properties['IsAppLog'] -and $_.IsAppLog) }).Count -eq 0)
     $lines.Add("$($Indent)$(if ($allApp) { 'App log:' } else { 'Mod logs:' })")
     foreach ($l in $Logs) {
@@ -58422,8 +60166,10 @@ function Format-ModLogText {
             continue
         }
         $lines.Add("$Indent  $($l.Tool)$(if ($l.Version) { " $($l.Version)" }) ($($l.Match)): $(Hide-Username $l.File)")
-        foreach ($n in $l.Notes) { $lines.Add("$Indent    $(Hide-Username $n)") }
-        if ($l.Lines.Count) { foreach ($x in $l.Lines) { $lines.Add("$Indent    > $(Hide-Username $x)") } }
+        foreach ($n in $l.Notes) { $lines.Add("$Indent    $(& $safeLine $n)") }
+        if ($l.Lines.Count) {
+            foreach ($x in $l.Lines) { $said = & $safeLine $x; if ($said.Length -gt 220) { $said = Get-ShortLogLine $said }; $lines.Add("$Indent    > $said") }
+        }
         elseif (-not $l.NoLog) { $lines.Add("$Indent    No warnings or errors that say anything about the crash") }
         if ($l.Dump) { $lines.Add("$Indent    Crash dump: $(Hide-Username $l.Dump) ($([Math]::Round($l.DumpBytes / 1MB)) MB)") }
     }
@@ -58686,7 +60432,31 @@ function Join-RestartProblems {
                 $next++
             }
             for ($n = $first; $n -lt $next; $n++) { if ($n -ne $keep) { $byTime[$n] | Add-Member -NotePropertyName SameReset -NotePropertyValue $true -Force } }
+            $byTime[$keep] | Add-Member -NotePropertyName ResetFrom -NotePropertyValue $byTime[$first].Time -Force   # when it began, for the crashes below
             $first = $next
+        }
+    }
+    # A program that crashed or froze right after a reset (or just before Windows wrote it down): the reset is what to look at first.
+    # The card, Copy and the reports say so (NearReset). Half a minute: a game ends with its next picture.
+    if ($gpuResets.Count -gt 0) {
+        foreach ($it in $Items) {
+            if (-not $it -or $it.Kind -notin @("Crash", "Hang") -or $it.Time -isnot [DateTime]) { continue }
+            $after = $null
+            foreach ($reset in $gpuResets) {
+                # Several entries of one reset count once, from the first of them on
+                if ($reset.PSObject.Properties['SameReset']) { continue }
+                $sec = ($it.Time - $(if ($reset.PSObject.Properties['ResetFrom']) { $reset.ResetFrom } else { $reset.Time })).TotalSeconds
+                if ($sec -ge -5 -and $sec -le 30 -and ($null -eq $after -or [Math]::Abs($sec) -lt [Math]::Abs($after))) { $after = $sec }
+            }
+            if ($null -eq $after) { continue }
+            $isGame = $false
+            if ($it.AppPath) { try { $isGame = [bool](Get-DetectedGameForPath -FilePath $it.AppPath) } catch { } }
+            $ended = if ($it.Kind -eq "Hang") { "why it froze" } elseif ($isGame) { "what ended the game" } else { "what ended it" }
+            $resetNote = [PSCustomObject]@{ Head = "The graphics driver was reset $(if ($after -le 5) { 'at the same time' } else { "$([int][Math]::Round($after)) seconds before" })"
+                Lines = @("That is probably $ended. Look at the graphics driver's entry from the same time first."); Kind = "warn"; Text = "" }
+            $resetNote.Text = "$($resetNote.Head). $($resetNote.Lines[0])"
+            $it | Add-Member -NotePropertyName NearReset -NotePropertyValue $resetNote -Force
+            if ($it.PSObject.Properties['_SearchBlob'] -and $null -ne $it._SearchBlob) { $it._SearchBlob = "$($it._SearchBlob)`n$($resetNote.Text)" }
         }
     }
     foreach ($it in $Items) {
@@ -58797,6 +60567,7 @@ function Format-ProblemEventsText {
             if ($hwCapped -and $e.Kind -eq "HwCorrected") { $lines.Add("    Note: $HwCorrectedCapText") }
         }
         $hintNow = Get-ProblemHintNow $e.Hint
+        if ($e.PSObject.Properties['NearReset'] -and $e.NearReset) { $lines.Add("    Note: $($e.NearReset.Text)") }
         if ($hintNow) { $lines.Add("    Note: $($hintNow.Text)") }
         $modLogs = @(Get-ModLogsForProblem $e)
         $reLimiterNote = Get-ReLimiterCrashNote -Problem $e -ModLogs $modLogs
@@ -59608,6 +61379,31 @@ function Get-ScanGlobalLoggerText {
     }
 }
 
+# How many reports Windows keeps about parts of it that didn't answer while it went on working (C:\Windows\LiveKernelReports): a folder for
+# each part (WATCHDOG is the graphics card), the large ones beside the folders. Names of the folders and numbers only.
+function Get-ScanLiveReportsText {
+    param([string]$WinRoot = "$env:SystemRoot".TrimEnd('\'))
+    $top = "$WinRoot\LiveKernelReports"
+    if (-not [System.IO.Directory]::Exists($top)) { return "" }
+    $stat = @{ Newest = [DateTime]::MinValue }
+    $count = {
+        param([string]$Dir)
+        $n = 0
+        foreach ($f in [System.IO.Directory]::GetFiles($Dir, "*.dmp")) { $n++; $t = [System.IO.File]::GetLastWriteTime($f); if ($t -gt $stat.Newest) { $stat.Newest = $t } }
+        $n
+    }
+    try {
+        $parts = @(foreach ($d in @([System.IO.Directory]::GetDirectories($top) | Sort-Object)) {
+            $n = & $count $d
+            if ($n) { "$(([System.IO.Path]::GetFileName($d) -replace '[^A-Za-z0-9_ -]', '')) $n" }
+        })
+        $large = & $count $top
+        if ($large) { $parts += "large $large" }
+    } catch { return "couldn't be read" }
+    if ($parts.Count -eq 0) { return "none" }
+    return "$($parts -join ', ') (newest $($stat.Newest.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)))"
+}
+
 # Concise page-file summary for Share System Scan summary.txt (read-only, no personal paths).
 function Get-ScanPageFileSummaryText {
     try {
@@ -59972,7 +61768,7 @@ function Export-SystemScanForGS {
                     Triggers = ($trigNames -join ',')
                     Program = Hide-Username $progJoined
                     Company = $fi.Company; Version = $fi.Version
-                    ZeroHookCovers = (-not $isNeverTask) -and (((-not $isWinTask) -and (Test-IsStartupWordTask $t)) -or [bool](Get-OptionalCategoryKey -Kind "TASK" -Item $t) -or $isSleepStudy)
+                    ZeroHookCovers = (-not $isNeverTask) -and (((-not $isWinTask) -and ((Test-IsStartupWordTask $t) -or (Test-IsMsiUpdateTask $t))) -or [bool](Get-OptionalCategoryKey -Kind "TASK" -Item $t) -or $isSleepStudy)
                     ZeroHookOption = $optLbl
                 }
             })
@@ -60458,6 +62254,7 @@ function Export-SystemScanForGS {
         # Note when Windows Error Reporting (WerSvc) is disabled or missing, so an empty or stale crashes.csv isn't misleading
         $werOff = Get-WerDisabledInfo
         if ($werOff) { $summary.Add("Windows Error Reporting: $($werOff.Short)") }
+        try { $liveText = Get-ScanLiveReportsText; if ($liveText) { $summary.Add("Windows' reports about hung parts (LiveKernelReports): $liveText") } } catch { }
         $exclusions = @()
         try { $exclusions = @(Get-SavedExclusions | ForEach-Object { Hide-Username "$_" } | Sort-Object) }
         catch { $notRead.Add("Exclusions List: $(Hide-Username $_.Exception.Message)") }
@@ -60581,7 +62378,7 @@ function Export-SystemScanForGS {
         if ($manifestLine) { $readmeLines.Add($manifestLine) }
         $readmeLines.Add("")
         $readmeLines.Add("What's inside:")
-        $readmeLines.Add("- summary.txt: your PC's main parts (CPU, GPU and driver, RAM, motherboard, antivirus), Core isolation / VBS (Memory integrity, and what keeps VBS running without it), Control Flow Guard (CFG), Fault Tolerant Heap (FTH) status and up to 8 tracked program names, active displays (resolution, Hz and GPU), page file size, active power plan (plus Fast Startup, AC core parking and any active timer/HPET tweaks), graphics memory (how much there is, how much a game may use and how much is in use), missing or failing motherboard/PCI device drivers (+ AMD chipset state), sound devices with a driver problem, default audio output type/format/sound-effect vendor (no personal Bluetooth device names), Game Mode counts, whether Windows' boot-time kernel logger (GlobalLogger) is switched on and its settings, whether Windows Defender is on and how many exclusions it has (numbers only, no folder names), a note when Windows Error Reporting is disabled or missing, your ZeroHook options and your Exclusions List, how many games are installed (no names), what PC Health Check says, and how long each part of the scan took.")
+        $readmeLines.Add("- summary.txt: your PC's main parts (CPU, GPU and driver, RAM, motherboard, antivirus), Core isolation / VBS (Memory integrity, and what keeps VBS running without it), Control Flow Guard (CFG), Fault Tolerant Heap (FTH) status and up to 8 tracked program names, active displays (resolution, Hz and GPU), page file size, active power plan (plus Fast Startup, AC core parking and any active timer/HPET tweaks), graphics memory (how much there is, how much a game may use and how much is in use), missing or failing motherboard/PCI device drivers (+ AMD chipset state), sound devices with a driver problem, default audio output type/format/sound-effect vendor (no personal Bluetooth device names), Game Mode counts, whether Windows' boot-time kernel logger (GlobalLogger) is switched on and its settings, whether Windows Defender is on and how many exclusions it has (numbers only, no folder names), a note when Windows Error Reporting is disabled or missing, how many reports Windows keeps about parts of it that hung, such as the graphics card (numbers and the newest date only), your ZeroHook options and your Exclusions List, how many games are installed (no names), what PC Health Check says, and how long each part of the scan took.")
         if ($leftOut.Contains("summary.txt")) { $readmeLines.RemoveAt($readmeLines.Count - 1) }
         $readmeLines.Add("- services.csv, processes.csv, tasks.csv, startup.csv: services, running third-party programs (including non-Microsoft vendor helpers in C:\Windows), scheduled tasks (including Windows' telemetry/diagnostic task subfolders) and startup entries (with Enabled/Disabled state), with the company and version of each program. CpuPct in processes.csv is the share of the whole CPU a program used during 5 seconds, as Task Manager shows it.")
         $readmeLines.Add("- store-startup.csv: the startup tasks of Store apps, and whether each one is on.")
@@ -61884,13 +63681,19 @@ function Show-PostUpdateNotice {
         }
         if (-not $upgraded) { return }
         $unblocked = if ($Script:ScanData -and $Script:ScanData.ContainsKey("ActiveUnblockedCount")) { [int]$Script:ScanData.ActiveUnblockedCount } else { 0 }
+        # What ZeroHook had blocked and is on again isn't new in this version: the card at the top names it
+        $cameBack = 0
+        if ($unblocked -gt 0) { try { if (Test-UndoRecordAvailable) { $cameBack = @(Get-CameBackTargets -Targets @(Get-CachedBlockTargets -ExcludedIds @(Get-SavedExclusions) -MaxAgeSeconds 300 | Where-Object {
+            # The number above doesn't count a startup entry without a program either
+            -not ($_.Kind -eq "RUN" -and [string]::IsNullOrWhiteSpace("$($_.RawObject.Command)")) })).Count } } catch { } }
+        $added = [Math]::Max(0, $unblocked - $cameBack)
         $usedBefore = [bool]($AlreadyBlocked -or $HadAutoRun)
-        Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "First launch after update: updated$fromLabel to v$AppDisplayVersion (active unblocked under enabled options: $unblocked)."
+        Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "First launch after update: updated$fromLabel to v$AppDisplayVersion (active unblocked under enabled options: $unblocked$(if ($cameBack) { ", $cameBack of them blocked before" }))."
         # Not for somebody who chose to block only a part: Auto-Run keeps to the overlay hooks or to selected items, or there is
         # no Auto-Run and many items were left on. Block Everything would undo that choice.
-        $wantsAll = ($unblocked -gt 0 -and $usedBefore -and (Get-AutoRunScope) -eq "Everything" -and ($HadAutoRun -or "$($Script:TotalHead.State)" -ne "part"))
+        $wantsAll = ($added -gt 0 -and $usedBefore -and (Get-AutoRunScope) -eq "Everything" -and ($HadAutoRun -or "$($Script:TotalHead.State)" -ne "part"))
         $msg = if ($wantsAll) {
-            "Updated$fromLabel to v$AppDisplayVersion. $unblocked active item(s) under your enabled options can now be blocked - click 'Block Everything' to apply them, or open Help & logs > Patch notes to see what changed."
+            "Updated$fromLabel to v$AppDisplayVersion. $added active item(s) under your enabled options can now be blocked - click 'Block Everything' to apply them, or open Help & logs > Patch notes to see what changed."
         } else {
             "Updated$fromLabel to v$AppDisplayVersion. Help & logs > Patch notes shows what changed."
         }
@@ -62556,6 +64359,11 @@ function New-ErrorNote {
 # The long texts are in Show details, Copy and the reports. A note without a short form is shown whole, in a gray area.
 function Get-ProblemNotes {
     param($Problem, $Hint)
+    # A reset of the graphics driver at the same moment comes before everything else (Join-RestartProblems)
+    if ($Problem.PSObject.Properties['NearReset'] -and $Problem.NearReset) {
+        $rest = $Problem.PSObject.Copy(); $rest.PSObject.Properties.Remove('NearReset')
+        return @(@($Problem.NearReset) + @(Get-ProblemNotes -Problem $rest -Hint $Hint))
+    }
     $area = if ($Problem.PSObject.Properties['Area']) { $Problem.Area } else { $null }
     if (-not $area -and -not ($Problem.PSObject.Properties['Say'] -and $Problem.Say)) { $area = [PSCustomObject]@{ Head = ""; Lines = @("$($Problem.Explain)"); Kind = "" } }
     if (-not $Hint) { return @($area | Where-Object { $_ }) }
@@ -62640,12 +64448,16 @@ function Get-ModLogSummary {
         if ($count) { "$count $what" } elseif (-not $Log.NoLog) { "no warnings" } elseif (-not $caught) { "log replaced" }
         foreach ($n in @($Log.Notes)) { if ("$n" -match '^Add-ons: (.+)$') { $a = @($Matches[1] -split ', ').Count; "$a add-on$(if ($a -ne 1) { 's' })" } }
     )
+    # What the log says most clearly, with its own mark (RED4ext's plugins it left out, Special K's report)
+    if ($Log.PSObject.Properties['Summary'] -and $Log.Summary) {
+        return [PSCustomObject]@{ Mark = $(if ($Log.PSObject.Properties['Mark'] -and $Log.Mark) { [string]$Log.Mark } else { $words -join ", " }); Kind = "warn"; Text = [string]$Log.Summary; What = $what }
+    }
     $text = if ($Note) { $Note }
         elseif ($Log.Dump) { "Saved a crash dump for the mod's author" }
         elseif ($Log.NoLog) { "$($Log.Match)".Substring(0, 1).ToUpperInvariant() + "$($Log.Match)".Substring(1) }
         elseif (-not $count) { "Nothing in its log says anything about the crash" }
         elseif (-not @($lines | Where-Object { "$_" -notmatch '(?i)^\W*WARN\W+Successfully compiled .+ with warnings' }).Count) { if ($count -eq 1) { "A shader was compiled with warnings" } else { "Shaders were compiled with warnings" } }
-        else { Hide-Username "$($lines[-1])" }
+        else { $last = Hide-Username "$($lines[-1])"; if ($last.Length -gt 220) { Get-ShortLogLine $last } else { $last } }
     return [PSCustomObject]@{ Mark = ($words -join ", "); Kind = $(if ($caught) { "warn" } elseif ($count -or $Log.NoLog) { "" } else { "ok" }); Text = $text; What = $what }
 }
 
@@ -62673,7 +64485,7 @@ function Add-ModLogLines {
     if (@($Log.Lines).Count) {
         $what = (Get-ModLogSummary -Log $Log).What
         $list = [System.Windows.Controls.StackPanel]::new()
-        foreach ($l in @($Log.Lines)) { [void]$list.Children.Add((New-UiText -Text (Hide-Username "$l") -Color "#C9C9D4" -Mono -Margin $(if ($list.Children.Count) { "0,4,0,0" } else { "0" }))) }
+        foreach ($l in @($Log.Lines)) { $said = Hide-Username "$l"; if ($said.Length -gt 220) { $said = Get-ShortLogLine $said }; [void]$list.Children.Add((New-UiText -Text $said -Color "#C9C9D4" -Mono -Margin $(if ($list.Children.Count) { "0,4,0,0" } else { "0" }))) }
         & $row ($what.Substring(0, 1).ToUpperInvariant() + $what.Substring(1)) $list
     } elseif (-not $Log.NoLog) {
         & $row "Warnings" (New-UiText -Text "No warnings or errors in this log that say anything about the crash." -Color "#C9C9D4")
@@ -64417,6 +66229,7 @@ function Refresh-WindowsErrorsTab {
                             }
                         } catch { }
                     }
+                    if ('ZeroHook.ModFileNative' -as [type]) { $miObj | Add-Member -NotePropertyMembers @{ Mod = [ZeroHook.ModFileNative]::Look($vp, $true); FixedVersion = [ZeroHook.ModFileNative]::FixedVersion($vp) } }
                     $modInfoPre[$vp] = $miObj
                 }
                 # Pre-read FTH registry status off the UI thread
@@ -64600,7 +66413,9 @@ function Refresh-WindowsErrorsTab {
                 if ($payload -and $payload.PSObject.Properties['ModuleInfo'] -and $payload.ModuleInfo) {
                     foreach ($mk in $payload.ModuleInfo.Keys) {
                         $existingMi = $Script:ModuleInfoCache[$mk]
-                        if (-not $existingMi -or (-not $existingMi.SignatureChecked -and $payload.ModuleInfo[$mk].SignatureChecked)) {
+                        if (-not $existingMi -or (-not $existingMi.SignatureChecked -and $payload.ModuleInfo[$mk].SignatureChecked) -or
+                            # Another file has this name by now, such as another mod
+                            @("Product", "FileVersion", "FixedVersion", "Mod" | Where-Object { "$($existingMi.$_)" -ne "$($payload.ModuleInfo[$mk].$_)" }).Count) {
                             if ($Script:ModuleInfoCache.Count -ge 2048) { $Script:ModuleInfoCache.Clear() }
                             $Script:ModuleInfoCache[$mk] = $payload.ModuleInfo[$mk]
                         }
@@ -69075,7 +70890,7 @@ function Get-PcHealthCheckData {
     $vrrNotAsked = [bool]($gpuVrr -and $gpuVrr.PSObject.Properties['NotAsked'] -and $gpuVrr.NotAsked)
     $notAskedWhy = "ZeroHook didn't check FreeSync: it can't tell whether the drivers of the two AMD graphics chips in this PC belong to the same Adrenalin version, and asking AMD's driver isn't safe otherwise. You can see it in AMD Software under Gaming > Display."
     $winVrrOn = $vrrExplicitOn -or (-not $vrrExplicitOff -and $build -ge 22621 -and $displayHasVrr)
-    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message ("PC Health VRR probe: detected=$([bool]($gpuVrr -and $gpuVrr.Detected)) | vendor=$(if ($gpuVrr -and $gpuVrr.Vendor) { $gpuVrr.Vendor } else { 'none' }) | tech=$(if ($gpuVrr -and $gpuVrr.TechName) { $gpuVrr.TechName } else { 'none' }) | supportsVrr=$([bool]($gpuVrr -and $gpuVrr.MonitorSupportsVrr)) | active=$([bool]($gpuVrr -and $gpuVrr.ActiveOnPrimary)) | stateUnknown=$vrrUnknown$(if ($vrrNotAsked) { ' | notAsked=True' }) | nvMode=$(if ($gpuVrr) { $gpuVrr.NvVrrMode } else { -1 }) | winVrr=$winVrrOn")
+    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message ("PC Health VRR probe: detected=$([bool]($gpuVrr -and $gpuVrr.Detected)) | vendor=$(if ($gpuVrr -and $gpuVrr.Vendor) { $gpuVrr.Vendor } else { 'none' }) | tech=$(if ($gpuVrr -and $gpuVrr.TechName) { $gpuVrr.TechName } else { 'none' }) | supportsVrr=$([bool]($gpuVrr -and $gpuVrr.MonitorSupportsVrr)) | active=$([bool]($gpuVrr -and $gpuVrr.ActiveOnPrimary)) | stateUnknown=$vrrUnknown$(if ($vrrNotAsked) { ' | notAsked=True' })$(if ($gpuVrr -and "$($gpuVrr.AskNote)") { " | $($gpuVrr.AskNote)" }) | nvMode=$(if ($gpuVrr) { $gpuVrr.NvVrrMode } else { -1 }) | winVrr=$winVrrOn")
 
     $dxParts = @()
     $gpuVrrWarn = $false
@@ -69635,6 +71450,7 @@ function Get-PcHealthCheckData {
                 elseif ($ops -contains 3) { [void]$issues.Add("Degraded") }
                 elseif ($ops -contains 6 -or $ops -contains 7) { [void]$issues.Add("Error") }
                 try {
+                    $dkLog = if ($dk.PSObject.Properties['PreloadedLog']) { $dk.PreloadedLog } else { $null }
                     $rel = if ($null -ne $Preloaded -and $dk.PSObject.Properties['PreloadedRel']) {
                         $dk.PreloadedRel
                     } else {
@@ -69650,7 +71466,8 @@ function Get-PcHealthCheckData {
                         # Only trust Windows' Wear counter on NVMe (BusType = 17), matching Windows 11 Settings:
                         # NVMe exposes a standardized Percentage Used counter (0-255), whereas SATA/USB drivers
                         # often return dummy 0s or a bogus/inverted 100 on older SATA SSDs (e.g. ACS-2 SandForce).
-                        if ($bt -eq 17 -and $null -ne $rel.Wear -and [int]$rel.Wear -ge 0 -and [int]$rel.Wear -le 255) {
+                        # A 0 isn't 0% worn: Windows' NVMe driver doesn't pass the figure on. The drive's own log has it (below).
+                        if (-not $dkLog -and $bt -eq 17 -and $null -ne $rel.Wear -and [int]$rel.Wear -gt 0 -and [int]$rel.Wear -le 255) {
                             $wVal = [int]$rel.Wear
                             if ($null -eq $maxWear -or $wVal -gt $maxWear) { $maxWear = $wVal }
                             if ($wVal -ge 90) { [void]$issues.Add("Wear ${wVal}%") }
@@ -69669,6 +71486,14 @@ function Get-PcHealthCheckData {
                         }
                     }
                 } catch { }
+                # What an NVMe drive says in its own log, as on its card in Disk Writes: Windows has neither its wear nor its errors
+                if ($dkLog) {
+                    if ($null -eq $maxWear -or [int]$dkLog.Used -gt $maxWear) { $maxWear = [int]$dkLog.Used }
+                    if ([int]$dkLog.Used -ge 90) { [void]$issues.Add("Wear $([int]$dkLog.Used)%") }
+                    if ([double]$dkLog.MediaErrors -gt 0) { [void]$issues.Add("Errors it couldn't correct: $(([double]$dkLog.MediaErrors).ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture))") }
+                    # Its own warning (the bits: Get-DiskDriveCard), when nothing above says why
+                    if ($issues.Count -eq 0 -and -not ([int]$dkLog.Warning -band 0xC0) -and ([int]$dkLog.Warning -band 0x0D)) { [void]$issues.Add("The drive itself reports a problem") }
+                }
                 if ($issues.Count -gt 0) {
                     [void]$badDrives.Add("$dName ($($issues -join ', '))")
                 }
@@ -70360,6 +72185,9 @@ function Refresh-PcHealthCheckTab {
                                 Get-CimAssociatedInstance -InputObject $dk -ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec (& $cimLeft) -ErrorAction Stop
                             }) | Select-Object -First 1
                         } catch { }
+                        # The own log of an NVMe drive, also of one behind a RAID driver (8), asked as in Get-DiskDriveWork
+                        $dkLog = $null
+                        if ([int]$dk.BusType -in 17, 8) { try { $dkLog = [ZeroHook.DiskWriteReader]::Health("\\.\PHYSICALDRIVE$($dk.DeviceId)") } catch { } }
                         [void]$diskOut.Add([PSCustomObject]@{
                             FriendlyName      = $dk.FriendlyName
                             DeviceId          = $dk.DeviceId
@@ -70369,6 +72197,7 @@ function Refresh-PcHealthCheckTab {
                             HealthStatus      = $dk.HealthStatus
                             OperationalStatus = @($dk.OperationalStatus)
                             PreloadedRel      = $rel
+                            PreloadedLog      = $dkLog
                         })
                     }
                     $pre.PhysicalDisks = $diskOut.ToArray()
@@ -71094,11 +72923,16 @@ namespace ZeroHook.DpcBench
         public int Over100;
         public int Over500;
         public int Over1000;
+        public int Over2000;
         public int GcSkipped;
         public int GcOver500;
         public bool EcoQosDisabled;
+        // The slowest that Windows' clock was while this measured, in ms; TimerResMs is what it was before (ZhDpcTimer.AskForClock)
+        public double ClockMs;
         // How long the PC slept or stood still meanwhile, 0 when it didn't
         public double SleptSec;
+        // The measured seconds, without that
+        public double Seconds;
         public ZhDpcTimerSpike[] WorstStalls;
         // All over 1 ms, the longest first and 32 at most (ZhEtlDpcParser.StallSpans)
         public ZhDpcTimerSpike[] LongStalls;
@@ -71148,6 +72982,13 @@ namespace ZeroHook.DpcBench
 
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetThreadInformation(IntPtr thread, int infoClass, ref THREAD_POWER_THROTTLING_STATE info, uint size);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+        // PROCESS_POWER_THROTTLING_STATE looks the same
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetProcessInformation(IntPtr process, int infoClass, ref THREAD_POWER_THROTTLING_STATE info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetProcessInformation(IntPtr process, int infoClass, ref THREAD_POWER_THROTTLING_STATE info, uint size);
         [StructLayout(LayoutKind.Sequential)]
         struct SYSTEM_POWER_STATUS
         {
@@ -71182,7 +73023,63 @@ namespace ZeroHook.DpcBench
 
         public static bool IsRunning { get { return running; } }
 
-        public static void Start(int seconds)
+        // Windows' clock only ticks as fast as the programs ask for. When none of them does, it stands at 15.6 ms, and the
+        // timer this measures with then comes one tick (0.5 ms) late now and then: the same PC shows 0.5 ms as its worst
+        // delay or 0.15 ms, depending on which programs are open. Games ask for 1 ms or less, so a check without a game does
+        // too while it measures. Windows 11 doesn't listen to a program whose window is minimized or covered, unless that
+        // program insists on it (4: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, off). What else was set there stays.
+        // Only one measurement runs at a time.
+        static bool clockAsked, policyChanged;
+        static THREAD_POWER_THROTTLING_STATE policyWas;
+
+        static void AskForClock()
+        {
+            try { clockAsked = timeBeginPeriod(1) == 0; } catch { }
+            if (!clockAsked || !IsWindows11OrLater()) return;
+            try
+            {
+                uint size = (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE));
+                policyWas = new THREAD_POWER_THROTTLING_STATE();
+                policyWas.Version = 1u;
+                if (!GetProcessInformation(GetCurrentProcess(), 4, ref policyWas, size)) return;
+                THREAD_POWER_THROTTLING_STATE p = policyWas;
+                p.ControlMask |= 4u;
+                p.StateMask &= ~4u;
+                policyChanged = SetProcessInformation(GetCurrentProcess(), 4, ref p, size);
+            }
+            catch { }
+        }
+
+        static void GiveClockBack()
+        {
+            if (policyChanged)
+            {
+                policyChanged = false;
+                try { SetProcessInformation(GetCurrentProcess(), 4, ref policyWas, (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE))); } catch { }
+            }
+            if (clockAsked)
+            {
+                clockAsked = false;
+                try { timeEndPeriod(1); } catch { }
+            }
+        }
+
+        // Windows' clock right now, in ms; 0 when it can't be read
+        static double ClockNow()
+        {
+            try
+            {
+                uint tMax, tMin, tCur;
+                if (NtQueryTimerResolution(out tMax, out tMin, out tCur) == 0) return tCur / 10000.0;
+            }
+            catch { }
+            return 0.0;
+        }
+
+        public static void Start(int seconds) { Start(seconds, false); }
+
+        // holdClock: in a check without a game (AskForClock). In a game, the clock stays as the game has it.
+        public static void Start(int seconds, bool holdClock)
         {
             if (seconds < 1) seconds = 1;
             if (seconds > 3600) seconds = 3600;
@@ -71194,10 +73091,13 @@ namespace ZeroHook.DpcBench
                 Interlocked.Exchange(ref windowStartQpc, 0L);
                 Interlocked.Exchange(ref windowEndQpc, 0L);
                 running = true;
-                Thread w = new Thread(delegate() { Run(seconds); });
-                w.IsBackground = true;
-                worker = w;
-                try { w.Start(); }
+                try
+                {
+                    Thread w = new Thread(delegate() { Run(seconds, holdClock); });
+                    w.IsBackground = true;
+                    worker = w;
+                    w.Start();
+                }
                 catch
                 {
                     running = false;
@@ -71343,6 +73243,7 @@ namespace ZeroHook.DpcBench
                     }
                 }
                 if (ex > 1000.0) res.Over1000++;
+                if (ex > 2000.0) res.Over2000++;
                 if (ex > 1000.0 && atSec != null && i < atSec.Length)
                 {
                     ZhDpcTimerSpike ls = new ZhDpcTimerSpike();
@@ -71367,7 +73268,7 @@ namespace ZeroHook.DpcBench
             return res;
         }
 
-        static void Run(int seconds)
+        static void Run(int seconds, bool holdClock)
         {
             if (seconds < 1) seconds = 1;
             if (seconds > 3600) seconds = 3600;
@@ -71378,14 +73279,8 @@ namespace ZeroHook.DpcBench
             bool ecoQosDisabled = false;
             try
             {
-                double timerResMs = 0.0;
-                try
-                {
-                    uint tMax, tMin, tCur;
-                    if (NtQueryTimerResolution(out tMax, out tMin, out tCur) == 0 && tCur > 0)
-                        timerResMs = tCur / 10000.0;
-                }
-                catch { }
+                // What the other programs ask for: read before ZeroHook asks too
+                double timerResMs = ClockNow();
                 SetThreadPriority(GetCurrentThread(), 15);
                 if (IsWindows11OrLater())
                 {
@@ -71399,6 +73294,7 @@ namespace ZeroHook.DpcBench
                     }
                     catch { }
                 }
+                if (holdClock) AskForClock();
                 timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2, 0x1F0003);
                 bool hiRes = timer != IntPtr.Zero;
                 if (!hiRes)
@@ -71428,12 +73324,14 @@ namespace ZeroHook.DpcBench
                     if (!SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) break;
                     if (WaitForSingleObject(timer, 5000u) != 0u) break;
                 }
+                // Looked at again every 1.5 s or so: a game can change it, and Windows can refuse
+                double clockMs = ClockNow();
                 long first = Stopwatch.GetTimestamp();
                 long stop = first + (long)seconds * freq;
                 long lastEnd = first;
                 ulong awake0 = 0, awake1 = 0;
                 bool hasAwake = QueryUnbiasedInterruptTime(out awake0);
-                long pause = 2 * freq, paused = 0;
+                long pause = 2 * freq, paused = 0, pausedInside = 0;
                 int n = 0;
                 while (n < max && !cancelFlag)
                 {
@@ -71451,7 +73349,7 @@ namespace ZeroHook.DpcBench
                     if (e - s > pause && (rang || e - s > 7 * freq))
                     {
                         paused += e - s;
-                        if (e < stop) lastEnd = e;
+                        if (e < stop) { lastEnd = e; pausedInside += e - s; }
                         continue;
                     }
                     if (!rang) break;
@@ -71460,7 +73358,10 @@ namespace ZeroHook.DpcBench
                     atSec[n] = (s - first) / (double)freq;
                     lastEnd = e;
                     n++;
+                    if (n % 1000 == 0) clockMs = Math.Max(clockMs, ClockNow());
                 }
+                // Before the sums: a game that closes meanwhile takes its request for a faster clock with it
+                clockMs = Math.Max(clockMs, ClockNow());
                 double slept = paused / (double)freq;
                 if (hasAwake && QueryUnbiasedInterruptTime(out awake1) && awake1 >= awake0)
                     slept = Math.Max(slept, (Stopwatch.GetTimestamp() - first) / (double)freq - (awake1 - awake0) / 1e7);
@@ -71472,7 +73373,9 @@ namespace ZeroHook.DpcBench
 
                 ZhDpcTimerResult summary = Summarize(late, gc, atSec, n, hiRes, timerResMs);
                 summary.EcoQosDisabled = ecoQosDisabled;
+                summary.ClockMs = clockMs;
                 summary.SleptSec = slept >= 1.0 ? slept : 0.0;
+                summary.Seconds = Math.Max(0.0, (lastEnd - first - pausedInside) / (double)freq);
                 LastResult = summary;
             }
             catch { }
@@ -71491,6 +73394,7 @@ namespace ZeroHook.DpcBench
                     catch { }
                 }
                 if (beganPeriod) { try { timeEndPeriod(1); } catch { } }
+                GiveClockBack();
                 if (timer != IntPtr.Zero) { try { CloseHandle(timer); } catch { } }
                 if (changedGcMode)
                 {
@@ -71581,7 +73485,9 @@ namespace ZeroHook.DpcBench
         public int Over250;
         public int Over500;
         public int Over1000;
+        // The share of its calls on its main CPUs, and how long they took on each CPU, in us, without interrupts that came in between
         public string TopCpus;
+        public double[] CpuUs;
     }
 
     public sealed class ZhDpcSpikeRow
@@ -71722,6 +73628,7 @@ namespace ZeroHook.DpcBench
             public int Over500;
             public int Over1000;
             public int[] CpuCounts = new int[256];
+            public double[] CpuUs = new double[256];
         }
 
         internal static ushort U16(byte[] d, int o) { return (ushort)(d[o] | (d[o + 1] << 8)); }
@@ -72001,6 +73908,9 @@ namespace ZeroHook.DpcBench
                 // Start and length of the long ones, for each driver and kind (ZhDpcRhythm)
                 Dictionary<string, List<KeyValuePair<double, double>>> longOnes = new Dictionary<string, List<KeyValuePair<double, double>>>(StringComparer.OrdinalIgnoreCase);
                 ZhDpcSpikeRow[] graphSpikes = windowed ? new ZhDpcSpikeRow[ZhFrameGraph.MaxColumns] : null;
+                // The interrupts on each CPU that can lie inside a DPC or interrupt that is still to come: their start and length. Windows
+                // notes an event when it ends, so the inner ones come first
+                List<KeyValuePair<ulong, double>>[] inner = new List<KeyValuePair<ulong, double>>[256];
 
                 for (int i = 0; i < events.Count; i++)
                 {
@@ -72016,6 +73926,19 @@ namespace ZeroHook.DpcBench
                     if (ev.StartTs == 0 || ev.EndTs == 0 || ev.EndTs < ev.StartTs || (ev.EndTs - ev.StartTs) > freq) continue;
                     double us = (double)(ev.EndTs - ev.StartTs) * 1000000.0 / (double)freq;
                     if (us < 0 || us > 1000000.0) continue;
+                    bool isIsr = (ev.Kind == 1);
+                    // Also of the ones that don't count: one of them can lie inside a DPC that does
+                    double inside = 0.0;
+                    List<KeyValuePair<ulong, double>> ran = inner[ev.Cpu];
+                    if (ran == null) { ran = new List<KeyValuePair<ulong, double>>(); inner[ev.Cpu] = ran; }
+                    while (ran.Count > 0 && ran[ran.Count - 1].Key >= ev.StartTs) { inside += ran[ran.Count - 1].Value; ran.RemoveAt(ran.Count - 1); }
+                    // Nothing runs around a DPC
+                    if (!isIsr) ran.Clear();
+                    else
+                    {
+                        if (ran.Count >= 4096) ran.RemoveRange(0, 2048);
+                        ran.Add(new KeyValuePair<ulong, double>(ev.StartTs, us));
+                    }
                     double atSec;
                     if (windowed)
                     {
@@ -72046,7 +73969,6 @@ namespace ZeroHook.DpcBench
                         rCacheSlot[rHash] = slot;
                     }
 
-                    bool isIsr = (ev.Kind == 1);
                     Acc[] arr = isIsr ? isrArr : dpcArr;
                     Acc a = arr[slot];
                     if (a == null) { a = new Acc(); arr[slot] = a; }
@@ -72059,6 +73981,7 @@ namespace ZeroHook.DpcBench
                     if (us > 500.0) a.Over500++;
                     if (us > 1000.0) a.Over1000++;
                     a.CpuCounts[ev.Cpu]++;
+                    a.CpuUs[ev.Cpu] += Math.Max(0.0, us - inside);
 
                     if (us > 250.0)
                     {
@@ -72485,7 +74408,7 @@ namespace ZeroHook.DpcBench
                     dst.Over250 += src.Over250;
                     dst.Over500 += src.Over500;
                     dst.Over1000 += src.Over1000;
-                    for (int c = 0; c < 256; c++) dst.CpuCounts[c] += src.CpuCounts[c];
+                    for (int c = 0; c < 256; c++) { dst.CpuCounts[c] += src.CpuCounts[c]; dst.CpuUs[c] += src.CpuUs[c]; }
                 }
             }
             return map;
@@ -72531,6 +74454,11 @@ namespace ZeroHook.DpcBench
                 r.Over500 = a.Over500;
                 r.Over1000 = a.Over1000;
                 r.TopCpus = string.Join(", ", cParts.ToArray());
+                // As long as the highest CPU it ran on
+                int cpus = 256;
+                while (cpus > 0 && a.CpuUs[cpus - 1] <= 0.0) cpus--;
+                r.CpuUs = new double[cpus];
+                Array.Copy(a.CpuUs, r.CpuUs, cpus);
                 outList.Add(r);
             }
             return outList.ToArray();
@@ -72555,6 +74483,8 @@ namespace ZeroHook.DpcBench
         public ulong Frequency;
         public uint Clock;         // 1: the times are QueryPerformanceCounter's
         public int Cpus;
+        public ulong Lost;         // events and buffers that Windows had to drop
+        bool broken;
         readonly FileStream file;
         readonly long size;
         long pos;
@@ -72609,10 +74539,10 @@ namespace ZeroHook.DpcBench
             {
                 int p = next;
                 byte kind = Data[p + 2];
-                if ((Data[p + 3] & 0xC0) != 0xC0) return false;
+                if ((Data[p + 3] & 0xC0) != 0xC0) { broken = true; return false; }
                 int head = ZhEtlDpcParser.HeaderLen(kind);
                 int len = ZhEtlDpcParser.U16(Data, head > 0 ? p + 4 : p);
-                if (len < 8 || len < head || p + len > End) return false;
+                if (len < 8 || len < head || p + len > End) { broken = true; return false; }
                 next = p + ((len + 7) & ~7);
                 Header = p;
                 if (head > 0)
@@ -72624,10 +74554,13 @@ namespace ZeroHook.DpcBench
                     Length = len - head;
                     if (Group == 0 && Type == 0 && Length >= 264 && Frequency == 0)
                     {
-                        // TRACE_LOGFILE_HEADER x64: NumberOfProcessors (+12), PerfFreq (+256), ReservedFlags/ClockType (+272)
+                        // TRACE_LOGFILE_HEADER x64: NumberOfProcessors (+12), EventsLost (+48), PerfFreq (+256), ReservedFlags/ClockType
+                        // (+272), BuffersLost (+276)
                         Cpus = (int)ZhEtlDpcParser.U32(Data, At + 12);
                         Frequency = ZhEtlDpcParser.U64(Data, At + 256);
+                        Lost = ZhEtlDpcParser.U32(Data, At + 48);
                         if (Length >= 276) Clock = ZhEtlDpcParser.U32(Data, At + 272);
+                        if (Length >= 280) Lost += ZhEtlDpcParser.U32(Data, At + 276);
                     }
                     return true;
                 }
@@ -72644,6 +74577,9 @@ namespace ZeroHook.DpcBench
             }
             return false;
         }
+
+        // After the last buffer: whether nothing is missing. Windows dropped nothing, and the file isn't cut off or broken anywhere
+        public bool Whole { get { return Lost == 0 && !broken && pos >= size; } }
 
         // Whether the times are this PC's own QueryPerformanceCounter values, as PresentMon's and the timer's are
         public bool SameClock { get { return Clock == 1 && Frequency == (ulong)Stopwatch.Frequency; } }
@@ -72912,6 +74848,62 @@ namespace ZeroHook.DpcBench
             public readonly List<Run> Runs = new List<Run>(1024);
         }
 
+        // Keeps what a thread did between two switches: for the stretches it touches, and for the graph's columns
+        sealed class RunBook
+        {
+            // Each thread's time in each of the graph's columns: the key is the column and the thread
+            public readonly Dictionary<long, long> ByColumn = new Dictionary<long, long>(65536);
+            public bool TooMany;
+            readonly List<Stretch> wins;
+            readonly ulong ws, we;
+            readonly int columns;
+            readonly double perColumn;
+            readonly int[] nextWin = new int[256];
+            int runs;
+
+            public RunBook(List<Stretch> wins, ulong ws, ulong we, int columns, double perColumn)
+            {
+                this.wins = wins;
+                this.ws = ws;
+                this.we = we;
+                this.columns = columns;
+                this.perColumn = perColumn;
+            }
+
+            // The next run on this CPU can be earlier than the one before
+            public void Rewind(int cpu) { nextWin[cpu] = 0; }
+
+            public void Add(int cpu, uint who, ulong from, ulong to, bool pushed, byte why)
+            {
+                int k = nextWin[cpu];
+                while (k < wins.Count && wins[k].To <= from) k++;
+                nextWin[cpu] = k;
+                for (; k < wins.Count && wins[k].From < to; k++)
+                {
+                    if (runs >= MaxRuns) { TooMany = true; break; }
+                    Run r;
+                    r.From = Math.Max(from, wins[k].From);
+                    r.To = Math.Min(to, wins[k].To);
+                    r.Thread = who;
+                    r.Cpu = (byte)cpu;
+                    r.Pushed = pushed && to <= wins[k].To;
+                    r.Why = to < wins[k].To ? why : (byte)255;
+                    wins[k].Runs.Add(r);
+                    runs++;
+                }
+                ulong a = Math.Max(from, ws), b = Math.Min(to, we);
+                while (a < b)
+                {
+                    int c = Math.Min(columns - 1, (int)((double)(a - ws) / perColumn));
+                    ulong edge = c == columns - 1 ? b : Math.Min(b, Math.Max(a + 1UL, ws + (ulong)((c + 1) * perColumn)));
+                    long key = ((long)c << 32) | who, t;
+                    ByColumn.TryGetValue(key, out t);
+                    ByColumn[key] = t + (long)(edge - a);
+                    a = edge;
+                }
+            }
+        }
+
         static void Note(Dictionary<uint, List<Owner>> map, uint thread, uint process, ulong since)
         {
             List<Owner> l;
@@ -73074,18 +75066,20 @@ namespace ZeroHook.DpcBench
                 List<KeyValuePair<ulong, uint>> starts = new List<KeyValuePair<ulong, uint>>();
                 List<Io> ios = new List<Io>(4096);
                 HashSet<string> dlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                // Each thread's time in each of the graph's columns: the key is the column and the thread
-                Dictionary<long, long> byColumn = new Dictionary<long, long>(65536);
                 int columns = ZhFrameGraph.MaxColumns;
                 double perColumn = (double)(we - ws) / columns;
+                RunBook book = new RunBook(wins, ws, we, columns, perColumn);
 
                 uint[] thread = new uint[256];
                 ulong[] since = new ulong[256];
-                int[] nextWin = new int[256];
                 bool[] cpuSeen = new bool[256];
+                // The thread that a CPU's first switch ended, and how
+                uint[] headThread = new uint[256];
+                ulong[] headEnd = new ulong[256];
+                bool[] headPushed = new bool[256];
+                byte[] headWhy = new byte[256];
                 ulong firstSwitch = ulong.MaxValue, lastSwitch = 0;
-                int switches = 0, runs = 0, cpus = 0;
-                bool tooMany = false;
+                int switches = 0, cpus = 0;
 
                 using (ZhEtlFile etl = ZhEtlFile.Open(etlPath))
                 {
@@ -73107,39 +75101,19 @@ namespace ZeroHook.DpcBench
                                     switches++;
                                     if (ts < firstSwitch) firstSwitch = ts;
                                     if (ts > lastSwitch) lastSwitch = ts;
-                                    if (cpuSeen[cpu] && thread[cpu] == before && before != 0 && ts > since[cpu])
+                                    // 1, 3 and 7: it was ready to go on, so another thread took the CPU (5 is waiting)
+                                    bool pushed = state == 1 || state == 3 || state == 7;
+                                    byte why = state == 5 ? d[at + 12] : (byte)255;
+                                    if (!cpuSeen[cpu])
                                     {
-                                        ulong from = since[cpu];
-                                        // 1, 3 and 7: it was ready to go on, so another thread took the CPU (5 is waiting)
-                                        bool pushed = state == 1 || state == 3 || state == 7;
-                                        int k = nextWin[cpu];
-                                        while (k < wins.Count && wins[k].To <= from) k++;
-                                        nextWin[cpu] = k;
-                                        for (; k < wins.Count && wins[k].From < ts; k++)
-                                        {
-                                            if (runs >= MaxRuns) { tooMany = true; break; }
-                                            Run r;
-                                            r.From = Math.Max(from, wins[k].From);
-                                            r.To = Math.Min(ts, wins[k].To);
-                                            r.Thread = before;
-                                            r.Cpu = (byte)cpu;
-                                            r.Pushed = pushed && ts <= wins[k].To;
-                                            r.Why = state == 5 && ts < wins[k].To ? d[at + 12] : (byte)255;
-                                            wins[k].Runs.Add(r);
-                                            runs++;
-                                        }
-                                        ulong a = Math.Max(from, ws), b = Math.Min(ts, we);
-                                        while (a < b)
-                                        {
-                                            int c = Math.Min(columns - 1, (int)((double)(a - ws) / perColumn));
-                                            ulong edge = c == columns - 1 ? b : Math.Min(b, Math.Max(a + 1UL, ws + (ulong)((c + 1) * perColumn)));
-                                            long key = ((long)c << 32) | before, t;
-                                            byColumn.TryGetValue(key, out t);
-                                            byColumn[key] = t + (long)(edge - a);
-                                            a = edge;
-                                        }
+                                        cpuSeen[cpu] = true;
+                                        cpus++;
+                                        headThread[cpu] = before;
+                                        headEnd[cpu] = ts;
+                                        headPushed[cpu] = pushed;
+                                        headWhy[cpu] = why;
                                     }
-                                    if (!cpuSeen[cpu]) { cpuSeen[cpu] = true; cpus++; }
+                                    else if (thread[cpu] == before && before != 0 && ts > since[cpu]) book.Add(cpu, before, since[cpu], ts, pushed, why);
                                     thread[cpu] = now;
                                     since[cpu] = ts;
                                 }
@@ -73196,6 +75170,19 @@ namespace ZeroHook.DpcBench
                     }
                     if (!etl.SameClock) { res.Error = "The trace has another clock."; return res; }
                     if (etl.Cpus > cpus && etl.Cpus <= 256) cpus = etl.Cpus;
+                    // What ran before a CPU's first switch or after its last one has only one end in the trace. On a quiet PC a
+                    // thread that never waits can run like that for seconds. Only when the trace is whole: where a switch is
+                    // missing, a thread that stopped long ago would seem to run on.
+                    if (etl.Whole && lastSwitch >= we)
+                    {
+                        for (int c = 0; c < 256; c++)
+                        {
+                            if (!cpuSeen[c]) continue;
+                            if (thread[c] != 0 && lastSwitch > since[c]) book.Add(c, thread[c], since[c], lastSwitch, false, 255);
+                            book.Rewind(c);
+                            if (headThread[c] != 0 && headEnd[c] > firstSwitch) book.Add(c, headThread[c], firstSwitch, headEnd[c], headPushed[c], headWhy[c]);
+                        }
+                    }
                 }
                 res.Api = ApiOf(dlls);
                 if (switches == 0) { res.Error = "The trace has no thread switches."; return res; }
@@ -73203,7 +75190,7 @@ namespace ZeroHook.DpcBench
                 // What the trace has of the check: all shares are of this time
                 ulong until = Math.Min(we, lastSwitch);
 
-                ByColumn(res, byColumn, owners, programs, game, ws, until, perColumn, columns, cpus);
+                ByColumn(res, book.ByColumn, owners, programs, game, ws, until, perColumn, columns, cpus);
 
                 // The game's disk reads and the pages it waited for
                 ZhSpans reads = new ZhSpans(), faults = new ZhSpans();
@@ -73236,11 +75223,11 @@ namespace ZeroHook.DpcBench
                     faultUsual = Math.Max(0.0, 100.0 * (faults.Covered(ws, until) - insideFault) / outside);
                 }
 
-                if (tooMany) res.Error = "Too much happened in the stutters to look it all up.";
+                if (book.TooMany) res.Error = "Too much happened in the stutters to look it all up.";
                 double usualMs = 0.0, usualKept = 0.0, usualScan = 0.0, usualCache = 0.0;
                 foreach (Stretch w in wins)
                 {
-                    if (tooMany || w.From < firstSwitch || w.To > lastSwitch) continue;
+                    if (book.TooMany || w.From < firstSwitch || w.To > lastSwitch) continue;
                     Explain(w, owners, programs, game, own, cache, starts, cpus, perMs);
                     if (w.Usual) { usualMs += (w.To - w.From) / perMs; usualKept += w.Stutter.KeptMs; }
                     if (w.Usual) { usualScan += w.Stutter.ScanMs; usualCache += w.Stutter.CacheMs; }
@@ -73691,25 +75678,46 @@ namespace ZeroHook.DpcBench
         [DllImport("advapi32.dll")]
         static extern uint EnableTraceEx2(ulong session, ref Guid provider, uint code, byte level, ulong anyKeyword, ulong allKeyword, uint timeout, IntPtr parameters);
 
-        // Adds the three events to a running trace session (logman can't pick single events), then asks Windows to write every
-        // program's figures as they are now, so nothing has to be polled. 0 or Windows' error.
-        public static uint Attach(string sessionName)
+        // Whether a trace session of this name runs, and its handle
+        public static bool SessionRuns(string sessionName)
+        {
+            ulong session;
+            return Query(sessionName, out session) == 0u;
+        }
+
+        static uint Query(string sessionName, out ulong session)
         {
             const int Size = 120 + 4096;   // EVENT_TRACE_PROPERTIES (x64) and room for the two names that a query returns
-            IntPtr p = IntPtr.Zero, ids = IntPtr.Zero, filter = IntPtr.Zero, with = IntPtr.Zero;
+            session = 0UL;
+            IntPtr p = Marshal.AllocHGlobal(Size);
             try
             {
-                p = Marshal.AllocHGlobal(Size);
-                ids = Marshal.AllocHGlobal(16);
-                filter = Marshal.AllocHGlobal(16);
-                with = Marshal.AllocHGlobal(48);
                 for (int i = 0; i < Size; i += 8) Marshal.WriteInt64(p, i, 0L);
                 Marshal.WriteInt32(p, 0, Size);
                 Marshal.WriteInt32(p, 112, 120 + 2048);  // LogFileNameOffset
                 Marshal.WriteInt32(p, 116, 120);         // LoggerNameOffset
                 uint rc = ControlTraceW(0UL, sessionName, p, 0u); // EVENT_TRACE_CONTROL_QUERY
-                if (rc != 0u) return rc;
-                ulong session = (ulong)Marshal.ReadInt64(p, 8);  // Wnode.HistoricalContext: the session's handle
+                if (rc == 0u) session = (ulong)Marshal.ReadInt64(p, 8);  // Wnode.HistoricalContext: the session's handle
+                return rc;
+            }
+            finally { Marshal.FreeHGlobal(p); }
+        }
+
+        // Adds the three events to a running trace session (logman can't pick single events). They only come when a figure changes. How
+        // things stand at the beginning comes from PresentMon, which has to start after this: for the graphics card's times it asks the graphics
+        // kernel for everything that exists (EVENT_CONTROL_CODE_CAPTURE_STATE), and every session that listens gets the answer. Never ask for
+        // it here as well: each time, a game stands still for about one frame (17 to 23 ms in Avowed, 2027-01-01). 0 or Windows' error.
+        public static uint Attach(string sessionName)
+        {
+            ulong session;
+            uint rc = Query(sessionName, out session);
+            if (rc != 0u) return rc;
+            IntPtr ids = IntPtr.Zero, filter = IntPtr.Zero, with = IntPtr.Zero;
+            try
+            {
+                ids = Marshal.AllocHGlobal(16);
+                filter = Marshal.AllocHGlobal(16);
+                with = Marshal.AllocHGlobal(48);
                 // EVENT_FILTER_EVENT_ID: FilterIn (+0), Count (+2), the ids (+4)
                 Marshal.WriteInt64(ids, 0, 0L);
                 Marshal.WriteInt64(ids, 8, 0L);
@@ -73728,13 +75736,10 @@ namespace ZeroHook.DpcBench
                 Marshal.WriteInt64(with, 32, filter.ToInt64());
                 Marshal.WriteInt32(with, 40, 1);
                 Guid g = new Guid(Provider);
-                rc = EnableTraceEx2(session, ref g, 1u, Level, Keyword, 0UL, 0u, with);          // EVENT_CONTROL_CODE_ENABLE_PROVIDER
-                if (rc == 0u) EnableTraceEx2(session, ref g, 2u, Level, Keyword, 0UL, 0u, with); // EVENT_CONTROL_CODE_CAPTURE_STATE
-                return rc;
+                return EnableTraceEx2(session, ref g, 1u, Level, Keyword, 0UL, 0u, with); // EVENT_CONTROL_CODE_ENABLE_PROVIDER
             }
             finally
             {
-                if (p != IntPtr.Zero) Marshal.FreeHGlobal(p);
                 if (ids != IntPtr.Zero) Marshal.FreeHGlobal(ids);
                 if (filter != IntPtr.Zero) Marshal.FreeHGlobal(filter);
                 if (with != IntPtr.Zero) Marshal.FreeHGlobal(with);
@@ -74095,6 +76100,8 @@ namespace ZeroHook.DpcBench
         // CapFrameX show it. The average over the frames that have it, -1 when fewer than 40% do (CapFrameX's rule):
         // only games that send NVIDIA Reflex' markers have it.
         public double PcLatencyMs;
+        // There is none because the game marked too few of its frames for a right one (ZhFrameAnalyzer.OldStarts)
+        public bool PcLeftOut;
         public ZhFrameGraph Graph;
         public byte[] Csv; // the counted frames as a CSV file for CapFrameX (ZhFrameAnalyzer.Export)
         public ZhFrameDetail Detail; // and for the graph's lanes and the charts
@@ -75283,6 +77290,32 @@ namespace ZeroHook.DpcBench
             }
         }
 
+        // Whether PresentMon has ended because Windows refused its recording ("access denied"). Windows does that to administrators
+        // too while some anti-cheats run. Its code 6 stands for every recording that didn't start, so its words decide: they are
+        // English on every PC, and they can arrive a moment after its end.
+        public static bool Refused
+        {
+            get
+            {
+                bool late;
+                lock (sync)
+                {
+                    try
+                    {
+                        if (tool == null || !tool.HasExited || tool.ExitCode != 6) return false;
+                        late = (DateTime.Now - tool.ExitTime).TotalMilliseconds > 500.0;
+                    }
+                    catch { return false; }
+                }
+                for (int i = 0; ; i++)
+                {
+                    lock (toolText) { if (toolText.ToString().IndexOf("access denied", StringComparison.OrdinalIgnoreCase) >= 0) return true; }
+                    if (late || i >= 30) return false;
+                    Thread.Sleep(10);
+                }
+            }
+        }
+
         // A program's path, also for one that only lets itself be asked for its name (many anti-cheat protected games).
         public static string GetProgramPath(int processId)
         {
@@ -75384,15 +77417,29 @@ namespace ZeroHook.DpcBench
             }
         }
 
-        // Next to PresentMon: Windows' own events about the shaders that Direct3D 12 compiles (ZhShaderTrace), in a small
-        // trace session of their own. One that a killed ZeroHook left behind is ended first. False when it didn't start.
-        // The events about the video memory go into the same session. Without them (VramCode) the shaders are still recorded.
+        // Until PresentMon's session runs. Its start holds a game up for about one frame (ZhVramTrace.Attach says why), so a check starts to
+        // measure only a while after this. False: PresentMon has ended, or the time is up.
+        public static bool WaitForSession(int milliseconds)
+        {
+            long until = Stopwatch.GetTimestamp() + milliseconds * Stopwatch.Frequency / 1000L;
+            while (true)
+            {
+                if (!IsRunning) return false;
+                if (ZhVramTrace.SessionRuns(SessionName)) return true;
+                if (Stopwatch.GetTimestamp() >= until) return false;
+                Thread.Sleep(15);
+            }
+        }
+
+        // Right before PresentMon (ZhVramTrace.Attach says why): Windows' own events about the shaders that Direct3D 12 compiles
+        // (ZhShaderTrace), in a small trace session of their own, which Stop ends. One that a killed ZeroHook left behind is ended first.
+        // False when it didn't start. The events about the video memory go into the same session. Without them (VramCode) the shaders are
+        // still recorded.
         public static bool StartShaders(string logmanPath, string etlPath)
         {
             lock (sync)
             {
                 VramCode = -1;
-                if (tool == null) return false;
                 string start = string.Format(CultureInfo.InvariantCulture, "start {0} -p \"{1}\" {2} {3} -ct perf -bs 64 -nb 16 64 -max {5} -o \"{4}\" -ets",
                     ZhShaderTrace.SessionName, ZhShaderTrace.Provider, ZhShaderTrace.Keywords, ZhShaderTrace.Level, etlPath, ZhShaderTrace.MaxFileMB);
                 if (Logman(logmanPath, start) != 0)
@@ -75499,6 +77546,711 @@ namespace ZeroHook.DpcBench
         public static int[] FocusPrograms() { lock (focusQpc) { return focusPid.ToArray(); } }
     }
 
+    // A recording that somebody made with another program or on another PC (ZhRecordingFile.Open)
+    public sealed class ZhOpenedFile
+    {
+        public string Error = "";    // why it can't be opened, "" when it can
+        public string Kind = "";     // "ZeroHook", "CapFrameX", "FrameView" or "PresentMon"
+        // What the file says about itself, "" without it: plain text of one line, at most 100 characters
+        public string Name = "";     // the file's own name
+        public string Game = "";
+        public string Program = "";
+        public string Recorded = ""; // yyyy-MM-dd HH:mm:ss, or only the date
+        public string Processor = "";
+        public string Gpu = "";
+        public string Driver = "";
+        public string By = "";       // the program that recorded it, with its version
+        public int Programs;         // how many programs it has frames of, without Windows' own desktop
+        public int Starts;           // how many times the game was started in it (each start has frames of its own)
+        public int Frames;           // in all its runs together
+        public int LeftOut;          // runs that can't be judged
+        public bool KnowsTearing;    // it says whether tearing was allowed
+        public ZhFrameResult[] Results = new ZhFrameResult[0]; // its other runs, without their frames as a file (Csv)
+        internal bool Hags = true;   // Hardware-accelerated GPU scheduling (see ZhFrameAnalyzer.Limits); on when the file doesn't say it
+    }
+
+    // Opens recordings from strangers: ZeroHook's export, CapFrameX's captures (JSON) and CSV files, PresentMon's and
+    // FrameView's CSV files. Nothing in them is trusted: no text out of a file is used as a path or reaches the analyzer,
+    // every number is checked, and size, lines, columns, texts, nesting, runs and times have limits.
+    public static class ZhRecordingFile
+    {
+        const long MaxBytes = 100L * 1024 * 1024;
+        const int MaxFrames = 500000, MaxRuns = 20, MaxLine = 8192, MaxCols = 512, MaxText = 100, MaxDepth = 12, MaxHead = 200, MaxPrograms = 256, MaxChains = 64, MaxBreaks = 500;
+        const double MaxFrameMs = 60000.0, MaxTotalMs = 1.08e7, Lead = 5000.0;
+        const string NotOne = "It isn't a recording that ZeroHook knows: an export from ZeroHook, a capture from CapFrameX, or a CSV file from PresentMon or FrameView.";
+        const string Broken = "The file ends too early or is damaged.", Gone = "The file isn't there any more.", TooBig = "It is larger than 100 MB.", TooMany = "It has more than 500,000 frames.";
+        const string TooFew = "It has too few frames to judge.", TooShort = "It is shorter than a second, too short to judge.", BadTimes = "The times in the file don't fit together.", TooLong = "It is longer than three hours.";
+        const string OtherPc = "It's on another PC or a network drive. Copy it to this PC first.", NoDisk = "It isn't a file on a disk of this PC.", Behind = "It's behind a link. Choose it in the folder where it really is.";
+
+        sealed class Refused : Exception { public Refused(string why) : base(why) { } }
+
+        // What is kept of a frame. The times are in steps of 0.0001 ms, as the files have them, -1 for none.
+        struct Row
+        {
+            public double At;   // when the game presented it, in ms: by the file's clock (NaN without one), after Place in its run
+            public int Ms;      // since the present before
+            public int Shown, Done, Sim, Pc, Cpu, Wait, GpuLate, Gpu;
+            public short Sync;
+            public byte Mode;
+            public bool Tear;
+            public bool New;    // the frame before it is missing (Place)
+        }
+
+        // One swap chain of a program. Begun and Before: see FromCsv
+        sealed class Chain { public readonly List<Row> Rows = new List<Row>(); public double Begun, Before = double.NaN; }
+
+        // A program that ran: a second start of it is another one
+        sealed class App { public string Name; public int Count; public double Time; public readonly Dictionary<string, Chain> Chains = new Dictionary<string, Chain>(StringComparer.Ordinal); }
+
+        // behindLink: the app's own rule for links (SecNative.HasUnsafeReparsePointInChain). What OneDrive marks as its own passes it.
+        public static ZhOpenedFile Open(string path, Func<string, bool> behindLink)
+        {
+            ZhOpenedFile res = new ZhOpenedFile();
+            try
+            {
+                path = "" + path;
+                res.Name = Plain(path.Substring(path.LastIndexOfAny(new char[] { '\\', '/' }) + 1));
+                path = Local(path, behindLink);
+                string why = "";
+                List<List<Chain>> runs;
+                // Shared for reading only: while another program still writes it, this fails. FileStream asks Windows about what it
+                // has opened, and refuses it when that isn't a file on a disk (NotSupportedException).
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
+                {
+                    if (fs.Length > MaxBytes) throw new Refused(TooBig);
+                    Chars rd = new Chars(fs);
+                    while (rd.Peek() >= 0 && rd.Peek() <= ' ') rd.Read();
+                    if (rd.Peek() < 0) throw new Refused("The file is empty.");
+                    runs = rd.Peek() == '{' ? FromJson(rd, res) : FromCsv(rd, res);
+                }
+                if (res.Program.Length == 0) res.Program = AppName(res.Game);
+                if (res.Program.Length == 0) { res.Program = "game.exe"; res.Game = "A game"; }
+                double room = MaxTotalMs;
+                List<ZhFrameResult> good = new List<ZhFrameResult>();
+                for (int i = 0; i < runs.Count; i++)
+                {
+                    string no;
+                    ZhFrameResult r = Judge(runs[i], res, ref room, out no);
+                    runs[i] = null;
+                    if (r != null) { good.Add(r); res.Frames += r.Frames; } else if (why.Length == 0) why = no;
+                }
+                if (good.Count == 0) throw new Refused(why.Length > 0 ? why : TooFew);
+                res.LeftOut = runs.Count - good.Count;
+                res.Results = good.ToArray();
+            }
+            catch (Refused ex) { res.Error = ex.Message; }
+            catch (FileNotFoundException) { res.Error = Gone; }
+            catch (DirectoryNotFoundException) { res.Error = Gone; }
+            catch (UnauthorizedAccessException) { res.Error = "Windows doesn't let ZeroHook read it."; }
+            catch (IOException ex)
+            {
+                int code = ex.HResult & 0xFFFF;
+                res.Error = code == 32 || code == 33 ? "Another program is still using it. Close that program or wait until it has finished."
+                    : "Windows couldn't read it (error " + code.ToString(CultureInfo.InvariantCulture) + ").";
+            }
+            catch (NotSupportedException) { res.Error = NoDisk; }
+            catch (OutOfMemoryException) { res.Error = "There isn't enough free memory for it."; }
+            catch (Exception) { res.Error = Broken; }
+            return res;
+        }
+
+        // The full path of a file on a disk of this PC that isn't behind a link. All else is refused before anything looks at it:
+        // ZeroHook runs as administrator, and one look at a path on another PC sends that account's sign-in there.
+        static string Local(string path, Func<string, bool> behindLink)
+        {
+            string why = Elsewhere(path, KindOf(path)), full = "";
+            if (why.Length > 0) throw new Refused(why);
+            try { full = Path.GetFullPath(path); }
+            catch (ArgumentException) { }     // signs that no file's name can have
+            catch (NotSupportedException) { } // a second colon
+            // A device has a name in every folder, too ("NUL")
+            if (full.Length == 0 || full.StartsWith("\\\\", StringComparison.Ordinal)) throw new Refused(NoDisk);
+            if (behindLink(full)) throw new Refused(Behind);
+            return full;
+        }
+
+        // Why a path isn't looked at, "" when it may be. kind: of its drive
+        static string Elsewhere(string path, DriveType kind)
+        {
+            string p = path.Replace('/', '\\');
+            if (p.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                // \\server\ and \\?\UNC\server\ lead to another PC, \\.\ and \\?\ alone to devices and pipes
+                bool device = p.Length > 3 && (p[2] == '.' || p[2] == '?') && p[3] == '\\';
+                return device && !p.Substring(4).StartsWith("UNC\\", StringComparison.OrdinalIgnoreCase) ? NoDisk : OtherPc;
+            }
+            if (p.Length < 4 || p[1] != ':' || p[2] != '\\') return NoDisk;
+            return kind == DriveType.Network ? OtherPc : "";
+        }
+
+        // Windows knows it without asking a network drive's PC
+        static DriveType KindOf(string path)
+        {
+            try { return new DriveInfo(path.Substring(0, Math.Min(1, path.Length))).DriveType; }
+            catch (ArgumentException) { return DriveType.Unknown; }
+        }
+
+        // --- Texts and numbers ---
+
+        // The file's characters, never more than the largest size allows
+        sealed class Chars
+        {
+            readonly Stream from;
+            readonly StreamReader rd;
+            readonly char[] buf = new char[32768];
+            int at, len;
+            public Chars(Stream s) { from = s; rd = new StreamReader(s, Encoding.UTF8, true, 65536); }
+            public int Peek()
+            {
+                if (at < len) return buf[at];
+                at = 0;
+                len = rd.Read(buf, 0, buf.Length);
+                if (from.Position > MaxBytes) throw new Refused(TooBig);
+                return len > 0 ? buf[0] : -1;
+            }
+            public int Read() { int c = Peek(); if (c >= 0) at++; return c; }
+        }
+
+        // One plain line of at most 100 characters: without control and direction characters, and without the signs that
+        // separate the parts of a report's line or mean a place in a format text
+        static string Plain(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder o = new StringBuilder();
+            bool gap = false;
+            int marks = 0;
+            for (int i = 0; i < s.Length && o.Length < MaxText - 2; i++)
+            {
+                char c = s[i];
+                bool two = char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]);
+                UnicodeCategory k = CharUnicodeInfo.GetUnicodeCategory(s, i);
+                if (char.IsWhiteSpace(c) || char.IsControl(c)) { gap = o.Length > 0; continue; }
+                if (k == UnicodeCategory.Format || k == UnicodeCategory.PrivateUse || k == UnicodeCategory.OtherNotAssigned || k == UnicodeCategory.Surrogate) { if (two) i++; continue; }
+                marks = k == UnicodeCategory.NonSpacingMark || k == UnicodeCategory.EnclosingMark ? marks + 1 : 0;
+                if (marks > 3) { if (two) i++; continue; }
+                if (gap) { o.Append(' '); gap = false; }
+                o.Append(c == '{' ? '(' : c == '}' ? ')' : c == '|' ? '/' : c);
+                if (two) o.Append(s[++i]);
+            }
+            return o.ToString();
+        }
+
+        // A program's file name, without a folder and without what no file name can have
+        static string AppName(string s)
+        {
+            string p = Plain(s);
+            p = p.Substring(p.LastIndexOfAny(new char[] { '\\', '/', ':' }) + 1);
+            foreach (char bad in "<>\"?*") p = p.Replace(bad.ToString(), "");
+            p = p.Trim(' ', '.');
+            return p.Length == 0 || p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p : p + ".exe";
+        }
+
+        static double Num(string s)
+        {
+            double d;
+            return s != null && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && !double.IsInfinity(d) ? d : double.NaN;
+        }
+
+        static bool Yes(string s) { return s != null && (s.Trim() == "1" || s.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)); }
+
+        // A time in steps of 0.0001 ms, -1 for what can't be one
+        static int Steps(double ms) { return ms >= 0.0 && ms <= MaxFrameMs ? (int)Math.Round(ms * 10000.0) : -1; }
+
+        // The file's own time in ms, NaN for what can't be one
+        static double Clock(double ms) { return Math.Abs(ms) < 1e12 ? ms : double.NaN; }
+
+        // CapFrameX writes the time of its captures in UTC, the others the clock of their PC
+        static string When(string date, string time)
+        {
+            DateTimeOffset o;
+            string t = (Plain(date) + " " + Plain(time)).Trim();
+            if (t.Length < 8 || !DateTimeOffset.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out o) || o.Year < 2015 || o.Year > 2100) return "";
+            return o.LocalDateTime.ToString(t.IndexOf(':') > 0 ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        // CapFrameX numbers PresentMon's names in this order
+        static readonly string[] Modes = new string[] { "Unknown", "Hardware: Legacy Flip", "Hardware: Legacy Copy to front buffer", "Hardware: Independent Flip", "Composed: Flip",
+            "Composed: Copy with GPU GDI", "Composed: Copy with CPU GDI", "Composed: Composition Atlas", "Hardware Composed: Independent Flip" };
+
+        static byte ModeOf(string s)
+        {
+            for (int i = 1; s != null && i < Modes.Length; i++) { if (Modes[i].Equals(s.Trim(), StringComparison.OrdinalIgnoreCase)) return (byte)i; }
+            return 0;
+        }
+
+        // --- The frames in PresentMon's columns ---
+
+        // The figures of one run: its swap chains are put in one order of time and go through ZhFrameAnalyzer, like a check's.
+        // room: how much of the three hours the runs before it have left. The search for FPS caps compares every second of a run
+        // with every other one, so a file of many long runs would take minutes.
+        static ZhFrameResult Judge(List<Chain> chains, ZhOpenedFile file, ref double room, out string why)
+        {
+            int count = 0, slow = 0;
+            double sum = 0.0, end = 0.0, zero = 0.0;
+            bool real = true;
+            foreach (Chain c in chains)
+            {
+                if (c.Rows.Count == 0) continue;
+                real &= Place(c.Rows, end, ref slow);
+                double first = c.Rows[0].At - c.Rows[0].Ms / 10000.0;
+                zero = count == 0 ? first : Math.Min(zero, first);
+                end = count == 0 ? c.Rows[c.Rows.Count - 1].At : Math.Max(end, c.Rows[c.Rows.Count - 1].At);
+                count += c.Rows.Count;
+                foreach (Row r in c.Rows) sum += r.Ms / 10000.0;
+            }
+            // Much longer than its frames take: there is a jump in the times
+            why = count < 30 ? TooFew : sum < 1000.0 ? TooShort : (end - zero > MaxTotalMs && sum < 0.5 * (end - zero)) || slow > MaxBreaks ? BadTimes : "";
+            if (why.Length > 0) return null;
+            room -= end - zero;
+            if (room < 0.0) throw new Refused(TooLong);
+            // The times in ZeroHook's export count from the beginning of its measurement
+            long from = 0, to = 0;
+            if (file.Kind == "ZeroHook" && real && zero > -1.0 && end <= MaxTotalMs)
+            {
+                from = Ticks(Math.Min(0.0, zero));
+                to = Ticks(end);
+                zero = 0.0;
+            }
+            ZhFrameResult res = ZhFrameAnalyzer.AnalyzeOpened(Lines(chains, zero), from, to, file.Hags);
+            if (!res.Ok) { why = res.Error.StartsWith("PresentMon saw", StringComparison.Ordinal) ? TooFew : Broken; return null; }
+            res.App = file.Program;
+            res.Csv = null;
+            return res;
+        }
+
+        // Five seconds are added, so that no time is 0
+        static long Ticks(double ms) { return (long)Math.Round((ms + Lead) * (Stopwatch.Frequency / 1000.0)); }
+
+        // The file's time is the moment of the Present call when it moves by the frame time from row to row (True), but for a
+        // few rows. CapFrameX keeps another moment there: then the frame times are added up, from the chain's first moment on.
+        // A frame whose row before is missing (an export has no seconds in which the game wasn't in front) is marked New, and
+        // so is one whose time runs back: that one goes right behind the one before it. end: where a chain without times
+        // begins. slow: counts the steps of a second and more, which take the analyzer longest.
+        static bool Place(List<Row> l, double end, ref int slow)
+        {
+            int timed = 0, fits = 0;
+            double at = end, sum = 0.0, shift = 0.0;
+            bool known = false;
+            for (int i = 0; i < l.Count; i++)
+            {
+                double ms = l[i].Ms / 10000.0;
+                sum += ms;
+                if (!known && !double.IsNaN(l[i].At)) { known = true; at = l[i].At - sum; }
+                if (i == 0 || double.IsNaN(l[i].At - l[i - 1].At)) continue;
+                timed++;
+                if (Math.Abs(l[i].At - l[i - 1].At - ms) < 0.02) fits++;
+            }
+            bool real = timed > 0 && fits >= 0.9 * timed && timed - fits <= MaxBreaks;
+            for (int i = 0; i < l.Count; i++)
+            {
+                Row r = l[i];
+                double ms = r.Ms / 10000.0, p = at + ms;
+                r.New = i == 0;
+                if (real && !double.IsNaN(r.At))
+                {
+                    p = r.At + shift;
+                    double gap = p - ms - at;
+                    if (i > 0 && gap < -0.02) { shift += 1.0 - gap; p += 1.0 - gap; gap = 1.0; }
+                    r.New |= Math.Abs(gap) > 0.02;
+                }
+                if (p - at > 999.0) slow++;
+                r.At = p;
+                at = p;
+                l[i] = r;
+            }
+            return real;
+        }
+
+        const string Head = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInQPC,Stretch,MsBetweenPresents,MsUntilDisplayed,MsRenderPresentLatency,MsBetweenSimulationStart,MsPCLatency,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUBusy";
+
+        // The lines of the CSV file that the analyzer reads, in the order of their times. A frame marked New gets the present
+        // before it as a row of its own, and both a new number (Stretch): so nothing counts between it and the row above.
+        static IEnumerable<string> Lines(List<Chain> chains, double zero)
+        {
+            int stretch = 0;
+            int[] next = new int[chains.Count], part = new int[chains.Count];
+            Row none = new Row();
+            none.Shown = none.Done = none.Sim = none.Pc = none.Cpu = none.Wait = none.GpuLate = none.Gpu = none.Ms = -1;
+            StringBuilder o = new StringBuilder(512);
+            yield return Head;
+            while (true)
+            {
+                int c = -1;
+                for (int i = 0; i < next.Length; i++) { if (next[i] < chains[i].Rows.Count && (c < 0 || chains[i].Rows[next[i]].At < chains[c].Rows[next[c]].At)) c = i; }
+                if (c < 0) yield break;
+                Row r = chains[c].Rows[next[c]++];
+                if (r.New) { part[c] = ++stretch; yield return Line(o, c, part[c], Ticks(r.At - r.Ms / 10000.0 - zero), none); }
+                yield return Line(o, c, part[c], Ticks(r.At - zero), r);
+            }
+        }
+
+        static string Line(StringBuilder o, int chain, int part, long at, Row r)
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            o.Length = 0;
+            o.Append("game.exe,1,").Append((chain + 1).ToString(inv)).Append(",,").Append(r.Sync < 0 ? "NA" : r.Sync.ToString(inv)).Append(",0,").Append(r.Tear ? "1," : "0,")
+                .Append(Modes[r.Mode]).Append(',').Append(at.ToString(inv)).Append(',').Append(part.ToString(inv));
+            Put(o, r.Ms, false); Put(o, r.Shown, false); Put(o, r.Done, false); Put(o, r.Sim, false); Put(o, r.Pc, false); Put(o, r.Cpu, false); Put(o, r.Wait, true); Put(o, r.GpuLate, false); Put(o, r.Gpu, false);
+            return o.ToString();
+        }
+
+        static void Put(StringBuilder o, int steps, bool zeroToo)
+        {
+            o.Append(',');
+            if (steps < 0 || (steps == 0 && !zeroToo)) { o.Append("NA"); return; }
+            o.Append((steps / 10000).ToString(CultureInfo.InvariantCulture)).Append('.');
+            for (int d = 1000; d > 0; d /= 10) o.Append((char)('0' + steps / d % 10));
+        }
+
+        // --- CSV ---
+
+        // A line, null at the end. cut: it was longer than 8,192 characters, and only the first ones are there
+        static string ReadLine(Chars rd, StringBuilder o, out bool cut)
+        {
+            o.Length = 0;
+            cut = false;
+            int c = rd.Read();
+            if (c < 0) return null;
+            for (; c >= 0 && c != '\n'; c = rd.Read())
+            {
+                if (c == '\r') continue;
+                if (o.Length < MaxLine) o.Append((char)c); else cut = true;
+            }
+            return o.ToString();
+        }
+
+        // Where a line's cells begin and end, and how many it has; -1 for too many. OCAT puts texts with commas in quotes.
+        static int Cells(string line, int[] from, int[] to)
+        {
+            for (int n = 0, i = 0; ; i++)
+            {
+                if (n >= MaxCols) return -1;
+                if (i < line.Length && line[i] == '"')
+                {
+                    int end = line.IndexOf('"', i + 1);
+                    if (end < 0) end = line.Length;
+                    from[n] = i + 1;
+                    to[n++] = end;
+                    i = line.IndexOf(',', end);
+                }
+                else
+                {
+                    from[n] = i;
+                    i = line.IndexOf(',', i);
+                    to[n++] = i < 0 ? line.Length : i;
+                }
+                if (i < 0) return n;
+            }
+        }
+
+        static int Col(Dictionary<string, int> map, params string[] names)
+        {
+            int i;
+            foreach (string n in names) { if (map.TryGetValue(n, out i)) return i; }
+            return -1;
+        }
+
+        static List<List<Chain>> FromCsv(Chars rd, ZhOpenedFile res)
+        {
+            StringBuilder buf = new StringBuilder();
+            Dictionary<string, string> info = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool cut;
+            string line = ReadLine(rd, buf, out cut);
+            for (int n = 0; line != null && (line.StartsWith("//", StringComparison.Ordinal) || line.Trim(' ', ',').Length == 0); n++)
+            {
+                if (n > MaxHead) throw new Refused(NotOne);
+                int eq = line.IndexOf('=');
+                if (eq > 2 && eq < 60) info[line.Substring(2, eq - 2).Trim()] = line.Substring(eq + 1).TrimEnd(',', ' ');
+                line = ReadLine(rd, buf, out cut);
+            }
+            if (line == null || cut) throw new Refused(NotOne);
+            int[] from = new int[MaxCols], to = new int[MaxCols];
+            int cols = Cells(line, from, to);
+            Dictionary<string, int> map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < cols; i++) { string n = line.Substring(from[i], to[i] - from[i]).Trim(); if (n.Length > 0 && !map.ContainsKey(n)) map[n] = i; }
+            int cApp = Col(map, "Application"), cSwap = Col(map, "SwapChainAddress"), cMs = Col(map, "MsBetweenPresents"), cFrame = Col(map, "FrameTime"), cBusy = Col(map, "MsCPUBusy", "CPUBusy");
+            // Without the time between two presents (PresentMon 2.0 to 2.3): from the frames' beginning and the CPU's work on them.
+            // 2.0 has no FrameTime either: it is the CPU's work and its waiting.
+            bool starts = cMs < 0 && cBusy >= 0 && (cFrame >= 0 || map.ContainsKey("CPUWait"));
+            if (cApp < 0 || (cMs < 0 && !starts)) throw new Refused(NotOne);
+            int cQpc = Col(map, "TimeInQPC", "QPCTime"), cSec = Col(map, "TimeInSeconds"), cTms = Col(map, "TimeInMs"), cSync = Col(map, "SyncInterval"), cTear = Col(map, "AllowsTearing"), cMode = Col(map, "PresentMode");
+            int cDrop = Col(map, "Dropped"), cShown = Col(map, "MsUntilDisplayed"), cLate = Col(map, "DisplayLatency"), cDone = Col(map, "MsRenderPresentLatency", "MsUntilRenderComplete"), cSim = Col(map, "MsBetweenSimulationStart");
+            int cPc = Col(map, "MsPCLatency"), cWait = Col(map, "MsCPUWait", "CPUWait", "MsInPresentAPI"), cGl = Col(map, "MsGPULatency", "GPULatency"), cGpu = Col(map, "MsGPUBusy", "GPUBusy", "MsGPUActive");
+            int cCard = Col(map, "GPU"), cChip = Col(map, "Processor", "CPU"), cPack = Col(map, "Driver Package");
+            res.KnowsTearing = cTear >= 0;
+            int cPid = Col(map, "ProcessID");
+            // The frame's beginning, in ms or as Windows' performance counter. With PresentMon's option for dates there is none.
+            int cBegin = starts ? Col(map, "CPUStartTime", "CPUStartQPCTime", "CPUStartQPC") : -1;
+            double beginMs = cBegin >= 0 && cBegin == Col(map, "CPUStartQPC") ? 0.0001 : 1.0;
+            int need = 0;
+            foreach (int c in new int[] { cApp, cPid, cBegin, cSwap, cMs, cFrame, cBusy, cQpc, cSec, cTms, cSync, cTear, cMode, cDrop, cShown, cLate, cDone, cSim, cPc, cWait, cGl, cGpu }) need = Math.Max(need, c);
+
+            Dictionary<string, App> byText = new Dictionary<string, App>(StringComparer.Ordinal), apps = new Dictionary<string, App>(StringComparer.OrdinalIgnoreCase);
+            int rows = 0;
+            while ((line = ReadLine(rd, buf, out cut)) != null)
+            {
+                if (cut || line.Length == 0) continue;
+                int n = Cells(line, from, to);
+                while (n > cols && from[n - 1] == to[n - 1]) n--;
+                if (n > cols && cApp == 0)
+                {
+                    // PresentMon writes a program's name without quotes, so a comma in it moves the other columns
+                    int by = n - cols;
+                    to[0] = to[by];
+                    for (int i = 1; i < cols; i++) { from[i] = from[i + by]; to[i] = to[i + by]; }
+                    n = cols;
+                }
+                // Cut short (only OCAT's first row has the columns about the PC)
+                if (n <= need) continue;
+                if (++rows > MaxFrames) throw new Refused(TooMany);
+                Func<int, string> cell = delegate(int i) { return i >= 0 && i < n ? line.Substring(from[i], to[i] - from[i]) : null; };
+                Func<int, double> num = delegate(int i) { return i >= 0 && i < n ? Num(line.Substring(from[i], to[i] - from[i])) : double.NaN; };
+                if (rows == 1) { res.Gpu = Plain(cell(cCard)); res.Processor = Plain(cell(cChip)); res.Driver = Plain(cell(cPack)); }
+                string name = cell(cApp), chain = cSwap >= 0 ? cell(cSwap) : "", start = "\n" + cell(cPid);
+                App app;
+                if (!byText.TryGetValue(name + start, out app))
+                {
+                    string plain = AppName(name);
+                    if (plain.Length == 0) continue;
+                    if (!apps.TryGetValue(plain + start, out app)) { if (apps.Count >= MaxPrograms) continue; app = new App(); app.Name = plain; apps[plain + start] = app; }
+                    if (byText.Count < MaxPrograms) byText[name + start] = app;
+                }
+                Chain sc;
+                if (!app.Chains.TryGetValue(chain, out sc)) { if (app.Chains.Count >= MaxChains) continue; sc = new Chain(); app.Chains[chain] = sc; }
+                Row r = new Row();
+                double cpu = num(cBusy), shown = num(cShown);
+                if (starts)
+                {
+                    double len = cFrame >= 0 ? num(cFrame) : cpu + num(cWait), late = num(cLate);
+                    if (!(len > 0.0 && len <= MaxFrameMs && cpu >= 0.0 && cpu <= MaxFrameMs)) continue;
+                    double at = sc.Begun + cpu;
+                    r.Ms = Steps(double.IsNaN(sc.Before) ? len : at - sc.Before);
+                    sc.Begun += len;
+                    sc.Before = at;
+                    // PresentMon ends the CPU's work with the Present call. Without the column the chain begins behind the one before it.
+                    r.At = Clock(num(cBegin) * beginMs + cpu);
+                    shown = late > cpu ? late - cpu : double.NaN;
+                }
+                else
+                {
+                    r.Ms = Steps(num(cMs));
+                    // Windows' performance counter runs at 10 MHz on nearly every PC; on another one the times don't fit and are added up
+                    r.At = Clock(cQpc >= 0 ? num(cQpc) / 10000.0 : cSec >= 0 ? num(cSec) * 1000.0 : num(cTms));
+                }
+                if (r.Ms <= 0) continue;
+                double sync = num(cSync);
+                r.Sync = (short)(sync >= 0.0 && sync < 100.0 ? (int)sync : -1);
+                r.Tear = Yes(cell(cTear));
+                r.Mode = ModeOf(cell(cMode));
+                r.Shown = Yes(cell(cDrop)) ? -1 : Steps(shown);
+                r.Done = Steps(num(cDone)); r.Sim = Steps(num(cSim)); r.Pc = Steps(num(cPc)); r.Cpu = Steps(cpu); r.Wait = Steps(num(cWait)); r.GpuLate = Steps(num(cGl)); r.Gpu = Steps(num(cGpu));
+                sc.Rows.Add(r);
+                app.Count++;
+                app.Time += r.Ms;
+            }
+            App best = null;
+            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (App a in apps.Values)
+            {
+                // Windows' own desktop is in every recording of all programs
+                if (a.Name.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                if (a.Count >= 30) names.Add(a.Name);
+                if (best == null || a.Count > best.Count) best = a;
+            }
+            if (best == null) throw new Refused(TooFew);
+            // Of several starts of it the longest one: a menu or a loading screen can have more frames than the game
+            foreach (App a in apps.Values) { if (a.Count >= 30 && a.Time > best.Time && a.Name.Equals(best.Name, StringComparison.OrdinalIgnoreCase)) best = a; }
+            res.Program = best.Name;
+            res.Programs = names.Count;
+            foreach (App a in apps.Values) { if (a.Count >= 30 && a.Name.Equals(best.Name, StringComparison.OrdinalIgnoreCase)) res.Starts++; }
+            string v, time;
+            if (info.TryGetValue("GameName", out v)) res.Game = Plain(v);
+            if (info.TryGetValue("GPU", out v) && Plain(v).Length > 0) res.Gpu = Plain(v);
+            if (info.TryGetValue("Processor", out v) && Plain(v).Length > 0) res.Processor = Plain(v);
+            if (info.TryGetValue("Driver Package", out v) && Plain(v).Length > 0) res.Driver = Plain(v);
+            if (info.TryGetValue("CreationDate", out v)) { info.TryGetValue("CreationTime", out time); res.Recorded = When(v, time); }
+            info.TryGetValue("Comment", out v);
+            string note = Plain(v);
+            if (note.StartsWith("Recorded with ZeroHook", StringComparison.Ordinal)) { res.Kind = "ZeroHook"; res.By = note.Substring(14); }
+            else if (cCard >= 0 && map.ContainsKey("CPU") && map.ContainsKey("Resolution")) { res.Kind = "FrameView"; res.By = "NVIDIA FrameView"; }
+            else if (info.Count > 0) { res.Kind = "CapFrameX"; res.By = "CapFrameX"; }
+            else { res.Kind = "PresentMon"; res.By = cPack >= 0 ? "OCAT" : "PresentMon"; }
+            List<List<Chain>> runs = new List<List<Chain>>();
+            runs.Add(new List<Chain>(best.Chains.Values));
+            best.Chains.Clear();
+            return runs;
+        }
+
+        // --- CapFrameX's captures (JSON) ---
+
+        sealed class Json
+        {
+            readonly Chars rd;
+            readonly StringBuilder o = new StringBuilder();
+            public Json(Chars r) { rd = r; }
+
+            public int Next() { int c; while ((c = rd.Peek()) == ' ' || c == '\t' || c == '\r' || c == '\n') rd.Read(); if (c < 0) throw new Refused(Broken); return c; }
+
+            void Take(char want) { if (Next() != want) throw new Refused(Broken); rd.Read(); }
+
+            // A text's first characters, a number, true, false or null, as text
+            public string Simple(bool keep)
+            {
+                o.Length = 0;
+                if (Next() == '"')
+                {
+                    rd.Read();
+                    for (int c = rd.Read(); c != '"'; c = rd.Read())
+                    {
+                        if (c < 0) throw new Refused(Broken);
+                        if (c == '\\')
+                        {
+                            c = rd.Read();
+                            if (c == 'u') { c = 0; for (int i = 0; i < 4; i++) { int h = "0123456789abcdef".IndexOf(char.ToLowerInvariant((char)rd.Read())); if (h < 0) throw new Refused(Broken); c = 16 * c + h; } }
+                            else if (c == 'n' || c == 'r' || c == 't' || c == 'b' || c == 'f') c = ' ';
+                        }
+                        if (keep && o.Length < 4 * MaxText) o.Append((char)c);
+                    }
+                    return keep ? o.ToString() : null;
+                }
+                int n = 0;
+                for (int c = rd.Peek(); c >= 0 && c != ',' && c != ']' && c != '}' && c > ' '; c = rd.Peek())
+                {
+                    if (++n > 64) throw new Refused(Broken);
+                    if (keep) o.Append((char)c);
+                    rd.Read();
+                }
+                if (n == 0) throw new Refused(Broken);
+                return keep ? o.ToString() : null;
+            }
+
+            public void Skip(int depth)
+            {
+                int c = Next();
+                if (depth > MaxDepth) throw new Refused(NotOne);
+                if (c == '{') Each(delegate(string k) { Skip(depth + 1); });
+                else if (c == '[') Items(delegate() { Skip(depth + 1); });
+                else Simple(false);
+            }
+
+            public void Each(Action<string> member)
+            {
+                Take('{');
+                if (Next() == '}') { rd.Read(); return; }
+                while (true)
+                {
+                    if (Next() != '"') throw new Refused(Broken);
+                    string k = Simple(true);
+                    Take(':');
+                    member(k);
+                    if (Next() != ',') { Take('}'); return; }
+                    rd.Read();
+                }
+            }
+
+            public void Items(Action item)
+            {
+                Take('[');
+                if (Next() == ']') { rd.Read(); return; }
+                while (true)
+                {
+                    item();
+                    if (Next() != ',') { Take(']'); return; }
+                    rd.Read();
+                }
+            }
+        }
+
+        static List<List<Chain>> FromJson(Chars rd, ZhOpenedFile res)
+        {
+            Json j = new Json(rd);
+            Dictionary<string, string> info = new Dictionary<string, string>(StringComparer.Ordinal);
+            List<List<Chain>> runs = new List<List<Chain>>();
+            int rows = 0;
+            bool known = false;
+            j.Each(delegate(string top)
+            {
+                if (top == "Info" && j.Next() == '{') j.Each(delegate(string k)
+                {
+                    int c = j.Next();
+                    if (c == '{' || c == '[') { j.Skip(3); return; }
+                    string v = j.Simple(true);
+                    if (info.Count < MaxHead) info[k] = v;
+                });
+                else if (top == "Runs" && j.Next() == '[') j.Items(delegate()
+                {
+                    if (j.Next() != '{') { j.Skip(3); return; }
+                    j.Each(delegate(string k)
+                    {
+                        if (k != "CaptureData" || j.Next() != '{') { j.Skip(4); return; }
+                        known = true;
+                        if (runs.Count >= MaxRuns) throw new Refused("It has more than 20 runs.");
+                        List<Chain> run = new List<Chain>();
+                        Chain one = OneRun(j, res);
+                        rows += one.Rows.Count;
+                        if (rows > MaxFrames) throw new Refused(TooMany);
+                        run.Add(one);
+                        runs.Add(run);
+                    });
+                });
+                else j.Skip(1);
+            });
+            if (!known) throw new Refused(NotOne);
+            string s;
+            res.Programs = 1;
+            res.Kind = "CapFrameX";
+            if (info.TryGetValue("ProcessName", out s)) res.Program = AppName(s);
+            if (info.TryGetValue("GameName", out s)) res.Game = Plain(s);
+            if (info.TryGetValue("GPU", out s)) res.Gpu = Plain(s);
+            if (info.TryGetValue("Processor", out s)) res.Processor = Plain(s);
+            if (info.TryGetValue("GPUDriverVersion", out s)) res.Driver = Plain(s);
+            if (info.TryGetValue("CreationDate", out s)) res.Recorded = When(s, "");
+            if (info.TryGetValue("HAGS", out s)) res.Hags = !s.StartsWith("Dis", StringComparison.OrdinalIgnoreCase) && !s.StartsWith("Off", StringComparison.OrdinalIgnoreCase);
+            info.TryGetValue("AppVersion", out s);
+            res.By = ("CapFrameX " + Plain(s)).Trim();
+            return runs;
+        }
+
+        // A run's lists, one for each column
+        static Chain OneRun(Json j, ZhOpenedFile res)
+        {
+            Dictionary<string, double[]> data = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            foreach (string name in new string[] { "TimeInSeconds", "MsBetweenPresents", "MsInPresentAPI", "MsUntilRenderComplete", "MsUntilDisplayed", "PresentMode", "AllowsTearing", "SyncInterval", "Dropped", "PcLatency", "GpuActive", "CpuActive" }) data[name] = new double[0];
+            j.Each(delegate(string name)
+            {
+                if (!data.ContainsKey(name) || j.Next() != '[') { j.Skip(5); return; }
+                List<double> v = new List<double>();
+                j.Items(delegate()
+                {
+                    int c = j.Next();
+                    if (c == '{' || c == '[') throw new Refused(Broken);
+                    if (v.Count >= MaxFrames) throw new Refused(TooMany);
+                    string s = j.Simple(true);
+                    v.Add(s == "true" ? 1.0 : s == "false" ? 0.0 : Num(s));
+                });
+                data[name] = v.ToArray();
+            });
+            res.KnowsTearing |= data["AllowsTearing"].Length > 0;
+            Func<string, int, double> at = delegate(string n, int i) { double[] v = data[n]; return i < v.Length ? v[i] : double.NaN; };
+            Chain one = new Chain();
+            for (int i = 0; i < data["MsBetweenPresents"].Length; i++)
+            {
+                Row r = new Row();
+                r.Ms = Steps(at("MsBetweenPresents", i));
+                if (r.Ms <= 0) continue;
+                r.At = Clock(at("TimeInSeconds", i) * 1000.0);
+                double sync = at("SyncInterval", i), mode = at("PresentMode", i);
+                r.Sync = (short)(sync >= 0.0 && sync < 100.0 ? (int)sync : -1);
+                r.Tear = at("AllowsTearing", i) == 1.0;
+                r.Mode = (byte)(mode >= 0.0 && mode < Modes.Length ? (int)mode : 0);
+                r.Shown = at("Dropped", i) == 1.0 ? -1 : Steps(at("MsUntilDisplayed", i));
+                r.Done = Steps(at("MsUntilRenderComplete", i)); r.Sim = -1; r.Pc = Steps(at("PcLatency", i)); r.Cpu = Steps(at("CpuActive", i)); r.Wait = Steps(at("MsInPresentAPI", i)); r.GpuLate = -1; r.Gpu = Steps(at("GpuActive", i));
+                one.Rows.Add(r);
+            }
+            return one;
+        }
+    }
+
     // Reads the CSV file PresentMon 2.x wrote and works out a game's frame times with CapFrameX's definitions: average
     // FPS = frames / time; 1% and 0.1% low = the average of the slowest 1% and 0.1% of the frames; stutter = a frame that
     // took more than 2.5 times the running average of the frames up to and with it.
@@ -75513,6 +78265,7 @@ namespace ZeroHook.DpcBench
             public double Cpu;   // ms the game's CPU work on it took (only in Detail)
             public double Pc;    // PC latency in ms, 0 without one
             public double Sim;   // ms from the game starting on the frame before to it starting on this one, 0 without one (only in Detail)
+            public double Done;  // ms from the present until the graphics card had finished the frame, at most until it was shown (only in Detail)
             public int Sync;
             public int Mode;
             public int Line;     // the row's number in the file
@@ -75649,15 +78402,23 @@ namespace ZeroHook.DpcBench
             return v > 0.0 && v < 3.6e7 ? v : 0.0;
         }
 
-        static List<Chain> Read(string csvPath, HashSet<string> apps, List<string> modes, double ticksPerMs, out string error)
+        // An opened file's frames (ZhRecordingFile) in the place of the lines of PresentMon's file
+        sealed class OpenedLines : TextReader
+        {
+            readonly IEnumerator<string> rows;
+            public OpenedLines(IEnumerable<string> from) { rows = from.GetEnumerator(); }
+            public override string ReadLine() { return rows.MoveNext() ? rows.Current : null; }
+        }
+
+        static List<Chain> Read(string csvPath, IEnumerable<string> opened, HashSet<string> apps, List<string> modes, double ticksPerMs, out string error)
         {
             error = "";
             Dictionary<string, Chain> chains = new Dictionary<string, Chain>(StringComparer.Ordinal);
             List<Chain> list = new List<Chain>();
-            using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
+            using (Stream fs = opened == null ? ZhEtlDpcParser.OpenRegularEtlRead(csvPath) : Stream.Null)
             {
                 if (fs == null) { error = "PresentMon wrote no file."; return list; }
-                using (StreamReader rd = new StreamReader(fs, Encoding.UTF8, true, 65536))
+                using (TextReader rd = opened == null ? new StreamReader(fs, Encoding.UTF8, true, 65536) : (TextReader)new OpenedLines(opened))
                 {
                     string head = rd.ReadLine();
                     if (string.IsNullOrWhiteSpace(head)) { error = "PresentMon's file is empty."; return list; }
@@ -75671,6 +78432,8 @@ namespace ZeroHook.DpcBench
                     int cTime = Col(map, "TimeInQPC"), cStart = Col(map, "CPUStartQPC"), cBusy = Col(map, "MsCPUBusy", "CPUBusy"), cWait = Col(map, "MsCPUWait", "CPUWait");
                     int cGpu = Col(map, "MsGPUBusy", "GPUBusy"), cShown = Col(map, "MsUntilDisplayed"), cLat = Col(map, "DisplayLatency");
                     int cPc = Col(map, "MsPCLatency");
+                    // An opened file's stretches without a missing frame: between two of them there is no frame
+                    int cPart = opened != null ? Col(map, "Stretch") : -1;
                     if (cApp != 0 || cPid < 0 || cSwap < 0 || cMode < 0 || (cTime < 0 && (cStart < 0 || cBusy < 0)))
                     {
                         error = "This PresentMon version's file has columns ZeroHook doesn't know.";
@@ -75711,6 +78474,7 @@ namespace ZeroHook.DpcBench
                         f.Gpu = g > 0.0 ? g : 0.0;
                         double pc = cPc >= 0 ? Num(Field(line, cut, n, cPc + shift)) : 0.0;
                         f.Pc = pc > 0.0 ? pc : 0.0;
+                        if (cPart >= 0) int.TryParse(Field(line, cut, n, cPart + shift), NumberStyles.Integer, CultureInfo.InvariantCulture, out f.Part);
                         int sync;
                         f.Sync = (cSync >= 0 && int.TryParse(Field(line, cut, n, cSync + shift), NumberStyles.Integer, CultureInfo.InvariantCulture, out sync)) ? sync : -1;
                         f.Tear = cTear >= 0 && Field(line, cut, n, cTear + shift) == "1";
@@ -75761,12 +78525,12 @@ namespace ZeroHook.DpcBench
 
         // The columns of the CSV file for CapFrameX that are written first, and those that only say the same again
         static readonly string[] OwnColumns = new string[] { "Application", "ProcessID", "SwapChainAddress", "PresentRuntime", "Runtime", "SyncInterval", "PresentFlags", "AllowsTearing",
-            "PresentMode", "Dropped", "TimeInSeconds", "MsBetweenPresents", "MsBetweenDisplayChange", "MsUntilDisplayed", "TimeInQPC", "CPUStartQPC", "FrameTime", "DisplayedTime", "DisplayLatency" };
+            "PresentMode", "Stretch", "Dropped", "TimeInSeconds", "MsBetweenPresents", "MsBetweenDisplayChange", "MsUntilDisplayed", "TimeInQPC", "CPUStartQPC", "FrameTime", "DisplayedTime", "DisplayLatency" };
 
         // The counted frames as a CSV file that CapFrameX opens, without its first lines about the PC (ZeroHook.ps1 adds
         // them when it saves the file). CapFrameX needs TimeInSeconds, Dropped, MsBetweenPresents and
         // MsBetweenDisplayChange: these are the times the figures use. PresentMon's other columns follow as they are.
-        static byte[] Export(string csvPath, List<Fr> rows, List<int> used, long ws, double perMs)
+        static byte[] Export(string csvPath, IEnumerable<string> opened, List<Fr> rows, List<int> used, long ws, double perMs)
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
             Dictionary<int, int> byLine = new Dictionary<int, int>(used.Count);
@@ -75784,10 +78548,10 @@ namespace ZeroHook.DpcBench
             int[] stretch = new int[used.Count];
             for (int k = 1; k < used.Count; k++) stretch[k] = stretch[k - 1] + (used[k] - 1 == used[k - 1] ? 0 : 1);
             for (int i = 1; i < shown.Count; i++) { if (stretch[shown[i]] == stretch[shown[i - 1]]) change[shown[i]] = (rows[used[shown[i]]].D - rows[used[shown[i - 1]]].D) / perMs; }
-            string[] lines = new string[used.Count];
+            string[] lines = new string[opened == null ? used.Count : 0];
             StringBuilder o = new StringBuilder("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange,MsUntilDisplayed");
-            using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
-            using (StreamReader rd = new StreamReader(fs, Encoding.UTF8, true, 65536))
+            using (Stream fs = opened == null ? ZhEtlDpcParser.OpenRegularEtlRead(csvPath) : Stream.Null)
+            using (TextReader rd = opened == null ? new StreamReader(fs, Encoding.UTF8, true, 65536) : (TextReader)new OpenedLines(opened))
             {
                 string[] names = rd.ReadLine().Split(',');
                 int cols = names.Length;
@@ -75807,6 +78571,9 @@ namespace ZeroHook.DpcBench
                 int[] cut = new int[cols + 16];
                 string line;
                 int lineNo = 0;
+                MemoryStream ms = new MemoryStream(used.Count * 180 + 1024);
+                StreamWriter w = new StreamWriter(ms, new UTF8Encoding(false), 65536);
+                w.Write(head + "\r\n");
                 while ((line = rd.ReadLine()) != null)
                 {
                     lineNo++;
@@ -75830,16 +78597,12 @@ namespace ZeroHook.DpcBench
                         if (dot >= 0 && v.Length - dot > 5 && double.TryParse(v, NumberStyles.Float, inv, out d)) v = d.ToString("0.####", inv);
                         o.Append(',').Append(v);
                     }
-                    lines[k] = o.ToString();
+                    // An opened file's rows are in the order of their times already, so they needn't be kept
+                    if (opened == null) lines[k] = o.ToString(); else w.Write(o.Append("\r\n").ToString());
                 }
-                using (MemoryStream ms = new MemoryStream(used.Count * 180 + 1024))
-                using (StreamWriter w = new StreamWriter(ms, new UTF8Encoding(false), 65536))
-                {
-                    w.Write(head + "\r\n");
-                    foreach (string l in lines) { if (l != null) w.Write(l + "\r\n"); }
-                    w.Flush();
-                    return ms.ToArray();
-                }
+                foreach (string l in lines) { if (l != null) w.Write(l + "\r\n"); }
+                w.Flush();
+                return ms.ToArray();
             }
         }
 
@@ -75947,7 +78710,8 @@ namespace ZeroHook.DpcBench
                 {
                     if (r.P < parts[k].First || r.P > parts[k].Last || r.P >= until) continue;
                     Fr f = r;
-                    f.Part = k;
+                    // An opened file's rows have the numbers of their stretches already
+                    if (f.Part == 0) f.Part = k;
                     rows.Add(f);
                 }
             }
@@ -76010,6 +78774,17 @@ namespace ZeroHook.DpcBench
         // Hardware-accelerated GPU scheduling is on (see Limits).
         public static ZhFrameResult Analyze(string csvPath, string[] apps, long windowStartQpc, long windowEndQpc, long[] focusQpc, int[] focusPids, bool hags)
         {
+            return Analyze(csvPath, null, apps, windowStartQpc, windowEndQpc, focusQpc, focusPids, hags);
+        }
+
+        // The frames of an opened file (ZhRecordingFile), in PresentMon's columns with one more, Stretch
+        internal static ZhFrameResult AnalyzeOpened(IEnumerable<string> opened, long start, long end, bool hags)
+        {
+            return Analyze("", opened, new string[] { "game.exe" }, start, end, null, null, hags);
+        }
+
+        static ZhFrameResult Analyze(string csvPath, IEnumerable<string> opened, string[] apps, long windowStartQpc, long windowEndQpc, long[] focusQpc, int[] focusPids, bool hags)
+        {
             ZhFrameResult res = new ZhFrameResult();
             res.Error = "";
             res.App = "";
@@ -76030,7 +78805,7 @@ namespace ZeroHook.DpcBench
                 HashSet<string> appSet = new HashSet<string>(apps ?? new string[0], StringComparer.OrdinalIgnoreCase);
                 List<string> modes = new List<string>();
                 string err;
-                List<Chain> chains = Read(csvPath, appSet, modes, perMs, out err);
+                List<Chain> chains = Read(csvPath, opened, appSet, modes, perMs, out err);
                 if (err.Length > 0) { res.Error = err; return res; }
                 if (chains.Count == 0) { res.Error = "PresentMon saw no frames from the game."; return res; }
                 foreach (Chain c in chains) pidSet.Add(c.Pid);
@@ -76179,6 +78954,7 @@ namespace ZeroHook.DpcBench
                 if (st.Count > ZhFrameGraph.MaxStutters) st.RemoveRange(ZhFrameGraph.MaxStutters, st.Count - ZhFrameGraph.MaxStutters);
                 res.Stutters = st.ToArray();
 
+                res.PcLeftOut = OldStarts(rows, used, perMs);
                 double pcSum = 0.0;
                 int pcCount = 0;
                 foreach (int i in used) { if (rows[i].Pc > 0.0) { pcSum += rows[i].Pc; pcCount++; } }
@@ -76191,7 +78967,7 @@ namespace ZeroHook.DpcBench
                 // Extras: a problem with one of them must not cost the figures
                 try { res.Graph = Graph(res, line, onScreen, ws, we, perMs); }
                 catch { res.Graph = null; }
-                try { res.Csv = Export(csvPath, rows, used, ws, perMs); res.Detail = Detail(res.Csv, (we - ws) / (perMs * 1000.0)); }
+                try { res.Csv = Export(csvPath, opened, rows, used, ws, perMs); res.Detail = Detail(res.Csv, (we - ws) / (perMs * 1000.0)); }
                 catch { }
             }
             catch (Exception ex)
@@ -76260,6 +79036,51 @@ namespace ZeroHook.DpcBench
                 pcs = 0;
             }
             return frames;
+        }
+
+        // PresentMon gives a frame that the game didn't mark the last simulation start it knows, however old that is. Right for
+        // generated frames, which are a few ms behind. But markers also stop for a while, as in a menu where the game switches
+        // frame generation off, or come only with NVIDIA's test clicks, 100 to 300 ms apart: then the latency grows from frame
+        // to frame. So once a start is over 80 ms old, the frames that borrowed it don't count. Frames with the same start have
+        // the same time on the screen minus latency. True: with too few frames left there is no figure, and no frame has one. So it is
+        // for a game that begins to report it late in the check. Not when the frames only weren't shown: that isn't the game's fault.
+        static bool OldStarts(List<Fr> rows, List<int> used, double perMs)
+        {
+            int n = 0;
+            long last = 0;
+            double before = double.NaN, firstAge = 0.0;
+            bool late = false, first = true;
+            List<int> same = new List<int>(), old = new List<int>();
+            for (int k = 0; k < used.Count; k++)
+            {
+                int i = used[k];
+                Fr f = rows[i];
+                if (k > 0 && i - 1 != used[k - 1]) first = true;
+                if (!(f.Pc > 0.0) || f.D <= 0) continue;
+                n++;
+                // age: how old its start is when it is presented (with the clicks' part)
+                double start = (f.D - rows[used[0]].P) / perMs - f.Pc, age = f.Pc - (f.D - f.P) / perMs;
+                bool own = !(Math.Abs(start - before) < 0.01);
+                if (own)
+                {
+                    // The first one after frames that don't count had an old start already: the next one's is over 80 ms younger
+                    if (firstAge - age > 80.0) { late = true; old.AddRange(same); }
+                    // The time since the start before a pause isn't one frame's (SteadyLatency goes by it)
+                    if (late || first && f.Sim > 80.0) { f.Sim = 0.0; rows[i] = f; }
+                    before = start; last = f.P; late = false; firstAge = first ? age : 0.0; same.Clear();
+                }
+                // The first one after frames that don't count can have borrowed its start from one of those
+                if (!own || first) same.Add(i);
+                first = false;
+                if ((f.P - last) / perMs > 80.0) late = true;
+                if (late) { old.AddRange(same); same.Clear(); }
+            }
+            double need = 0.4 * used.Count;
+            int shown = 0;
+            foreach (int i in used) { if (rows[i].D > 0) shown++; }
+            bool few = old.Count > 0 && n - old.Count < need, fromStart = n > 0 && n < need && (shown >= need || n < 0.4 * shown);
+            foreach (int i in few || fromStart ? used : old) { Fr f = rows[i]; f.Pc = 0.0; rows[i] = f; }
+            return few && n >= need || fromStart;
         }
 
         // Takes the chance out of the frames' PC latency. PresentMon's figure has two parts: how long NVIDIA's test clicks
@@ -76366,15 +79187,8 @@ namespace ZeroHook.DpcBench
                     f.Gpu = TimeMs(line, cut, n, cGpu);
                     f.Pc = TimeMs(line, cut, n, cPc);
                     f.Sim = TimeMs(line, cut, n, cSim);
-                    if (f.Pc > 0.0 && shown > 0.0 && f.Pc >= shown)
-                    {
-                        double done = Math.Min(TimeMs(line, cut, n, cDone), shown);
-                        wayGame += f.Pc - shown;
-                        wayGpu += done;
-                        wayScreen += shown - done;
-                        ways++;
-                    }
                     double ready = TimeMs(line, cut, n, cDone);
+                    f.Done = Math.Min(ready, shown);
                     if (f.Cpu > 0.0 && f.Gpu > 0.0 && shown > 0.0 && ready > 0.0)
                     {
                         // MsGPULatency counts from the start of the CPU's work, so that part comes off for the queue
@@ -76395,6 +79209,17 @@ namespace ZeroHook.DpcBench
             }
             if (used.Count < 2) return null;
             for (int i = 0; i + 1 < parts.Count; i++) { Span s = parts[i]; s.End = Math.Min(s.End, parts[i + 1].Start); parts[i] = s; }
+            OldStarts(rows, used, PerMs);
+            foreach (int i in used)
+            {
+                Fr f = rows[i];
+                double shown = (f.D - f.P) / PerMs;
+                if (!(f.Pc > 0.0) || f.D <= 0 || f.Pc < shown) continue;
+                wayGame += f.Pc - shown;
+                wayGpu += f.Done;
+                wayScreen += shown - f.Done;
+                ways++;
+            }
             if (hasSim) SteadyLatency(rows, used, Zero, PerMs);
 
             ZhFrameDetail res = new ZhFrameDetail();
@@ -76600,6 +79425,7 @@ namespace ZeroHook.DpcBench
             // A cap can keep the GPU nearly busy, so the seconds with the GPU under 97% are looked at first; when they show
             // no cap, only the ones where it had time to spare
             if (!FindCaps(res, all, 0.97, len)) FindCaps(res, all, 0.9, len);
+            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Kind == '-') kv.Value.Kind = '?'; }
 
             double gMs = 0.0, mMs = 0.0, cMs = 0.0, vMs = 0.0, pMs = 0.0, sumMs = 0.0;
             foreach (KeyValuePair<int, Slice> kv in all)
@@ -76640,7 +79466,7 @@ namespace ZeroHook.DpcBench
         static bool FindCaps(ZhFrameResult res, List<KeyValuePair<int, Slice>> all, double gpuBelow, double len)
         {
             List<KeyValuePair<int, Slice>> rest = new List<KeyValuePair<int, Slice>>();
-            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Gpu < gpuBelow * kv.Value.Ms) rest.Add(kv); }
+            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Kind == '?' && kv.Value.Gpu < gpuBelow * kv.Value.Ms) rest.Add(kv); }
             List<double> spread = new List<double>(), chance = new List<double>(), steps = new List<double>();
             for (int i = 0; i < rest.Count; i++)
             {
@@ -76660,8 +79486,8 @@ namespace ZeroHook.DpcBench
             // The FPS' own spread, from the typical step between two seconds (half seconds vary twice as much)
             double unit = 1000.0 / len, own = Median(steps) / 0.954;
             if (own > 0.003 * unit || (own > 0.6 * Median(chance) && Median(spread) > 0.025)) return false;
-            bool found = false;
-            for (int round = 0; round < 3; round++)
+            int caps = 0;
+            for (int round = 0; round < 6 && caps < 3; round++)
             {
                 // The value with the most seconds within 0.3%. They must be most of the ones within 1% (which count as capped
                 // as well): FPS that only drift slowly, as in a quiet scene, don't gather around one value like that
@@ -76681,19 +79507,88 @@ namespace ZeroHook.DpcBench
                     if (close > most) { most = close; around = near; at = c.Value.Rate; }
                 }
                 if (around < 3 || around < 0.15 * all.Count || most < 0.7 * around) break;
+                List<Slice> same = new List<Slice>();
+                foreach (KeyValuePair<int, Slice> o in rest) { if (o.Value.Kind == '?' && Math.Abs(o.Value.Rate - at) <= 0.01 * unit * at) same.Add(o.Value); }
+                // FPS as even as these can also be a quiet scene: its seconds are put aside, and another value can still be a cap
+                if (FollowsGpu(same, len)) { foreach (Slice s in same) s.Kind = '-'; continue; }
                 List<double> rates = new List<double>();
-                foreach (KeyValuePair<int, Slice> o in rest)
+                foreach (Slice s in same)
                 {
-                    Slice s = o.Value;
-                    if (s.Kind != '?' || Math.Abs(s.Rate - at) > 0.01 * unit * at) continue;
                     s.Kind = s.SyncMs >= 0.8 * s.Ms ? 'V' : 'C';
                     rates.Add(s.Rate);
                 }
-                found = true;
-                if (round == 0) res.CapFps = Median(rates);
-                else if (round == 1) res.CapFps2 = Median(rates);
+                caps++;
+                if (caps == 1) res.CapFps = Median(rates);
+                else if (caps == 2) res.CapFps2 = Median(rates);
             }
-            return found;
+            return caps > 0;
+        }
+
+        // Whether the GPU set the pace in these seconds, although their FPS are as even as at a cap: a scene in which hardly anything
+        // moves, as when the player stands still. At a cap the frames stay equally long however long the GPU needs for them (slope
+        // -0.02 to 0.01 in twelve real recordings, two of them of a still scene), at the GPU's limit they get longer with it (0.75 to
+        // 1.36 in still scenes of 15 and 30 s). The order of the seconds has to say it too, and so do the others without the one that says
+        // it the loudest: at a cap, a single hitch makes both longer.
+        // From 10 seconds on: a few of them say nothing.
+        static bool FollowsGpu(List<Slice> same, double len)
+        {
+            int n = same.Count;
+            if (n * len < 10000.0) return false;
+            double[] frame = new double[n], gpu = new double[n];
+            List<double> busy = new List<double>(n);
+            for (int i = 0; i < n; i++)
+            {
+                frame[i] = same[i].Ms / same[i].Count;
+                gpu[i] = same[i].Gpu / same[i].Count;
+                busy.Add(same[i].Gpu / same[i].Ms);
+            }
+            if (Median(busy) < 0.85) return false;
+            double slope, unused, together = Correlation(gpu, frame, out slope);
+            if (slope < 0.5 || slope > 2.0 || together < 0.6 || Correlation(Ranks(gpu), Ranks(frame), out unused) < 0.4) return false;
+            double gpuMean = 0.0, frameMean = 0.0, most = double.NegativeInfinity;
+            int loudest = 0;
+            for (int i = 0; i < n; i++) { gpuMean += gpu[i] / n; frameMean += frame[i] / n; }
+            for (int i = 0; i < n; i++)
+            {
+                double says = (gpu[i] - gpuMean) * (frame[i] - frameMean);
+                if (says > most) { most = says; loudest = i; }
+            }
+            double[] gpuRest = new double[n - 1], frameRest = new double[n - 1];
+            for (int i = 0, k = 0; i < n; i++)
+            {
+                if (i == loudest) continue;
+                gpuRest[k] = gpu[i];
+                frameRest[k++] = frame[i];
+            }
+            // Only the slope: in real still scenes the rest is often too even for a clear correlation (2 of 14 would be called a cap)
+            Correlation(gpuRest, frameRest, out slope);
+            return slope >= 0.5 && slope <= 2.0;
+        }
+
+        // How much two series move together (Pearson), and the slope of the second over the first. 0 when the first one hardly moves
+        static double Correlation(double[] x, double[] y, out double slope)
+        {
+            int n = x.Length;
+            double mx = 0.0, my = 0.0, xx = 0.0, yy = 0.0, xy = 0.0;
+            for (int i = 0; i < n; i++) { mx += x[i] / n; my += y[i] / n; }
+            for (int i = 0; i < n; i++) { double a = x[i] - mx, b = y[i] - my; xx += a * a; yy += b * b; xy += a * b; }
+            slope = 0.0;
+            if (xx <= 1e-8 * mx * mx * n || yy <= 0.0) return 0.0;
+            slope = xy / xx;
+            return xy / Math.Sqrt(xx * yy);
+        }
+
+        // 1 for the smallest value, and so on; equal ones share their places
+        static double[] Ranks(double[] v)
+        {
+            double[] r = new double[v.Length];
+            for (int i = 0; i < v.Length; i++)
+            {
+                int less = 0, equal = 0;
+                foreach (double o in v) { if (o < v[i]) less++; else if (o == v[i]) equal++; }
+                r[i] = less + 0.5 * (equal + 1);
+            }
+            return r;
         }
     }
 
@@ -78217,7 +81112,7 @@ function Get-DpcHotkeyForegroundCandidate {
 
 # The games that have a program with a window open now: store games first, then non-store games on Windows' Game Mode
 # list, then (when started by the in-game hotkey) the program that was in front on the hotkey press, unless it is one of
-# them. None while the game list hasn't loaded yet. Their programs stay in $Script:DpcGamePrograms (Game, File).
+# them. None while the game list hasn't loaded yet. Their programs stay in $Script:DpcGamePrograms (Game, File, Path).
 $Script:DpcGamePrograms = @()
 function Get-DpcRunningGames {
     $Script:DpcGamePrograms = @()
@@ -78234,7 +81129,7 @@ function Get-DpcRunningGames {
             $name = if ($game -and $game.Name) { ([string]$game.Name).Trim() } else { "" }
             if ($name) {
                 if (-not $names.Contains($name)) { [void]$names.Add($name) }
-                [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName($path) })
+                [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName($path); Path = $path })
             } else {
                 [void]$unmatched.Add($path)
             }
@@ -78265,7 +81160,7 @@ function Get-DpcRunningGames {
                     $name = Get-DpcCustomGameDisplayName -ExePath $np
                     if (-not $name) { continue }
                     if (-not $names.Contains($name)) { [void]$names.Add($name) }
-                    [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName($np) })
+                    [void]$programs.Add([PSCustomObject]@{ Game = $name; File = [System.IO.Path]::GetFileName($np); Path = $np })
                 }
             }
         }
@@ -78297,7 +81192,7 @@ function Get-DpcRunningGames {
                 }
                 if ($stillRunning) {
                     if (-not $names.Contains($fbGame)) { [void]$names.Add($fbGame) }
-                    [void]$programs.Add([PSCustomObject]@{ Game = $fbGame; File = $fbFile })
+                    [void]$programs.Add([PSCustomObject]@{ Game = $fbGame; File = $fbFile; Path = $fbPath })
                 }
             }
         }
@@ -78381,9 +81276,22 @@ function Format-DpcCpuTimePct {
     return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, $(if ($v -lt 9.95) { "{0:0.0}%" } else { "{0:0}%" }), [object[]]@($v))
 }
 
+# The colour for the share of one CPU's time that DPCs and interrupts take. In a game the graphics card alone takes 5 to 16%
+# of one CPU, which is how Windows works. Microsoft's guide to its performance counters calls more than 30% high and more than
+# 50% very high. Without a game it is under 4% on healthy PCs, so 10% is worth a look there. Usual: a game is open, or a device
+# was pinned to this CPU.
+function Get-DpcCpuTimeColor {
+    param([double]$Pct, [switch]$Usual)
+    # As it is shown (Format-DpcCpuTimePct), or 49.6% would be an amber "50%"
+    if ($Pct -ge 9.95) { $Pct = [math]::Round($Pct, [System.MidpointRounding]::AwayFromZero) }
+    if ($Pct -ge 50.0) { return "#F87171" }
+    if ($Pct -ge $(if ($Usual) { 30.0 } else { 10.0 })) { return "#FBBF24" }
+    return "#4ADE80"
+}
+
 # One CPU did most of the drivers' work: at least 65% of all DPC and interrupt time, on a PC with 4 CPUs or more, and
 # at least 5% of its own time (below that the share says little: an idle PC's CPU 0 often does most of very little).
-# Section 2's note and the yellow card; the callers leave out a CPU a device was pinned to on purpose (Get-DpcPinInfo).
+# Section 2's note; the callers leave out a CPU a device was pinned to on purpose (Get-DpcPinInfo).
 function Test-DpcBusiestCpuLopsided {
     param($Busiest)
     if (-not $Busiest -or [string]$Busiest.By -ne "Time") { return $false }
@@ -78393,21 +81301,22 @@ function Test-DpcBusiestCpuLopsided {
 # Section 2's note for that CPU, and where to change it. Rows: the kernel trace's rows per driver (TotalUs, and TopCpus
 # "CPU0:97%, CPU2:3%", the share of its calls on its main CPUs). When the graphics drivers took at least half of the
 # drivers' time on this CPU, the note names the graphics card. Waits: a pin waits for a restart, so the load can belong to one
-# that was moved or taken back: nothing is judged then.
+# that was moved or taken back: nothing is judged then. High: the card shows its share as a lot (Get-DpcCpuTimeColor).
 function Format-DpcBusiestCpuNote {
-    param($Busiest, $Rows = @(), [switch]$Waits)
+    param($Busiest, $Rows = @(), [switch]$Waits, [switch]$High)
     if ($Waits) { return "   Check again after a restart: CPU $([int]$Busiest.Cpu) did $([int]$Busiest.SharePct)% of all DPC and interrupt work, but a change in Interrupt Affinity only counts from then on." }
     $all = 0.0; $graphics = 0.0
     foreach ($r in @($Rows)) {
         if (-not $r) { continue }
+        # Its time there, or by the share of its calls
         $onCpu = [regex]::Match([string]$r.TopCpus, "\bCPU$([int]$Busiest.Cpu):(\d+)%")
-        if (-not $onCpu.Success) { continue }
-        $us = [double]$r.TotalUs * [int]$onCpu.Groups[1].Value / 100.0
+        $us = if ($r.CpuUs) { [double]$r.CpuUs[[int]$Busiest.Cpu] } elseif ($onCpu.Success) { [double]$r.TotalUs * [int]$onCpu.Groups[1].Value / 100.0 } else { 0.0 }
+        if ($us -le 0.0) { continue }
         $all += $us
         if ((Get-DpcDriverHint -DriverName ([string]$r.Driver)).PSObject.Properties['Graphics']) { $graphics += $us }
     }
     $did = "   Note: CPU $([int]$Busiest.Cpu) did $([int]$Busiest.SharePct)% of all DPC and interrupt work ($(Format-DpcCpuTimePct $Busiest.TimePct) of its time)"
-    if ($all -gt 0.0 -and $graphics * 2.0 -ge $all) { return "$did, most of it for the graphics card. Interrupt Affinity can move the graphics card to another CPU." }
+    if ($all -gt 0.0 -and $graphics * 2.0 -ge $all) { return "$did, most of it for the graphics card.$(if (-not $High) { " Windows does that by itself, so it isn't a fault." }) Interrupt Affinity can move the graphics card to another CPU, which helps most when the CPU sets your FPS." }
     return "$did. Interrupt Affinity shows which devices you can move to another CPU."
 }
 
@@ -78416,6 +81325,17 @@ function Format-DpcSlept {
     param([double]$Seconds)
     if ($Seconds -ge 120.0) { return "$([int][math]::Round($Seconds / 60.0)) min" }
     return "$([int][math]::Round($Seconds)) s"
+}
+
+# Whether Windows' clock ran at its slow pace (over 1 ms) while a check's timer was measured: no program had asked for a finer
+# one, and ZeroHook hadn't either (ZhDpcTimer.AskForClock; a game's check, or one from before 1.5.0, which only kept what the
+# clock was at its start). The timer then comes one tick of 0.5 ms late now and then, on a healthy PC too, so a delay under
+# 1 ms says nothing and isn't compared.
+function Test-DpcTimerCoarse {
+    param($Timer)
+    if (-not $Timer) { return $false }
+    $ms = [double]$Timer.ClockMs
+    return ($(if ($ms -gt 0.0) { $ms } else { [double]$Timer.TimerResMs }) -gt 1.05)
 }
 
 function New-DpcSnapshotObject {
@@ -78437,6 +81357,7 @@ function New-DpcSnapshotObject {
         $timerObj = [PSCustomObject]@{
             Count        = [int]$TimerResult.Count
             TimerResMs   = [math]::Round([double]$TimerResult.TimerResMs, 3)
+            ClockMs      = [math]::Round([double]$TimerResult.ClockMs, 3)
             MedianUs     = [math]::Round([double]$TimerResult.MedianUs, 1)
             P90ExtraUs   = [math]::Round([double]$TimerResult.P90ExtraUs, 1)
             P99ExtraUs   = [math]::Round([double]$TimerResult.P99ExtraUs, 1)
@@ -78845,13 +81766,13 @@ function Format-DpcSpikeLength {
     return [string]::Format($inv, "{0:0} us", [object[]]@($Us))
 }
 
-# What ran inside one stutter. A single DPC or ISR counts from 250 us (the report's "elevated") when one that long is
-# rare in this check, and a core counts when its DPCs and ISRs fill at least 15% of the time the frame took longer than
+# What ran inside one stutter. A single DPC or ISR counts from 1 ms on (Test-DpcSpikeCleared) when one that long is rare in this
+# check, and a core counts when its DPCs and ISRs fill at least 15% of the time the frame took longer than
 # usual and at least twice what they usually take on that core. That is an overlap, not proof that the driver caused it.
 function Get-DpcStutterWork {
     param($Stutter, $CpuRows = $null)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
-    $res = [PSCustomObject]@{ Overlaps = $false; Driver = ""; What = ""; Ms = 0.0; Text = "no kernel trace to compare with" }
+    $res = [PSCustomObject]@{ Overlaps = $false; Driver = ""; What = ""; Ms = 0.0; Text = "no kernel trace to compare with"; Many = $false }
     if (-not $Stutter -or -not $Stutter.Matched) { return $res }
     $extraMs = [math]::Max(0.1, [double]$Stutter.FrameMs - [double]$Stutter.UsualMs)
     $longUs = [double]$Stutter.LongestUs
@@ -78866,10 +81787,12 @@ function Get-DpcStutterWork {
         if ($pct -lt 1.0) { return "under 1% of the extra time" }
         return [string]::Format($inv, "{0:0}% of the extra time", [object[]]@($pct))
     }
-    $single = ($longUs -ge 250.0 -and [double]$Stutter.ByChance -lt 0.25)
+    $rare = ($longUs -ge 250.0 -and [double]$Stutter.ByChance -lt 0.25)
+    $single = ($rare -and -not (Test-DpcSpikeCleared -Us $longUs))
     $core = ($busyMs -ge 1.0 -and $busyMs -ge (0.15 * $extraMs) -and $busyMs -ge (2.0 * $usualMs))
     if ($core -and -not ($single -and ($longUs / 1000.0) -ge (0.5 * $busyMs))) {
         $res.Overlaps = $true
+        $res.Many = (($longUs / 1000.0) -lt (0.5 * $busyMs))
         $res.Ms = $busyMs
         $res.Driver = [string]$Stutter.BusiestDriver
         $res.What = [string]::Format($inv, "{0:0.0} ms of DPCs and ISRs on CPU {1}, most of it {2}", [object[]]@($busyMs, [int]$Stutter.BusiestCpu, $Stutter.BusiestDriver))
@@ -78880,6 +81803,8 @@ function Get-DpcStutterWork {
         $res.Driver = [string]$Stutter.LongestDriver
         $res.What = "$(Format-DpcSpikeLength $longUs) $($Stutter.LongestDriver) $($Stutter.LongestKind) on CPU $([int]$Stutter.LongestCpu)"
         $res.Text = "$($res.What) ($(& $shareText ($longUs / 1000.0)))"
+    } elseif ($rare) {
+        $res.Text = "nothing long enough to cause it (at most a $(Format-DpcSpikeLength $longUs) $($Stutter.LongestDriver) $($Stutter.LongestKind))"
     } elseif ($longUs -ge 250.0) {
         $res.Text = "nothing unusual ($($Stutter.LongestDriver)'s $(Format-DpcSpikeLength $longUs) $($Stutter.LongestKind)s run between stutters too)"
     } else {
@@ -79172,7 +82097,15 @@ function Get-DpcStutterCause {
             $who = [string]$Stutter.OtherProgram
             & $try "Program" "Another program" ([double]$Stutter.OthersPct / 100.0 * $frameMs) 1.0 $who ([string]::Format($inv, "all CPUs were busy, {0:0}% of the time with other programs, {1} the most ({2:0}%)", [object[]]@([double]$Stutter.OthersPct, $who, [double]$Stutter.OtherPct)))
         }
-        if ($Work -and $Work.Overlaps -and [double]$Work.Ms -ge 0.3 * $extraMs) { & $try "Driver" "A driver" $Work.Ms 1.0 ([string]$Work.Driver) ([string]$Work.Text) }
+        if ($Work -and $Work.Overlaps -and [double]$Work.Ms -ge 0.3 * $extraMs) {
+            # A graphics card that works longer on a frame also interrupts the CPU more often. So many short ones of its drivers
+            # are a sign of that work, not what held the frame up, when its own time explains the frame. Long ones, or so many that
+            # they fill most of it, are another matter: Windows notes the end of the card's work in there, so the card's time then
+            # only looks longer.
+            $cardsOwn = ($Work.Many -and [double]$Stutter.GpuMs -ge 0.8 * $frameMs -and ([double]$Stutter.GpuMs - [double]$Stutter.GpuUsualMs) -ge 0.8 * $extraMs -and
+                [double]$Work.Ms -lt 0.6 * $extraMs -and [double]$Stutter.LongestUs -lt [math]::Min(1000.0, 100.0 * $extraMs) -and [bool](Get-DpcDriverHint -DriverName ([string]$Work.Driver)).Graphics)
+            if (-not $cardsOwn) { & $try "Driver" "A driver" $Work.Ms 1.0 ([string]$Work.Driver) ([string]$Work.Text) }
+        }
 
         if (-not $best.Code) {
             $gpuMs = [double]$Stutter.GpuMs; $busyMs = [double]$Stutter.GameBusyMs
@@ -79222,7 +82155,10 @@ function Get-DpcCauseAdvice {
     switch ($Code) {
         "Shaders" { return "The game builds its shaders the first time it needs them, and the graphics driver keeps them, so the same place should run smoothly the next time. They are built again after an update of the game or of the graphics driver. If the game has a step that builds them before you play, let it finish." }
         "Loading" { return "The game waited for its own files: an SSD, enough free memory, and no downloads or updates while you play help there." }
-        "Driver"  { return "That isn't proof that the driver caused it. If the same driver turns up again in a second check, start with it." }
+        "Driver"  {
+            if ($Said -contains "Stutter rhythm") { return "That isn't proof that the driver caused it. They come at a fixed pace: look at that first (Stutter rhythm, below)." }
+            return "That isn't proof that the driver caused it. If the same driver turns up again in a second check, start with it."
+        }
         "Vram"    { return "The game wanted more video memory than the graphics card had free, so Windows moved some of it to the much slower RAM. Lower the texture quality first, then ray tracing and frame generation, and close browsers and other programs that use the graphics card." }
         "Usb"     { return "Some games stop for a moment when Windows' list of devices changes.$(if ($Said -notcontains 'USB drop-out') { ' Try another USB port, preferably directly on the PC, or another cable.' })" }
         "Gpu"     {
@@ -79464,6 +82400,8 @@ function New-DpcFrameRecord {
         Stutters = 0; StutterPct = 0.0; StuttersPerMin = 0.0; HasTrace = $HasTrace; Overlaps = 0; StutterRows = @()
         Limit = ""; GpuBusyPct = -1.0; GpuPct = 0.0; CpuPct = 0.0; CapPct = 0.0; CapFps = 0.0; CapFps2 = 0.0
         FrameGen = $false; RenderedFps = 0.0; InFront = $true; InFrontPct = -1.0; PcLatencyMs = -1.0
+        # No PC latency because the game marked too few of its frames for a right one (ZhFrameResult)
+        PcLeftOut = $false
         # EmptySec: seconds of the check without frame times (a loading screen that the game shows another way)
         EmptySec = 0.0
         PresentMode = ""; PresentModePct = 0.0; PresentMode2 = ""; PresentMode2Pct = 0.0; SyncInterval = -1; Tearing = $false
@@ -79495,6 +82433,11 @@ function New-DpcFrameRecord {
         # ChipName, "" when that isn't clear), the card's name, what Windows' graphics settings have for the game
         # (Get-GpuPreferenceValue), and whether this PC is a desktop, where the monitor's cable can be the reason
         ChipKind = ""; ChipName = ""; CardName = ""; ChipChoice = 0; ChipDesktop = $false
+        # How fast the CPU's fastest core ran, in percent of its base speed (-1: not known), and the resolution of the game's screen
+        # ("2560x1440", "" when it isn't known): what two checks are compared by (Get-DpcFrameComparison)
+        CpuFastestPct = -1.0; ScreenSize = ""
+        # What the game had loaded (Get-DpcInGame; $null: not known)
+        InGame = $null
     }
     if ($Missing) { $rec.State = "Missing"; return $rec }
     if (-not $Result -or -not $Result.Ok) {
@@ -79521,6 +82464,7 @@ function New-DpcFrameRecord {
     # OtherSec: how many of them the game spent in another swap chain (ZhFrameResult); a record without it had none
     if ([double]$Result.OtherSec -ge 1.0) { Add-Member -InputObject $rec -NotePropertyName OtherSec -NotePropertyValue ([double]$Result.OtherSec) }
     $rec.CapFps2 = [double]$Result.CapFps2; $rec.PcLatencyMs = [double]$Result.PcLatencyMs
+    $rec.PcLeftOut = [bool]$Result.PcLeftOut
     $rec.PresentMode = [string]$Result.PresentMode; $rec.PresentModePct = [double]$Result.PresentModePct
     $rec.PresentMode2 = [string]$Result.PresentMode2; $rec.PresentMode2Pct = [double]$Result.PresentMode2Pct
     $rec.SyncInterval = [int]$Result.SyncInterval; $rec.Tearing = [bool]$Result.Tearing
@@ -79576,6 +82520,9 @@ function New-DpcFrameRecord {
         $cardUse = Get-DpcGpuUse -Usage $More.Watch.Usage -GamePid ([int]$Result.Pid)
         if ($cardUse.Ok) { $rec.GpuOthersPct = $cardUse.OthersPct; $rec.GpuOthers = @($cardUse.Others); $rec.GpuDesktopPct = $cardUse.DesktopPct }
     }
+    if ($More -and $More.Watch -and $More.Watch.Usage -and [double]$More.Watch.Usage.CpuFastestPct -gt 0.0) { $rec.CpuFastestPct = [double]$More.Watch.Usage.CpuFastestPct }
+    if ($More -and $More.ScreenSize) { $rec.ScreenSize = [string]$More.ScreenSize }
+    if ($More -and $null -ne $More.InGame) { $rec.InGame = $More.InGame }
     if ($More -and $More.Adapters -and $More.Watch -and $More.Watch.Usage) {
         try {
             $chip = Get-DpcGameAdapter -Rows $More.Watch.Usage.Gpu -GamePid ([int]$Result.Pid) -Adapters $More.Adapters
@@ -79701,6 +82648,11 @@ function Merge-DpcFrameRecords {
     $noRoom = @($ok | Where-Object { $_.Rec.NoRoom -and $_.Rec.HasTrace })
     if (@($noRoom | Where-Object { [int]$_.Rec.Stutters -gt 0 }).Count) { Add-Member -InputObject $m -NotePropertyMembers @{ NoRoom = [string]$noRoom[0].Rec.NoRoom; NoRoomRuns = $noRoom.Count } }
     foreach ($n in @("AvgFps", "Low1Fps", "Low01Fps", "P95Fps", "P1Fps", "P01Fps", "MedianMs", "StutterPct", "StuttersPerMin", "GpuPct", "CpuPct", "CapPct", "RenderedFps")) { $m.$n = & $avg $n }
+    # The stutters are said beside the seconds of all runs together, so a short run counts for less than a long one
+    if ([double]$m.Seconds -gt 0.0) {
+        $m.StutterPct = [double]($ok | ForEach-Object { [double]$_.Rec.StutterPct * [double]$_.Rec.Seconds } | Measure-Object -Sum).Sum / [double]$m.Seconds
+        $m.StuttersPerMin = 60.0 * [double](& $sum "Stutters") / [double]$m.Seconds
+    }
     $m.WorstMs = ($ok | ForEach-Object { [double]$_.Rec.WorstMs } | Measure-Object -Maximum).Maximum
     $m.Stutters = [int](& $sum "Stutters"); $m.Overlaps = [int](& $sum "Overlaps")
     $m.HasTrace = (@($ok | Where-Object { $_.Rec.HasTrace }).Count -gt 0)
@@ -79712,6 +82664,7 @@ function Merge-DpcFrameRecords {
     if ($gpuRuns.Count -gt 0) { $m.GpuBusyPct = ($gpuRuns | ForEach-Object { [double]$_.Rec.GpuBusyPct } | Measure-Object -Average).Average }
     $pclRuns = @($ok | Where-Object { $_.Rec.PcLatencyMs -gt 0.0 })
     if ($pclRuns.Count -gt 0) { $m.PcLatencyMs = ($pclRuns | ForEach-Object { [double]$_.Rec.PcLatencyMs } | Measure-Object -Average).Average }
+    $m.PcLeftOut = ($pclRuns.Count -eq 0 -and @($ok | Where-Object { $_.Rec.PcLeftOut }).Count -gt 0)
     $frontRuns = @($ok | Where-Object { $_.Rec.InFrontPct -ge 0.0 })
     if ($frontRuns.Count -gt 0) { $m.InFrontPct = ($frontRuns | ForEach-Object { [double]$_.Rec.InFrontPct } | Measure-Object -Average).Average }
     $limits = @($ok | ForEach-Object { [string]$_.Rec.Limit } | Select-Object -Unique)
@@ -79803,6 +82756,12 @@ function Merge-DpcFrameRecords {
         foreach ($r in $cardRuns) { foreach ($o in @($r.Rec.GpuOthers)) { if ($o) { $onCard[[string]$o.Name] = [double]$onCard[[string]$o.Name] + [double]$o.Pct / $cardRuns.Count } } }
         $m.GpuOthers = @(@(foreach ($k in $onCard.Keys) { [PSCustomObject]@{ Name = $k; Pct = [double]$onCard[$k] } }) | Sort-Object -Property @{ Expression = { [double]$_.Pct }; Descending = $true }, @{ Expression = { [string]$_.Name } })
     }
+    # The fastest core's speed: the average of the runs that know it. The screen's resolution: only the same one in all runs.
+    $coreRuns = @($ok | ForEach-Object { [double]$_.Rec.CpuFastestPct } | Where-Object { $_ -gt 0.0 })
+    if ($coreRuns.Count -gt 0) { $m.CpuFastestPct = [double]($coreRuns | Measure-Object -Average).Average }
+    $sizeRuns = @($ok | ForEach-Object { [string]$_.Rec.ScreenSize } | Select-Object -Unique)
+    if ($sizeRuns.Count -eq 1) { $m.ScreenSize = $sizeRuns[0] }
+    if (@($ok | Where-Object { $null -ne $_.Rec.InGame }).Count -gt 0) { $m.InGame = [object[]]@(Merge-DpcInGame -Frames @($ok | ForEach-Object { $_.Rec })) }
     # The graphics chip only when all runs that know it say the same
     $chipRuns = @($ok | Where-Object { $_.Rec.ChipKind })
     if ($chipRuns.Count -gt 0 -and @($chipRuns | ForEach-Object { [string]$_.Rec.ChipName } | Select-Object -Unique).Count -eq 1) {
@@ -79840,7 +82799,7 @@ function Get-DpcFrameLimitText {
             $parts = @(foreach ($p in @(@("GPU", $Record.GpuPct), @("CPU", $Record.CpuPct), @("FPS cap or VSync", $Record.CapPct))) { if ([double]$p[1] -ge 1.0) { [string]::Format($inv, "{0} {1:0}%", [object[]]@($p[0], [double]$p[1])) } })
             $what = "it changed ($($parts -join ', ') of the time)"
         }
-        default { $what = "unknown (PresentMon got no GPU times)" }
+        default { $what = "unknown ($(if ($Record.FromFile) { 'the file has' } else { 'PresentMon got' }) no GPU times)" }
     }
     $share = if ($pct -ge 0.0) { [string]::Format($inv, " ({0:0}% of the time)", [object[]]@([math]::Min(100.0, $pct))) } else { "" }
     return [PSCustomObject]@{ Short = $short; What = $what; Share = $share; Text = "$what$share" }
@@ -79966,21 +82925,22 @@ function Format-DpcFrameLines {
             [void]$out.Add([string]::Format($inv, "   From click to screen: {0:0.0} ms in the game, {1:0.0} ms on the graphics card, {2:0.0} ms on the way to the screen", [object[]]@([double]$Record.WayGameMs, [double]$Record.WayGpuMs, [double]$Record.WayScreenMs)))
         }
     }
+    if ($Record.PcLeftOut) { [void]$out.Add("   PC latency: not shown. The game reported it for too few of its frames, so the average would be wrong.") }
     # A game without those markers: a frame's way without the input's part. Not with an FPS cap or VSync: a limiter that waits
     # inside a frame would count as the game's work.
     if ([double]$Record.PcLatencyMs -le 0.0 -and [double]$Record.LagGameMs -gt 0.0 -and $Record.InFront -and [string]$Record.Limit -in @("GPU", "GPU?", "CPU")) {
-        [void]$out.Add([string]::Format($inv, "   Frame latency: {0:0.0} ms on average, from the start of a frame until the screen gets it ({1:0.0} ms in the game, {2:0.0} ms on the graphics card, {3:0.0} ms on the way to the screen). This game doesn't report its PC latency, so the time your input takes isn't in it.", [object[]]@(([double]$Record.LagGameMs + [double]$Record.LagGpuMs + [double]$Record.LagScreenMs), [double]$Record.LagGameMs, [double]$Record.LagGpuMs, [double]$Record.LagScreenMs)))
+        [void]$out.Add([string]::Format($inv, "   Frame latency: {0:0.0} ms on average, from the start of a frame until the screen gets it ({1:0.0} ms in the game, {2:0.0} ms on the graphics card, {3:0.0} ms on the way to the screen). $(if ($Record.PcLeftOut) { "The" } elseif ($Record.FromFile) { "The file has no PC latency, so the" } else { "This game doesn't report its PC latency, so the" }) time your input takes isn't in it.", [object[]]@(([double]$Record.LagGameMs + [double]$Record.LagGpuMs + [double]$Record.LagScreenMs), [double]$Record.LagGameMs, [double]$Record.LagGpuMs, [double]$Record.LagScreenMs)))
     }
     $mode = [string]$Record.PresentMode
     if ([double]$Record.PresentMode2Pct -ge 5.0) { $mode = [string]::Format($inv, "{0} ({1:0}%), {2} ({3:0}%)", [object[]]@($Record.PresentMode, $Record.PresentModePct, $Record.PresentMode2, $Record.PresentMode2Pct)) }
     $sync = if ($Record.MaybeVsync) { "maybe (the FPS match the screen's $([int]$Record.ScreenHz) Hz)" } elseif ([int]$Record.SyncInterval -lt 0) { "unknown" } elseif ([int]$Record.SyncInterval -eq 0) { "off" } elseif ([int]$Record.SyncInterval -eq 1) { "on" } else { "on, every $([int]$Record.SyncInterval) refreshes" }
-    [void]$out.Add("   Shown as: $mode  |  VSync in the game: $sync  |  Tearing allowed: $(if ($Record.Tearing) { 'yes' } elseif ($Record.TearingSome) { 'in some runs' } else { 'no' })")
+    [void]$out.Add("   Shown as: $mode  |  VSync in the game: $sync  |  Tearing allowed: $(if ($Record.NoTearing) { 'unknown' } elseif ($Record.Tearing) { 'yes' } elseif ($Record.TearingSome) { 'in some runs' } else { 'no' })")
     $notShown = if ([double]$Record.NotShownPct -ge 5.0) { Get-DpcNotShown -Record $Record } else { $null }
     if ($notShown) { [void]$out.Add("   $($notShown.Text)") }
     $vrrBelow = if ([int]$Record.VrrMinHz -gt 0) { Get-DpcVrrBelow -Record $Record } else { $null }
     if ($vrrBelow) { [void]$out.Add("   $($vrrBelow.Text)") }
     if ($Record.FrameGen) {
-        [void]$out.Add([string]::Format($inv, "   Frame generation: $(if ($Record.MixedFrameGen) { "on in only $($Record.FrameGenRuns) of the $($Record.Runs) runs, so the FPS above mix both" } else { 'the FPS above are the frames that reached the screen' }); the game rendered {0:0.0}", [object[]]@([double]$Record.RenderedFps)))
+        [void]$out.Add([string]::Format($inv, "   Frame generation: $(if ($Record.MixedFrameGen) { "on in only $($Record.FrameGenRuns) of the $($Record.Runs) runs, so the FPS above mix both" } elseif ($Record.NoScreen) { "on, but the file doesn't say when the frames reached the screen. The FPS above leave the generated ones out" } else { 'the FPS above are the frames that reached the screen' }); the game rendered {0:0.0}", [object[]]@([double]$Record.RenderedFps)))
     }
     $shaders = Format-DpcShaderLine $Record
     if ($shaders) { [void]$out.Add("   $shaders") }
@@ -79993,6 +82953,10 @@ function Format-DpcFrameLines {
         $most = @(@($Record.GpuOthers) | Where-Object { $_ -and [double]$_.Pct -ge 0.5 } | Select-Object -First 3 | ForEach-Object { [string]::Format($inv, "{0} {1:0.0}%", [object[]]@($_.Name, [double]$_.Pct)) })
         [void]$out.Add([string]::Format($inv, "   Graphics card time: other programs {0:0.0}%{1}, Windows' desktop {2:0.0}%", [object[]]@([double]$Record.GpuOthersPct, $(if ($most.Count -gt 0) { " ($($most -join ', '))" } else { "" }), [double]$Record.GpuDesktopPct)))
     }
+    if ($Record.InGame) {
+        $inGame = Format-DpcInGameLine -InGame $Record.InGame -FrameGen ([bool]$Record.FrameGen)
+        if ($inGame) { [void]$out.Add("   $inGame") }
+    }
     if ([double]$Record.TraceGapSec -ge 1.0) {
         [void]$out.Add([string]::Format($inv, "   Note: the trace ended {0:0} s before {1} (its file was full, or another program stopped it), so the stutters' causes and the drivers' times are without those seconds.", [object[]]@([double]$Record.TraceGapSec, $(if ($several) { "the end of a run" } else { "the check did" }))))
     }
@@ -80001,10 +82965,12 @@ function Format-DpcFrameLines {
     }
     $emptySec = [double]$Record.EmptySec
     if ([double]$Record.OtherSec -ge 1.0) {
-        [void]$out.Add([string]::Format($inv, "   Note: {0:0.0} s of {1} aren't in these figures: the game went on in a new swap chain then, as after a change of HDR, resolution or frame generation. Check again without changing it.", [object[]]@([double]$Record.OtherSec, $(if ($several) { "these runs" } else { "the check" }))))
+        [void]$out.Add([string]::Format($inv, "   Note: {0:0.0} s of {1} aren't in these figures: the game went on in a new swap chain then, as after a change of HDR, resolution or frame generation.$(if (-not $Record.FromFile) { ' Check again without changing it.' })", [object[]]@([double]$Record.OtherSec, $(if ($Record.FromFile) { "the recording" } elseif ($several) { "these runs" } else { "the check" }))))
         $emptySec -= [double]$Record.OtherSec
     }
-    if ($emptySec -ge 1.0) {
+    if ($Record.FromFile -and $emptySec -ge 1.0) {
+        [void]$out.Add([string]::Format($inv, "   Note: {0:0.0} s of the recording aren't in the file.", [object[]]@($emptySec)))
+    } elseif ($emptySec -ge 1.0) {
         [void]$out.Add([string]::Format($inv, "   Note: {0:0.0} s of {1} aren't in these figures: the game drew nothing then, or showed its picture another way, as some do for loading screens and videos.", [object[]]@($emptySec, $(if ($several) { "these runs" } else { "the check" }))))
     }
     if (-not $Record.InFront -and [double]$Record.InFrontPct -ge 0.0) {
@@ -80020,7 +82986,7 @@ function Format-DpcFrameLines {
         if ($awaySec -ge 1.0) { [void]$out.Add([string]::Format($inv, "   Note: for {0:0} s of {1}, another window was in front of the game. Those seconds aren't in the FPS and stutter figures.", [object[]]@($awaySec, $(if ($several) { "these runs" } else { "the check" })))) }
     }
     if ([int]$Record.Frames -lt (1667 * [math]::Max(1, [int]$Record.Runs))) {
-        [void]$out.Add("   Note: under 1,667 frames per run, the 0.1% low is just the longest frame. A longer check helps.")
+        [void]$out.Add("   Note: under 1,667 frames per run, the 0.1% low is just the longest frame. A longer $(if ($Record.FromFile) { 'recording' } else { 'check' }) helps.")
     }
     if ($several) {
         $fmt = "   {0,-7}{1,12}{2,12}{3,12}{4,10}  {5}"
@@ -80055,7 +83021,8 @@ function Format-DpcFrameLines {
 }
 
 # Whether the stutters that nothing recorded explains come at a fixed interval: a program on a timer can make a game wait without
-# a long DPC (drivers with those have a note of their own, Format-DpcRhythmNote). "" or the summary's note. Every run is looked at
+# a long DPC (drivers with those have a note of their own, Format-DpcRhythmNote). Many short ones of a driver aren't an
+# explanation either: something made it work then. "" or the summary's note. Every run is looked at
 # by itself, because nothing was measured between two of them. A run in which the game was behind another window for a while has a
 # hole and is left out, and after a trace that ended early no stutter has a cause, so only the ones before that count.
 function Get-DpcStutterRhythmNote {
@@ -80066,7 +83033,7 @@ function Get-DpcStutterRhythmNote {
         if ([double]$r.InFrontPct -ge 0.0 -and [double]$r.InFrontPct -lt 95.0) { continue }
         $rows = @($r.StutterRows | Where-Object { $_ })
         $cut = ([double]$r.TraceGapSec -ge 1.0)
-        $open = @($rows | Where-Object { if ($_.Cause) { $_.Cause.Code -in @("Unknown", "Game", "Gpu") } else { -not $cut -and -not $_.Work.Overlaps } })
+        $open = @($rows | Where-Object { if ($_.Cause) { $_.Cause.Code -in @("Unknown", "Game", "Gpu") -or ($_.Cause.Code -eq "Driver" -and $_.Work.Many) } else { -not $cut -and (-not $_.Work.Overlaps -or $_.Work.Many) } })
         if ($open.Count -lt 6) { continue }
         $looked++
         $at = [double[]]@($open | ForEach-Object { [double]$_.AtSec } | Sort-Object)
@@ -80076,7 +83043,7 @@ function Get-DpcStutterRhythmNote {
         $moments = 1
         for ($i = 1; $i -lt $at.Length; $i++) { if ($at[$i] - $at[$i - 1] -gt 0.05) { $moments++ } }
         if (2.0 * (0.8 * ($moments - 1) + 1.0) -le $at.Length) { continue }
-        [PSCustomObject]@{ EverySec = $every; Count = $at.Length; Some = ($open.Count -lt $rows.Count) }
+        [PSCustomObject]@{ EverySec = $every; Count = $at.Length; Some = ($open.Count -lt $rows.Count); Driver = (@($open | Where-Object { $_.Work.Many }).Count -gt 0) }
     })
     if ($found.Count -eq 0) { return "" }
     # Several runs: at least two with about the same interval, and at least half of those with enough stutters
@@ -80087,7 +83054,8 @@ function Get-DpcStutterRhythmNote {
     }
     if ($runs.Count -gt 1 -and ($most.Count -lt 2 -or 2 * $most.Count -lt $looked)) { return "" }
     $every = [double]($most | ForEach-Object { $_.EverySec } | Measure-Object -Average).Average
-    $what = "stutters$(if (@($most | Where-Object { $_.Some }).Count -gt 0) { ' without a clear cause' })"
+    # Next to a note that says a driver fits them, but that this isn't proof
+    $what = "stutters$(if (@($most | Where-Object { $_.Some }).Count -gt 0) { if (@($most | Where-Object { $_.Driver }).Count -gt 0) { ' without a certain cause' } else { ' without a clear cause' } })"
     $lead = if ($runs.Count -gt 1) { "in $(if ($most.Count -lt $runs.Count) { "$($most.Count) of the $($runs.Count)" } elseif ($runs.Count -eq 2) { 'both' } else { "all $($runs.Count)" }) runs, most of the $what" } else { "most of the $([int]$most[0].Count) $what" }
     return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (Stutter rhythm): {0} came about every $(if ($every -lt 0.995) { '{1:0.00}' } else { '{1:0.0}' }) s. Something runs on a timer then, often a hardware monitor, RGB or fan control app, sometimes the game itself. Close such apps one at a time and check again.", [object[]]@($lead, $every))
 }
@@ -80109,8 +83077,12 @@ function Get-DpcFrameNotes {
     $lim = Get-DpcFrameLimitText $Record
     $what = if ($lim.What) { $lim.What.Substring(0, 1).ToUpperInvariant() + $lim.What.Substring(1) } else { "" }
     $gpuHelp = "Closing background apps changes the average FPS little then, but it can still steady the lows and free video memory; lower graphics settings or upscaling raise the FPS."
+    # The game's video memory was full for a tenth of the time or more: a loading screen alone isn't that long. The report's
+    # line calls the same thing full (Format-DpcVramLine).
+    $vramFull = ([double]$Record.VramBudgetMB -gt 0.0 -and [double]$Record.VramFullSec -ge [math]::Max(1.0, 0.1 * [double]$Record.Seconds) -and ([double]$Record.VramOutMB -ge 64.0 -or [double]$Record.VramUsageMB -gt [double]$Record.VramBudgetMB))
+    $vramSaid = $false
     # With full video memory, or another program on the graphics card, a note below says what to close and why
-    if ([string]@($Record.Causes)[0].Code -eq "Vram" -or [double]$Record.GpuOthersPct -ge 5.0) { $gpuHelp = "Lower graphics settings or upscaling raise the FPS." }
+    if ([string]@($Record.Causes)[0].Code -eq "Vram" -or [double]$Record.GpuOthersPct -ge 5.0 -or $vramFull) { $gpuHelp = "Lower graphics settings or upscaling raise the FPS." }
     $help = switch ([string]$Record.Limit) {
         "GPU"   { "The graphics card set the pace$($lim.Share). $gpuHelp" }
         "GPU?"  { "The graphics card probably set the pace. That isn't certain: it wasn't busy all the time, or hardware-accelerated GPU scheduling made its times read slightly high. $gpuHelp" }
@@ -80137,7 +83109,7 @@ function Get-DpcFrameNotes {
                 "An FPS cap or VSync held $held of the $($ran.Count) runs, but not the other$(if ($ran.Count - $held -eq 1) { ' one' } else { 's' }), so these averages mix both. Go by the single runs in the table, or check again with the same setting for all of them."
             } else { "What set the pace changed during the check$($lim.What -replace '^it changed', '')." }
         }
-        default { "PresentMon got no GPU times, so this check can't tell whether the CPU or the graphics card was the limit." }
+        default { "$(if ($Record.FromFile) { "The file has no GPU times, so it" } else { "PresentMon got no GPU times, so this check" }) can't tell whether the CPU or the graphics card was the limit." }
     }
     # On the graphics built into the CPU, the graphics card is what helps, not lower settings (see the note about it below)
     if ($Record.ChipKind -eq "BuiltIn" -and [string]$Record.Limit -in @("GPU", "GPU?")) { $help = "The graphics built into your CPU $(if ([string]$Record.Limit -eq 'GPU') { 'set' } else { 'probably set' }) the pace$($lim.Share), not your graphics card." }
@@ -80145,7 +83117,7 @@ function Get-DpcFrameNotes {
     if ($Record.MixedFrameGen) {
         $help += " Frame generation $(if ($help.Contains('Go by the single runs')) { "wasn't the same for all of them either: it was on in $($Record.FrameGenRuns) of the $($Record.Runs) runs" } else { "was on in only $($Record.FrameGenRuns) of the $($Record.Runs) runs, so these averages mix both: go by the single runs in the table, or check again with the same setting for all of them" })."
     }
-    $fg = if ($Record.FrameGen -and -not $Record.MixedFrameGen) { [string]::Format($inv, " with frame generation ({0:0.0} rendered)", [object[]]@([double]$Record.RenderedFps)) } else { "" }
+    $fg = if ($Record.NoScreen) { " without the generated frames" } elseif ($Record.FrameGen -and -not $Record.MixedFrameGen) { [string]::Format($inv, " with frame generation ({0:0.0} rendered)", [object[]]@([double]$Record.RenderedFps)) } else { "" }
     [void]$notes.Add([string]::Format($inv, "Note (Frame times): {0} ran at {1:0.0} FPS on average{2}, 1% low {3:0.0}, 0.1% low {4:0.0}. {5}", [object[]]@($Record.Game, $Record.AvgFps, $fg, $Record.Low1Fps, $Record.Low01Fps, $help)))
 
     $rows = @($Record.StutterRows)
@@ -80164,6 +83136,7 @@ function Get-DpcFrameNotes {
         $s0 = $rows[0]
         $text = [string]::Format($inv, "{0} cost {1:0} ms in all; $(if ($Record.Stutters -eq 1) { 'its frame' } else { 'the longest' }) took {2:0.0} ms at {3:0.00} s{4}.", [object[]]@($(if ($Record.Stutters -eq 1) { "one stutter" } elseif ($rows.Count -lt [int]$Record.Stutters) { "the $($rows.Count) longest of $($Record.Stutters) stutters" } else { "$($Record.Stutters) stutters" }), $lost, [double]$s0.FrameMs, [double]$s0.AtSec, (& $runOf $s0)))
         $tag = "Stutter causes"
+        $paceSaid = $false
         foreach ($c in $named) {
             # The program or driver behind the most of them
             $by = [ordered]@{}
@@ -80184,13 +83157,25 @@ function Get-DpcFrameNotes {
             $share = if ($causes.Count -eq 1 -and $open.Count -eq 0) { "All of that fits" } elseif ([double]$c.Ms -gt 0.5 * $lost) { "Most of that fits" } else { [string]::Format($inv, "{0:0} ms of that fit", [object[]]@([double]$c.Ms)) }
             # "another program (updater.exe, 2 of them)", "other programs (mostly updater.exe, 3 of them)"
             $which = @($(if ($who -and $c.Code -in @("Program", "Driver")) { "$(if ($by.Count -gt 1) { 'mostly ' })$who" }), $(if ($causes.Count -gt 1 -or $open.Count -gt 0) { "$($c.Count) of them" }) | Where-Object { $_ }) -join ", "
-            $text += " $share $name$(if ($which) { " ($which)" }). $(Get-DpcCauseAdvice -Code $c.Code -Who $who -Api $Record.Api -Said $said)"
+            $saidNow = $said
+            if ($rhythm -and $c.Code -eq "Driver") {
+                # Those with one long DPC inside don't count for the pace (Get-DpcStutterRhythmNote)
+                $ofDriver = @($rows | Where-Object { $_.Cause -and $_.Cause.Code -eq "Driver" })
+                if (2 * @($ofDriver | Where-Object { $_.Work.Many }).Count -le $ofDriver.Count) { $saidNow = @($said | Where-Object { $_ -ne "Stutter rhythm" }) }
+            }
+            $advice = Get-DpcCauseAdvice -Code $c.Code -Who $who -Api $Record.Api -Said $saidNow
+            if ($advice -match '(?:, but they come|\. They come) at a fixed pace: look at that first \(Stutter rhythm, below\)\.$') {
+                if ($paceSaid) { $advice = $advice.Substring(0, $advice.Length - $Matches[0].Length) + "." }
+                $paceSaid = $true
+            }
+            $text += " $share $name$(if ($which) { " ($which)" }). $advice"
             if ($c.Code -eq "Loading") {
                 $reader = @($Record.Readers | Where-Object { $_ }) | Select-Object -First 1
                 if ($reader) { $text += [string]::Format($inv, " Meanwhile {0} read {1:#,0} MB from the disk.", [object[]]@([string]$reader.Name, [double]$reader.MB)) }
             }
             # Amber: something that can be changed
             if ($c.Code -in @("Driver", "Program", "Vram")) { $tag = "Stutter match" }
+            if ($c.Code -eq "Vram") { $vramSaid = $true }
         }
         [void]$notes.Add("Note ($tag): $text")
     } elseif ($Record.Stutters -gt 0 -and $Record.Overlaps -gt 0) {
@@ -80200,19 +83185,26 @@ function Get-DpcFrameNotes {
         $also = @($drivers | Where-Object { $_ -ine $h0.Work.Driver })
         $alsoTxt = if ($also.Count -gt 0) { " Others lined up with $(($also | Select-Object -First 3) -join ', ')." } else { "" }
         $cntTxt = if ($Record.Stutters -eq 1) { "The check's only stutter" } elseif ($rows.Count -lt [int]$Record.Stutters) { "$($Record.Overlaps) of the $($rows.Count) longest stutters" } else { "$($Record.Overlaps) of $($Record.Stutters) stutters" }
-        [void]$notes.Add([string]::Format($inv, "Note (Stutter match): {0} overlapped unusually long driver work: the {1:0.0} ms frame at {2:0.00} s{3} had {4} inside it.{5} That isn't proof that the driver caused it. If the same driver turns up again in a second check, start with it.", [object[]]@($cntTxt, [double]$h0.FrameMs, [double]$h0.AtSec, (& $runOf $h0), $h0.Work.What, $alsoTxt)))
+        $hitSaid = if (2 * @($hit | Where-Object { $_.Work.Many }).Count -gt $hit.Count) { $said } else { @() }
+        [void]$notes.Add([string]::Format($inv, "Note (Stutter match): {0} overlapped unusually long driver work: the {1:0.0} ms frame at {2:0.00} s{3} had {4} inside it.{5} {6}", [object[]]@($cntTxt, [double]$h0.FrameMs, [double]$h0.AtSec, (& $runOf $h0), $h0.Work.What, $alsoTxt, (Get-DpcCauseAdvice -Code "Driver" -Said $hitSaid))))
     } elseif ($Record.Stutters -gt 0) {
         $s0 = $rows[0]
-        $what = if ($Record.HasTrace) { "No driver's work lines up with $(if ($Record.Stutters -eq 1) { 'it' } else { 'them' }), so the game itself (loading, shader compiling) or a background app is likelier than a driver." } else { "Without the kernel trace, they can't be compared with driver work." }
+        $what = if ($Record.HasTrace) { "No driver's work lines up with $(if ($Record.Stutters -eq 1) { 'it' } else { 'them' }), so the game itself (loading, shader compiling) or a background app is likelier than a driver." } elseif ($Record.FromFile) { "What was behind $(if ($Record.Stutters -eq 1) { 'it' } else { 'them' }) isn't in a file: only a check on that PC can show it." } else { "Without the kernel trace, they can't be compared with driver work." }
         [void]$notes.Add([string]::Format($inv, "Note (Stutters): {0}, the longest {1:0.0} ms at {2:0.00} s{3}. {4}", [object[]]@($(if ($Record.Stutters -eq 1) { "one stutter" } else { "$($Record.Stutters) stutters" }), [double]$s0.FrameMs, [double]$s0.AtSec, (& $runOf $s0), $what)))
     }
     if ($rhythm) { [void]$notes.Add($rhythm) }
+    # It costs FPS without a stutter that fits it, too. When the stutters' note above named it, that one has the advice already.
+    if ($vramFull -and -not $vramSaid) {
+        $vramAway = [double]$Record.VramOutMB
+        $vramTo = if ($vramAway -ge 999.5) { [string]::Format($inv, "{0:0.0} GB", [object[]]@($vramAway / 1024.0)) } else { [string]::Format($inv, "{0:0} MB", [object[]]@($vramAway)) }
+        [void]$notes.Add([string]::Format($inv, "Note (Video memory): the game's video memory was full for {0:0} s{1}{2}. That can lower the FPS and the lows. Lower the texture quality first, then ray tracing and frame generation, and close browsers and other programs that use the graphics card.", [object[]]@([double]$Record.VramFullSec, $(if (@($Record.RunRecords).Count -gt 1) { " in all" } else { "" }), $(if ($vramAway -ge 64.0) { ", and up to $vramTo of its data had to go to the much slower RAM" } else { "" }))))
+    }
     # Behind another window every game is composed, so this is only for a game that was in front
     $mode = if ($Record.InFront) { [string]$Record.PresentMode } else { "" }
     if ($mode.StartsWith("Composed: Copy")) {
         # The optimizations came with Windows 11 22H2, and only for DirectX 10 and 11 games ("": not known). They are on unless
         # Windows' setting says otherwise (as PC Health Check reads it).
-        $copyFix = if ((Get-WindowsBuildNumber) -ge 22621 -and "$($Record.Api)" -in @("", "DirectX 10", "DirectX 11") -and [string](Get-RegistryValueFast -Path "$UserRegRoot\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings") -match '(?i)SwapEffectUpgradeEnable=0') { "Turn on 'Optimizations for windowed games' in $(Get-GraphicsSettingsPath), or play in fullscreen." } else { "Play in fullscreen if the game offers it." }
+        $copyFix = if (-not $Record.FromFile -and (Get-WindowsBuildNumber) -ge 22621 -and "$($Record.Api)" -in @("", "DirectX 10", "DirectX 11") -and [string](Get-RegistryValueFast -Path "$UserRegRoot\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings") -match '(?i)SwapEffectUpgradeEnable=0') { "Turn on 'Optimizations for windowed games' in $(Get-GraphicsSettingsPath), or play in fullscreen." } else { "Play in fullscreen if the game offers it." }
         [void]$notes.Add("Note (Present mode): Windows copied the game's frames into the desktop ($mode), the oldest windowed way: it adds latency and works without variable refresh. $copyFix")
     } elseif ($mode -eq "Composed: Flip") {
         # Overlay planes that are turned off (the two values PC Health Check reads, too; one of another type counts for nothing)
@@ -80220,7 +83212,7 @@ function Get-DpcFrameNotes {
         try {
             $ovlTest = Get-RegistryValueFast -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode"
             $ovlOff = Get-RegistryValueFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "DisableOverlays"
-            if (($ovlTest -is [int] -and $ovlTest -eq 5) -or ($ovlOff -is [int] -and $ovlOff -ne 0)) {
+            if (-not $Record.FromFile -and (($ovlTest -is [int] -and $ovlTest -eq 5) -or ($ovlOff -is [int] -and $ovlOff -ne 0))) {
                 $planes = " Overlay planes (MPO) are turned off in the registry on this PC. With them on, the graphics card can show a window without that detour. If they were turned off against flickering, leave them off."
             }
         } catch { }
@@ -80311,7 +83303,7 @@ function Get-DpcFrameSnapshot {
         CapFps         = [math]::Round([double]$Record.CapFps, 1)
         CapFps2        = [math]::Round([double]$Record.CapFps2, 1)
         GpuBusyPct     = [math]::Round([double]$Record.GpuBusyPct, 0)
-        # -1: the game has no PC latency markers
+        # -1: the game has no PC latency markers, or marked too few of its frames
         PcLatencyMs    = [math]::Round([double]$Record.PcLatencyMs, 4)
         FrameGen       = [bool]$Record.FrameGen
         # Several runs, and it was on in only some of them (Get-DpcFrameComparison)
@@ -80332,6 +83324,14 @@ function Get-DpcFrameSnapshot {
         ShaderStutters = $(if ($shadersKnown) { $shaderRows.Count } else { -1 })
         ShaderLostMs   = [double[]]@(if ($shadersKnown) { $shaderRows | ForEach-Object { [math]::Round([math]::Max(0.0, [double]$_.FrameMs - [double]$_.UsualMs), 1) } })
         VramFull       = $vramTri
+        # The share of the CPU's and of the graphics card's time that other programs took, how fast the CPU's fastest core ran (-1: not
+        # known), and the resolution of the game's screen
+        OthersPct      = $(if ($null -ne $Record.OthersPct -and [double]$Record.OthersPct -ge 0.0) { [math]::Round([double]$Record.OthersPct, 1) } else { -1.0 })
+        GpuOthersPct   = $(if ($null -ne $Record.GpuOthersPct -and [double]$Record.GpuOthersPct -ge 0.0) { [math]::Round([double]$Record.GpuOthersPct, 1) } else { -1.0 })
+        CpuFastestPct  = $(if ([double]$Record.CpuFastestPct -gt 0.0) { [math]::Round([double]$Record.CpuFastestPct, 0) } else { -1.0 })
+        ScreenSize     = [string]$Record.ScreenSize
+        # What the game had loaded ($null: not known, an empty list: nothing that ZeroHook knows)
+        InGame         = $Record.InGame
     }
 }
 
@@ -80340,6 +83340,323 @@ function Get-DpcSnapshotFrames {
     param($Snapshot)
     if (-not $Snapshot -or -not $Snapshot.PSObject.Properties['Frames'] -or -not $Snapshot.Frames) { return $null }
     return $Snapshot.Frames
+}
+
+# --- What a game had loaded ---
+# Right after its frames have been recorded, a check looks once at the game's list of DLLs: which mods and overlays that Live DLL Hooks knows
+# by name are in it, and which versions of DLSS, FSR and XeSS. Each of them can explain another FPS. Whether one of them is switched on, the
+# list doesn't tell. A check keeps it as InGame: Kind (Mod, Overlay, Scaler), Name and Ver, and In and Of for what only some of several runs had.
+
+# The anti-cheat that a game seems to have, "" when nothing points to one. A check often runs in an online match, so such a game isn't even
+# opened, and what can't be found out counts as a sign, too. That's why this doesn't go by Get-AntiCheatInfo: it leaves out links, folders that
+# can't be read and services that give no answer without a word, which only costs Live DLL Hooks an explanation.
+function Get-DpcAntiCheatSign {
+    param([string]$GamePath, [string]$MainFolder = "")
+    if (Test-IsSystemModulePath $GamePath) { return "can't tell for a Store app" }
+    if (Test-RiotVanguardProgram -Path $GamePath) { return "Riot Vanguard" }
+    # Valve's own online games: nothing on the PC shows VAC, so they go by their program. Other games with VAC can't be told from outside.
+    if ([System.IO.Path]::GetFileName($GamePath) -match '^(cs2|csgo|dota2|deadlock|project8|left4dead2?|hl|(hl2|hl2mp|cstrike|dod|tf)(_win64)?)\.exe$') { return "Valve Anti-Cheat (VAC)" }
+    # Its files: beside the game's program, in the game's folder, and in the folders right in that one. A game that was installed while ZeroHook
+    # is open isn't on the list of games yet: then its folder is known by the form of the path, or by the one who asks (MainFolder)
+    $beside = [System.Collections.Generic.List[string]]::new()
+    try {
+        $listed = [string](Get-GameRootForPath -GamePath $GamePath); $byForm = [string](Get-HookLibraryGameFolder $GamePath)
+        $roots = @(@($listed, $byForm, $MainFolder) | Where-Object { $_ } | Select-Object -Unique)
+        foreach ($e in [System.IO.DirectoryInfo]::new([System.IO.Path]::GetDirectoryName($GamePath)).GetFileSystemInfos()) { $beside.Add($e.Name) }
+        foreach ($e in @($roots | ForEach-Object { [System.IO.DirectoryInfo]::new($_).GetFileSystemInfos() })) {
+            $beside.Add($e.Name)
+            # Links in a game's folder are a mod manager's. An anti-cheat's would have its name.
+            if ($e -is [System.IO.DirectoryInfo] -and -not $e.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { foreach ($s in $e.GetFileSystemInfos()) { $beside.Add($s.Name) } }
+        }
+    } catch { return "can't read the game's folder" }
+    $marks = [ordered]@{
+        "Easy Anti-Cheat" = '^(start_protected_game\.exe$|EasyAntiCheat|.+_eac\.exe$)'; "BattlEye" = '^(BattlEye|BEClient|BEService|.+_be\.exe$)'; "EA Javelin Anti-Cheat" = '^EAAntiCheat'
+        "Anti-Cheat Expert (ACE)" = '^AntiCheatExpert'; "PunkBuster" = '^(pb$|punkbuster|pbsvc)'; "nProtect GameGuard" = '^(GameGuard|nProtect)'; "XIGNCODE" = '^xigncode'; "files with that name" = 'anti[-_ ]?cheat'
+        # Nobody can tell what a game brings a driver for
+        "a driver file beside the game" = '\.sys$'
+    }
+    foreach ($m in $marks.Keys) { if (@($beside.ToArray() -match $marks[$m]).Count -gt 0) { return $m } }
+    # Its service, which runs with the game. Three also run without a game of theirs: Vanguard's with Riot's client and FACEIT's, which is for
+    # Counter-Strike (their games: above), and PunkBuster's all day (its files: above).
+    if (-not ("System.ServiceProcess.ServiceController" -as [type])) { Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop }
+    foreach ($s in @($AntiCheatServices.Keys)) {
+        if ($s -in @("vgc", "FACEIT", "PnkBstrA")) { continue }
+        $sc = $null; $state = $null
+        # Without an answer PowerShell gives nothing here, no error: that is fine for a service that isn't on this PC, and for no other
+        try { $sc = New-Object System.ServiceProcess.ServiceController($s); $state = $sc.Status } catch { } finally { if ($sc) { $sc.Dispose() } }
+        if ($state -eq [System.ServiceProcess.ServiceControllerStatus]::Stopped -or ($null -eq $state -and -not (Test-ServiceInstalledFast -Name $s))) { continue }
+        return [string]$AntiCheatServices[$s]
+    }
+    return ""
+}
+
+# The look itself, for the check's background step: the list, and what the files that aren't Windows' own say about themselves. Signal is shared
+# with the window's thread, whose answer it waits for (Start-DpcInGameLook). Nothing when it may not look.
+$Script:DpcInGameWork = {
+    param($Signal, [int]$GamePid, [string]$App)
+    for ($i = 0; $i -lt 40 -and -not $Signal.ContainsKey("LookIn"); $i++) { [System.Threading.Thread]::Sleep(50) }
+    $in = @($Signal.LookIn | Where-Object { $_ })
+    if ($in.Count -eq 0 -or $Signal.GivenUp -or [string]$Signal.NotAgain -eq "$GamePid|$App") { return }
+    $look = [PSCustomObject]@{ Key = "$GamePid|$App"; Modules = @(); Files = @(); Problem = "" }
+    # Only the very program that was judged is opened: another one can have the same file name, or the number of a game that has closed
+    $path = [string][ZeroHook.DpcBench.ZhFrameCapture]::GetProgramPath($GamePid)
+    if ($in -notcontains $path) {
+        $look.Problem = if ($path) { "it isn't the program that was looked up" } else { "it has closed, or Windows doesn't say where it is" }
+        return $look
+    }
+    try {
+        $look.Modules = @([ZeroHook.ModuleNative]::GetModules($GamePid) | ForEach-Object {
+            $p = [string]$_.Path
+            if ($p.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) { $p = '\\' + $p.Substring(8) } elseif ($p.StartsWith('\\?\')) { $p = $p.Substring(4) }
+            # An Xbox app game's own files would count as parts of Windows by the path that Windows gives for them
+            [PSCustomObject]@{ Name = [string]$_.Name; Path = [string][ZeroHook.StoreNative]::GameFile($p) }
+        })
+    } catch {
+        $why = $_.Exception.GetBaseException()
+        $look.Problem = if ($why -is [System.ComponentModel.Win32Exception]) { "Windows' error $($why.NativeErrorCode)" } else { $why.GetType().Name }
+        return $look
+    }
+    # Another program can have the number of a game that has closed meanwhile
+    if (@($look.Modules | ForEach-Object { $_.Name }) -notcontains $App) { return }
+    $win = "$env:SystemRoot".TrimEnd('\') + '\'; $drivers = $win + 'System32\DriverStore\'
+    $look.Files = @(foreach ($m in $look.Modules) {
+        $p = $m.Path
+        if (-not $p -or ($p.StartsWith($win, [System.StringComparison]::OrdinalIgnoreCase) -and -not $p.StartsWith($drivers, [System.StringComparison]::OrdinalIgnoreCase))) { continue }
+        # As Get-ModuleFileInfo has it. A name doesn't need the signature: it counts as checked, so nobody reads it on the window's thread.
+        $f = [PSCustomObject]@{ Path = $p; Company = ""; Product = ""; FileDescription = ""; OriginalFilename = ""; FileVersion = ""; SignatureChecked = $true; Signer = ""; SignatureStatus = ""; IsMicrosoft = $false; Mod = ""; FixedVersion = "" }
+        try {
+            $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p)
+            $f.Company = [string]$v.CompanyName; $f.Product = [string]$v.ProductName; $f.FileDescription = [string]$v.FileDescription; $f.OriginalFilename = [string]$v.OriginalFilename
+            $raw = ([string]$v.FileVersion).Trim(); if (-not $raw) { $raw = ([string]$v.ProductVersion).Trim() }
+            if (($raw -replace '\s*,\s*', '.') -match '^(\d+(?:\.\d+){1,3})') { $f.FileVersion = $Matches[1] }
+            $f.Mod = [string][ZeroHook.ModFileNative]::Look($p, $true)
+        } catch { }
+        $f
+    })
+    return $look
+}
+
+# Tells that step in which of the recorded games it may look, by their paths, as soon as the trace has stopped (Set-DpcTraceStoppedUi). While it goes on with the
+# trace, the names are made here, so that the report needn't wait for them.
+$Script:DpcInGameRefused = ""
+function Start-DpcInGameLook {
+    param($State)
+    $signs = @(); $may = @()
+    Ensure-StoreNativeWin32
+    foreach ($p in @($State.Frames.Programs | ForEach-Object { [string]$_.Path } | Where-Object { $_ } | Select-Object -Unique)) {
+        # A game of the Xbox app is judged by its own folder, all of it
+        $at = Resolve-XboxGamePath $p
+        $main = if ($at -ne $p -and $p -match '(?i)^.+?\\WindowsApps\\[^\\]+\\') { (Resolve-XboxGamePath $Matches[0]).TrimEnd('\') } else { "" }
+        $sign = Get-DpcAntiCheatSign -GamePath $at -MainFolder $main
+        # Windows names a program that was started through a linked folder by its real place: that has to be without a sign, too. Asked only now,
+        # because for a program on another PC this would go to that PC first.
+        $real = if ($sign) { $at } else { [string][ZeroHook.StoreNative]::ResolveFinalPath($at) }
+        if ($real -ne $at) { $sign = Get-DpcAntiCheatSign -GamePath $real }
+        if ($sign) { $signs += $sign } else { $may += @(@($p, $at, $real) | Select-Object -Unique) }
+    }
+    if ($signs.Count -gt 0) { Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: doesn't look at what the game has loaded (anti-cheat: $(@($signs | Select-Object -Unique) -join ', '))." }
+    if ($may.Count -gt 0) { Ensure-ModuleNativeWin32 }
+    # Windows refused it: not asked again for this start of the game
+    $State.TraceSignal.NotAgain = $Script:DpcInGameRefused
+    $State.TraceSignal.LookIn = [string[]]$may
+    if ($may.Count -eq 0) { return }
+    $watch = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Background)
+    $watch.Interval = [TimeSpan]::FromMilliseconds(100)
+    $watch.Tag = $State
+    $watch.Add_Tick({
+        param($sender, $e)
+        try {
+            $wst = $sender.Tag
+            if ($wst.InGameDone -or $wst.TraceSignal.GivenUp -or $Script:WindowClosed -or -not $Script:DpcCtx.Running) { $sender.Stop(); return }
+            if (-not $wst.TraceSignal.ContainsKey("InGame")) { return }
+            $sender.Stop()
+            Set-DpcInGameNames -State $wst
+        } catch { try { $sender.Stop() } catch { }; [void](Write-DiagnosticError -Source "DIAG" -Context "FPS & Latency Check: what the game has loaded" -Target "DpcLatency" -ErrorRecord $_) }
+    })
+    $watch.Start()
+}
+
+# Names what the look has found, once: from the watch above or, if the step was faster, from the check's end
+function Set-DpcInGameNames {
+    param($State)
+    if ($State.InGameDone) { return }
+    $State.InGameDone = $true
+    $look = $State.TraceSignal.InGame
+    if (-not $look) { return }
+    if ($look.Problem) {
+        $Script:DpcInGameRefused = [string]$look.Key
+        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: what the game has loaded couldn't be read ($($look.Problem))."
+        return
+    }
+    try {
+        $took = [System.Diagnostics.Stopwatch]::StartNew()
+        $State.InGame = [object[]]@(Get-DpcInGame -Modules $look.Modules -Files $look.Files)
+        $of = { param([string]$Kind) @($State.InGame | Where-Object { $_.Kind -eq $Kind }).Count }
+        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: loaded in the game: mods $(& $of 'Mod'), overlays $(& $of 'Overlay'), versions of upscalers $(& $of 'Scaler') (named in $($took.ElapsedMilliseconds) ms)."
+    } catch { Write-DiagnosticSkip -Source "DIAG" -Context "Name what the game has loaded" -Target "DpcLatency" -ErrorRecord $_ }
+}
+
+# A version as it is said: three numbers at most, without a 0 at the end
+function Get-DpcShortVersion {
+    param([string]$Version)
+    if ($Version -notmatch '^(\d+)\.(\d+)(?:\.(\d+))?') { return "" }
+    $third = [string]$Matches[3] -replace '^0+$', ''
+    if (-not $third -and "$($Matches[1])$($Matches[2])" -match '^0+$') { return "" }
+    return "$($Matches[1]).$($Matches[2])$(if ($third) { ".$third" })"
+}
+
+# The names for such a list, from the same table and by the same rules as Live DLL Hooks. Modules: Name and Path of everything that is loaded,
+# the game's own program first. Files: what the files say about themselves. What ZeroHook can't identify is left out.
+function Get-DpcInGame {
+    param($Modules, $Files)
+    Ensure-LiveHookTables
+    # What the app keeps about files goes by their path, and a DLSS file may have been swapped since. So this look has its own.
+    $keep = @($Script:ModuleInfoCache, $Script:GraphicsVerInfoCache)
+    $mine = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in @($Files)) { $mine[[string]$f.Path] = $f }
+    try {
+        $Script:ModuleInfoCache = $mine
+        $Script:GraphicsVerInfoCache = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $game = [string]@($Modules)[0].Path; $win = "$env:SystemRoot".TrimEnd('\') + '\'
+        $found = [ordered]@{}; $keys = @{}; $rank = @{}; $n = 0
+        foreach ($k in $Script:LiveHookFeatures.Keys) { $rank[$k] = $n; $n += 10 }
+        $add = {
+            param([string]$Kind, [string]$Name, [string]$Ver, [int]$At)
+            if (-not $found.Contains($Name)) { $found[$Name] = [PSCustomObject]@{ Kind = $Kind; Name = $Name; Ver = $Ver; At = $At } }
+            # Of several files of one mod the highest number
+            elseif ($Ver -and (-not $found[$Name].Ver -or [version]$Ver -gt [version]$found[$Name].Ver)) { $found[$Name].Ver = $Ver }
+        }
+        $label = { param([string]$Key) $l = $Script:LiveHookFeatures[$Key]; if ($l.Short) { [string]$l.Short } else { [string]$l.Label -replace '\s*\([^)]*\)$', '' } }
+        foreach ($m in @($Modules)) {
+            $path = [string]$m.Path; $name = if ($path) { [System.IO.Path]::GetFileName($path) } else { [string]$m.Name }
+            # Of Windows' own folder only the overlays that lie there (NVIDIA's and AMD's)
+            if ($path.StartsWith($win, [System.StringComparison]::OrdinalIgnoreCase) -and -not $LiveHookMap.ContainsKey($name.ToLowerInvariant())) { continue }
+            $key = [string](Get-LiveHookFeatureKey -ModuleName $name -ModulePath $path -GamePath $game)
+            if (-not $key) { continue }
+            $keys[$key] = $true; $file = $mine[$path]
+            if ($OverlayHookCategories -contains $key) { & $add "Overlay" (& $label $key) "" (10000 + $rank[$key]); continue }
+            $ver = if ($file) { Get-DpcShortVersion $file.FileVersion } else { "" }
+            if ($key -in @("ProxyHook", "LocalProxy")) {
+                # A loader that says what it is. Any other file with such a name can be the game's own.
+                if ($file -and $file.Mod -eq "bitfix") { & $add "Mod" "bitfix" $ver $rank[$key] }
+                elseif ($file -and ($file.Mod -eq "asi" -or (Get-ModFeatureFromVersionInfo -Path $path) -eq "ProxyHook")) { & $add "Mod" "ASI Loader" $ver $rank[$key] }
+            } elseif ($key -eq "ReShade" -and $name -match '\.addon(32|64)?$') {
+                # ReShade's add-ons stand in its group. The ones with a name of their own come right after it.
+                $own = [string](Get-LiveHookDllDescription -ModuleName $name -ModulePath $path) -replace '(, [^(]*)?\s*\(?ReShade add-on\)?$', ''
+                if ($own) { & $add "Mod" $own $ver ($rank[$key] + 1) }
+            } elseif ($NamedModHookCategories -contains $key) { & $add "Mod" (& $label $key) $ver $rank[$key] }
+        }
+        # Ultra+ without a DLL of its own (Get-ProcessHookSnapshot finds it the same way)
+        if (-not $keys["UltraPlus"] -and ($keys["UE4SS"] -or $keys["CET"]) -and (Get-UltraPlusModContext -GamePath $game -HasUE4SS ([bool]$keys["UE4SS"]) -HasCET ([bool]$keys["CET"]))) { & $add "Mod" (& $label "UltraPlus") "" $rank["UltraPlus"] }
+        # The game's own file and the graphics driver's can both be loaded: the newest counts
+        $at = 20000
+        foreach ($d in @(@("DLSS", "dlss"), @("DLSS Ray Reconstruction", "dlssd"), @("DLSS Frame Generation", "dlssg"))) {
+            foreach ($f in @($Files)) {
+                if ($f.FileVersion -and ([System.IO.Path]::GetFileName($f.Path) -eq "nvngx_$($d[1]).dll" -or $f.Path -like "*\NVIDIA\NGX\models\$($d[1])\*")) { & $add "Scaler" $d[0] (Get-DpcShortVersion $f.FileVersion) $at }
+            }
+            $at++
+        }
+        $few = @($Modules | Where-Object { $_.Name -match '^(amd_fidelityfx_(?!framegeneration)|ffx_fsr|libxess(_dx11)?\.dll$)' })
+        # Files of two generations can be loaded, and the first one gives the version: AMD's newer names first, then FSR 3 before FSR 2
+        $few = @($few | Sort-Object -Property @{ Expression = { $_.Name -notlike "amd_*" } }, @{ Expression = { $_.Name }; Descending = $true })
+        if ($few.Count -gt 0) {
+            foreach ($r in @((Get-LiveHookGraphicsInfo -Modules $few).Rows)) { if ($r.Name -in @("FSR", "XeSS")) { & $add "Scaler" $r.Name $(if ($r.Ver -match '^\d+$') { $r.Ver } else { Get-DpcShortVersion $r.Ver }) ($at + $r.Name.Length) } }
+        }
+        foreach ($i in @($found.Values | Sort-Object -Property At, Name)) { [PSCustomObject]@{ Kind = $i.Kind; Name = $i.Name; Ver = $i.Ver } }
+    } finally { $Script:ModuleInfoCache = $keep[0]; $Script:GraphicsVerInfoCache = $keep[1] }
+}
+
+# The lists of several runs as one: Frames are the runs' records or what checks have kept of them. A run that doesn't know it doesn't count.
+function Merge-DpcInGame {
+    param($Frames)
+    $lists = @($Frames | Where-Object { $_ -and $null -ne $_.InGame }); $all = [ordered]@{}
+    foreach ($l in $lists) {
+        foreach ($i in @($l.InGame | Where-Object { $_ })) {
+            $was = $all[[string]$i.Name]
+            if (-not $was) { $all[[string]$i.Name] = [PSCustomObject]@{ Kind = [string]$i.Kind; Name = [string]$i.Name; Ver = [string]$i.Ver; In = 1; Of = $lists.Count }; continue }
+            $was.In++
+            # Another version in one of them: none is said
+            if ($was.Ver -ne [string]$i.Ver) { $was.Ver = "" }
+        }
+    }
+    foreach ($i in $all.Values) { if ($i.In -lt $i.Of) { $i } else { [PSCustomObject]@{ Kind = $i.Kind; Name = $i.Name; Ver = $i.Ver } } }
+}
+
+# The report's line: "In the game: ReShade, RenoDX  |  Steam overlay  |  DLSS 310.5.3, XeSS 2.0.2". "" when nothing was found.
+function Format-DpcInGameLine {
+    param($InGame, [bool]$FrameGen)
+    $all = @($InGame | Where-Object { $_ })
+    $dlss = [string]@($all | Where-Object { $_.Name -eq "DLSS" })[0].Ver
+    $say = { param($I) "$(("$($I.Name) $(if ($I.Kind -eq "Scaler") { $I.Ver })").Trim())$(if ($I.Of) { " ($($I.In) of $($I.Of) runs)" })" }
+    $groups = @(foreach ($kind in @("Mod", "Overlay", "Scaler")) {
+        $names = @(foreach ($i in $all) {
+            if ($i.Kind -ne $kind) { continue }
+            # The parts of DLSS only where they have another version, and frame generation only when it was on
+            if ($i.Name -like "DLSS ?*" -and $kind -eq "Scaler" -and (($dlss -and $i.Ver -eq $dlss) -or ($i.Name -like "*Generation" -and -not $FrameGen))) { continue }
+            & $say $i
+        })
+        if ($names.Count -gt 0) { $names -join ", " }
+    })
+    if ($groups.Count -eq 0) { return "" }
+    return "In the game: $($groups -join '  |  ')"
+}
+
+# What a check keeps for the chart of the last checks: the names of the mods and overlays that all its runs had, and the version of DLSS.
+# Loaded $null: not known.
+function Get-DpcInGameShort {
+    param($Frames)
+    $res = [PSCustomObject]@{ Loaded = $null; Dlss = "" }
+    if (-not $Frames -or $null -eq $Frames.InGame) { return $res }
+    $res.Loaded = [string[]]@($Frames.InGame | Where-Object { $_ -and $_.Kind -ne "Scaler" -and -not $_.Of } | ForEach-Object { [string]$_.Name })
+    $res.Dlss = [string]@($Frames.InGame | Where-Object { $_ -and $_.Name -eq "DLSS" })[0].Ver
+    return $res
+}
+
+# What only one of two checks of a game had loaded, and other versions, as notes for their comparison. Before and After: their frames.
+function Get-DpcInGameNotes {
+    param($Before, $After, [string]$Was = "in the baseline", [string]$Now = "now")
+    if ($null -eq $Before.InGame -or $null -eq $After.InGame) { return }
+    # A kept check can come from anywhere: its texts are cut to what they should be
+    $clean = { param($Frames) foreach ($i in @($Frames.InGame | Select-Object -First 60)) { $n = Get-DpcHistoryText $i.Name 40; if ($n) { [PSCustomObject]@{ Kind = [string]$i.Kind; Name = $n; Ver = $(if ([string]$i.Ver -match '^\d+(\.\d+){0,2}$') { [string]$i.Ver } else { "" }); Some = [bool]$i.Of } } } }
+    $b = @(& $clean $Before); $c = @(& $clean $After); $tail = ", which alone can explain a difference"
+    $past = ($Was -eq "before")
+    $said = @(foreach ($s in @(@($c, $b, $(if ($past) { "only in the later check" } else { "only in this check" })), @($b, $c, $(if ($past) { "only in the earlier check" } else { "only in the baseline" })))) {
+        $there = @($s[1] | ForEach-Object { $_.Name })
+        # Not an upscaler: a game can load one just for its menu. Nor what only some of the runs had.
+        $names = @($s[0] | Where-Object { $_.Kind -ne "Scaler" -and -not $_.Some -and $there -notcontains $_.Name } | ForEach-Object { if ($_.Name -like "* overlay") { "the $($_.Name)" } else { $_.Name } })
+        if ($names.Count -eq 0) { continue }
+        $many = $names.Count
+        if ($many -gt 4) { $names = @($names | Select-Object -First 3) + @("$($many - 3) more") }
+        [PSCustomObject]@{ Who = (Join-NameList $names); Be = $(if ($many -eq 1) { "was" } else { "were" }); When = $s[2] }
+    })
+    if ($said.Count -gt 0) {
+        "Note: $($said[0].Who) $($said[0].Be) loaded $($said[0].When)$(if ($said.Count -gt 1) { ", $($said[1].Who) $($said[1].When -replace ' earlier check$', ' earlier one')" })$tail."
+        $tail = ""
+    }
+    $new = @(foreach ($i in $c) {
+        $o = @($b | Where-Object { $_.Name -eq $i.Name -and $_.Kind -eq $i.Kind })[0]
+        if (-not $o -or -not $o.Ver -or -not $i.Ver -or $o.Ver -eq $i.Ver) { continue }
+        # Loaded doesn't mean switched on: the part for frame generation only matters when both checks had it on
+        if ($i.Kind -eq "Scaler" -and $i.Name -like "*Generation" -and -not ($Before.FrameGen -and $After.FrameGen)) { continue }
+        [PSCustomObject]@{ Name = $i.Name; Was = $o.Ver; Now = $i.Ver; First = ($i.Name -eq "DLSS"); Part = ($i.Kind -eq "Scaler" -and $i.Name -like "DLSS ?*") }
+    })
+    # The parts of DLSS usually come together: said once. DLSS stands first, it matters most.
+    $dlss = @($new | Where-Object { $_.First })[0]
+    if ($dlss) { $new = @($dlss) + @($new | Where-Object { -not $_.First -and -not ($_.Part -and $_.Was -eq $dlss.Was -and $_.Now -eq $dlss.Now) }) }
+    if ($new.Count -gt 0) {
+        $rest = @($new | Select-Object -Skip 1 -First 2 | ForEach-Object { ", $($_.Name) $($_.Was) and $($_.Now)" }) -join ""
+        "Note: $($new[0].Name) was $($new[0].Was) $Was and $($new[0].Now) $Now$rest$tail."
+    }
+}
+
+# The words under the chart of the last checks where mods or overlays came or went between two of them ("": none did)
+function Get-DpcInGameMark {
+    param([string[]]$Was, [string[]]$Is)
+    $came = @($Is | Where-Object { $_ -and $Was -notcontains $_ }); $went = @($Was | Where-Object { $_ -and $Is -notcontains $_ })
+    if ($came.Count -gt 0 -and $went.Count -gt 0) { return "other mods or overlays" }
+    $who = if ($came.Count -gt 0) { $came } else { $went }
+    if (@($who).Count -eq 0) { return "" }
+    return "$(if ($came.Count -gt 0) { 'with' } else { 'without' }) $(@($who)[0])$(if (@($who).Count -gt 1) { " and $(@($who).Count - 1) more" })"
 }
 
 # The frame times of two checks side by side. Same: both have them, for the same game. Rows: label, baseline, current,
@@ -80475,13 +83792,34 @@ function Get-DpcFrameComparison {
     if ($res.NotAlike -and $capAt -ge 0) { $notes[$capAt] = "Note: an FPS cap or VSync set the pace in both checks, so the average FPS can't show a gain." }
     # That is a real difference, so better and worse stay as they are
     if ($b.ChipName -and $c.ChipName -and [string]$b.ChipName -ne [string]$c.ChipName) { [void]$notes.Add("Note: the game ran on $($b.ChipName) $Was and on $($c.ChipName) $Now, which alone can explain a big difference.") }
+    # What only one of them had loaded, and other versions. Better and worse stay as they are: what a mod costs can be just what is measured.
+    if ($null -ne $b.InGame -and $null -ne $c.InGame) { foreach ($n in @(Get-DpcInGameNotes -Before $b -After $c -Was $Was -Now $Now)) { [void]$notes.Add($n) } }
     if ([string]$b.PresentMode -ne [string]$c.PresentMode) { [void]$notes.Add("Note: shown as $($b.PresentMode) $Was, $($c.PresentMode) $Now.") }
     # What a check doesn't have, or one from before ZeroHook kept it, is unknown and gets no note
-    if ([int]$b.ScreenHz -gt 0 -and [int]$c.ScreenHz -gt 0 -and [math]::Abs([int]$b.ScreenHz - [int]$c.ScreenHz) -gt 1) { [void]$notes.Add("Note: the screen ran at $([int]$b.ScreenHz) Hz $Was, $([int]$c.ScreenHz) Hz $Now.") }
+    $otherHz = ([int]$b.ScreenHz -gt 0 -and [int]$c.ScreenHz -gt 0 -and [math]::Abs([int]$b.ScreenHz - [int]$c.ScreenHz) -gt 1)
+    $sizes = @(foreach ($f in @($b, $c)) { if ([string]$f.ScreenSize -match '^\d{3,5}x\d{3,5}$') { [string]$f.ScreenSize } else { "" } })
+    if ($sizes[0] -and $sizes[1] -and $sizes[0] -ne $sizes[1]) {
+        [void]$notes.Add("Note: the screen ran at $($sizes[0])$(if ($otherHz) { " and $([int]$b.ScreenHz) Hz" }) $Was, $($sizes[1])$(if ($otherHz) { " and $([int]$c.ScreenHz) Hz" }) $Now, which alone can explain a big difference.")
+    } elseif ($otherHz) { [void]$notes.Add("Note: the screen ran at $([int]$b.ScreenHz) Hz $Was, $([int]$c.ScreenHz) Hz $Now.") }
     # When VSync set the pace in only one of them, the note "limited by" has said it (there is none with a cap in the other)
     $syncs = @(foreach ($f in @($b, $c)) { if ($f.PSObject.Properties['SyncInterval']) { [int]$f.SyncInterval } else { -1 } })
     $syncSaid = (-not ($bCap -and $cCap) -and ([string]$b.Limit -eq "VSYNC") -ne ([string]$c.Limit -eq "VSYNC"))
     if ($syncs[0] -ge 0 -and $syncs[1] -ge 0 -and ($syncs[0] -eq 0) -ne ($syncs[1] -eq 0) -and -not $syncSaid) { [void]$notes.Add("Note: VSync in the game was $(if ($syncs[0] -eq 0) { 'off' } else { 'on' }) $Was, $(if ($syncs[1] -eq 0) { 'off' } else { 'on' }) $Now.") }
+    # Other programs that took much more of the CPU or of the graphics card in one of the two, where that set the game's pace. Better and
+    # worse stay as they are: closing such programs can be just what somebody tries out.
+    $chip = if ([string]$b.ChipKind -eq "BuiltIn" -and [string]$c.ChipKind -eq "BuiltIn") { "chip" } else { "card" }
+    foreach ($u in @(@("OthersPct", "the CPU", @("CPU", "MIXED")), @("GpuOthersPct", "the graphics $chip", @("GPU", "GPU?", "MIXED")))) {
+        $took = @(foreach ($f in @($b, $c)) { if ($f.PSObject.Properties[$u[0]]) { [double]$f.($u[0]) } else { -1.0 } })
+        if ($took[0] -lt 0.0 -or $took[1] -lt 0.0 -or ([string]$b.Limit -notin $u[2] -and [string]$c.Limit -notin $u[2])) { continue }
+        $most = [math]::Max($took[0], $took[1]); $rest = [math]::Min($took[0], $took[1])
+        if ($most - $rest -ge 5.0 -and $most -ge 2.0 * $rest) { [void]$notes.Add([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note: other programs used {0:0}% of $($u[1]) $Was and {1:0}% $Now, which alone can explain a difference.", [object[]]@($took[0], $took[1]))) }
+    }
+    # The CPU ran much slower in one of them, where it set the pace. On battery it does so by itself, and there is a note about that.
+    $core = @(foreach ($f in @($b, $c)) { if ($f.PSObject.Properties['CpuFastestPct']) { [double]$f.CpuFastestPct } else { -1.0 } })
+    $plug = @(foreach ($sd in @($Baseline, $Current)) { foreach ($x in @($sd) + @($sd.RunSnapshots)) { if ($x -and $x.OnBattery -is [bool]) { $x.OnBattery } } })
+    if ($core[0] -gt 0.0 -and $core[1] -gt 0.0 -and 10.0 * [math]::Max($core[0], $core[1]) -ge 11.0 * [math]::Min($core[0], $core[1]) -and ([string]$b.Limit -in @("CPU", "MIXED") -or [string]$c.Limit -in @("CPU", "MIXED")) -and -not ($plug -contains $true -and $plug -contains $false)) {
+        [void]$notes.Add([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note: the CPU's fastest core ran at {0:0}% of its base speed $Was and {1:0}% $Now, which alone can explain a difference. A power plan, a power limit or heat can do that.", [object[]]@($core[0], $core[1])))
+    }
     # Few frames: the lows then rest on a handful of them (as many as are at or above the quantile, see ZhFrameAnalyzer.LowFps),
     # and under 3,000 even neighbouring stretches of one recording often differ by 10%. Several runs on both sides have
     # their own spread for that (Get-DpcRunDifference).
@@ -80787,7 +84125,7 @@ function Format-DpcFrameLogText {
     if ($Record.State -eq "Missing") { return "frames=$(if ($Record.Problem) { "the PresentMon on this PC ($($Record.Problem)) is too old" } else { "PresentMon isn't on this PC" })" }
     if ($Record.State -ne "Ok") { return "frames=not recorded ($($Record.Problem))" }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
-    $pcl = if ([double]$Record.PcLatencyMs -gt 0.0) { [string]::Format($inv, " | pc latency={0:0.0} ms", [object[]]@([double]$Record.PcLatencyMs)) } else { "" }
+    $pcl = if ([double]$Record.PcLatencyMs -gt 0.0) { [string]::Format($inv, " | pc latency={0:0.0} ms", [object[]]@([double]$Record.PcLatencyMs)) } elseif ($Record.PcLeftOut) { " | pc latency=left out" } else { "" }
     if (@($Record.Causes).Count -gt 0) { $pcl += " | causes=$(@($Record.Causes | ForEach-Object { [string]::Format($inv, '{0} {1} ({2:0} ms)', [object[]]@($_.Code, $_.Count, $_.Ms)) }) -join ', ')" }
     if ([int]$Record.ShaderCount -ge 0) { $pcl += " | shaders compiled=$($Record.ShaderCount)" }
     if ($Record.Api) { $pcl += " | $($Record.Api)" }
@@ -80978,7 +84316,7 @@ function Get-DpcMeasuredCostEntry {
 $Script:DpcHintNetType = ""
 $Script:DpcHintHasBattery = $null
 
-# What a driver is and what to try when it spikes. Graphics: it works for every frame of a game (Test-DpcSpikeCleared).
+# What a driver is and what to try when it spikes. Graphics: it works for every frame of a game.
 # NetType and HasBattery: the PC's (see above) unless given.
 function Get-DpcDriverHint {
     param([string]$DriverName, [string]$NetType = "", $HasBattery = $null)
@@ -81168,11 +84506,23 @@ function Test-DpcFramesSmooth {
     return $true
 }
 
-# Whether smooth frame times clear a spike: a graphics driver's, under 2 ms. From there on it stays a finding, because
-# audio can crackle then, whatever the frames do.
+# What a driver's longest DPC or ISR means goes by its length alone: the same for every driver, on the desktop and in a game.
+# Microsoft's guideline (DPC 100 us, ISR 25 us) is one for the makers of drivers. Its own test for smooth sound and video warns
+# from 1 ms on and calls more than 3 ms an error. Shorter ones need no look (cleared): of 623 that took 250 to 890 us, in 22
+# recordings of games, none made its frame more than 1.27 times as long as the frames beside it.
 function Test-DpcSpikeCleared {
-    param([string]$Driver, [double]$Us)
-    return ($Us -lt 2000.0 -and [bool](Get-DpcDriverHint -DriverName $Driver).Graphics)
+    param([double]$Us)
+    return ($Us -lt 1000.0)
+}
+
+# Its colour on the card, the bars, the list of spikes and the Share picture: green under 250 us, blue while it is only longer
+# than usual, amber from 1 ms on, red over 3 ms.
+function Get-DpcSpikeColor {
+    param([double]$Us)
+    if ($Us -lt 250.0) { return "#4ADE80" }
+    if (Test-DpcSpikeCleared -Us $Us) { return "#38BDF8" }
+    if ($Us -le 3000.0) { return "#FBBF24" }
+    return "#F87171"
 }
 
 # --- FPS & LATENCY CHECK: TIMER HOLDERS ---
@@ -81308,14 +84658,35 @@ function Get-DpcTimerTweakInfo {
     }
 }
 
+# Windows refused a recording ("access denied"), although ZeroHook always has administrator rights: why, in words. EA's
+# anti-cheat makes Windows do that as long as its game is open; it is named only when it runs right now. Other anti-cheats and
+# security programs can do the same, and nothing says which one it was. Short: a sentence without its full stop, for a status
+# line. More: what else there is to say. Every: nothing at all can record now.
+function Get-RecordingRefusedText {
+    param([string]$Service = "EAAntiCheatService", [string]$Program = "EAAntiCheat.GameService")
+    $runs = $false
+    $sc = $null
+    # A PowerShell that hasn't asked for a service yet doesn't know the class
+    try { Add-Type -AssemblyName System.ServiceProcess; $sc = New-Object System.ServiceProcess.ServiceController($Service); $runs = ("$($sc.Status)" -eq "Running") } catch { }
+    finally { if ($sc) { try { $sc.Dispose() } catch { } } }
+    if (-not $runs) { try { foreach ($p in [System.Diagnostics.Process]::GetProcessesByName($Program)) { $runs = $true; $p.Dispose() } } catch { } }
+    if ($runs) {
+        return [PSCustomObject]@{ Every = $true; Short = "Windows refuses every recording while EA's anti-cheat runs"
+            More = "That goes for every program that measures this way, also with administrator rights, so a game with EA's anti-cheat can't be measured. It works again when that game is closed." }
+    }
+    return [PSCustomObject]@{ Every = $false; Short = "Windows refused the recording (access denied)"; More = "ZeroHook already runs as administrator. An anti-cheat or a security program can cause that." }
+}
+
 # Section 3 text for a run that has no per-driver tables. A trace file that could not be parsed keeps the parser's
 # own error; otherwise this says what is missing, why that happens and what to do next (wrapped at 88 columns).
 function Format-DpcNoTraceMessage {
-    param($EtlResult, [bool]$HadTrace = $false, [string]$TraceUsed = "")
+    param($EtlResult, [bool]$HadTrace = $false, [string]$TraceUsed = "", [string]$Refusal = "")
     if ($EtlResult -and $EtlResult.Error) { return "   $($EtlResult.Error)" }
     $text = if ($HadTrace) {
         $toolPart = if ($TraceUsed) { " ($TraceUsed)" } else { "" }
         "Kernel trace started$toolPart but no trace file was saved, so the per-driver DPC/ISR tables are missing from this run (the timer and per-CPU sections above do not need it). Run the check again; if it happens again, restart Windows first."
+    } elseif ($Refusal) {
+        "Kernel trace did not start: $Refusal So the per-driver DPC/ISR tables are missing from this run (the timer and per-CPU sections above do not need it)."
     } else {
         "Kernel trace did not start, so the per-driver DPC/ISR tables are missing from this run (the timer and per-CPU sections above do not need it). Neither Windows' NT Kernel Logger nor the WPR fallback could be started - for example because another tracing or profiling tool is already recording (Process Explorer, Process Monitor, xperf / WPR or a Performance Monitor data collector) or an earlier trace was left running. Close such tools, or restart Windows, then run the check again."
     }
@@ -81352,8 +84723,13 @@ function Format-DpcKernelLoggerNote {
 # Returns the first BaseCount drivers (already ranked by total time) plus up to MaxExtra
 # lower-ranked drivers whose MaxUs >= SpikeThresholdUs (sorted by MaxUs descending), so a
 # rarely called driver with a big spike is never hidden from Sections 3-4 or Overview bars.
+# LongestFirst: the same drivers for bars that show each one's longest DPC or ISR, so that the bars get shorter from top to bottom.
 function Select-DpcDisplayDriverRows {
-    param($Rows, [int]$BaseCount = 10, [double]$SpikeThresholdUs = 250.0, [int]$MaxExtra = 5)
+    param($Rows, [int]$BaseCount = 10, [double]$SpikeThresholdUs = 250.0, [int]$MaxExtra = 5, [switch]$LongestFirst)
+    if ($LongestFirst) {
+        $shown = @(Select-DpcDisplayDriverRows -Rows $Rows -BaseCount $BaseCount -SpikeThresholdUs $SpikeThresholdUs -MaxExtra $MaxExtra)
+        return @($shown | Sort-Object -Property @{ Expression = { [double]$_.MaxUs }; Descending = $true }, @{ Expression = { [string]$_.Driver }; Descending = $false })
+    }
     $arr = @($Rows | Where-Object { $_ })
     if ($arr.Count -le $BaseCount) { return $arr }
     $out = [System.Collections.Generic.List[object]]::new()
@@ -81525,78 +84901,42 @@ function Format-DpcSpikePreemptSuffix {
 
 function Get-DpcTimerSeverity {
     param($TimerResult, [int]$RunCount = 1, [switch]$GameOpen)
-    $hasCount = [bool]($TimerResult -and $TimerResult.PSObject.Properties['Count'] -and [int]$TimerResult.Count -gt 0)
-    if (-not $hasCount) {
-        return [PSCustomObject]@{
-            Level         = "None"
-            IsRed         = $false
-            IsAmber       = $false
-            Brush         = "#FBBF24"
-            RedReason     = ""
-            AmberReason   = ""
-            PerRunCount   = 0.0
-            AmberOver500  = 3
-            AmberOver1000 = 3
-            RedOver1000   = 5
+    $say = {
+        param([string]$Level, [string]$Why, [double]$PerRun, [int]$Many)
+        [PSCustomObject]@{
+            Level       = $Level
+            IsRed       = ($Level -eq "Red")
+            IsAmber     = ($Level -eq "Amber")
+            IsCalm      = ($Level -eq "Calm")
+            Brush       = $(switch ($Level) { "Red" { "#F87171" } "Calm" { "#38BDF8" } "Green" { "#4ADE80" } default { "#FBBF24" } })
+            RedReason   = $(if ($Level -eq "Red") { $Why } else { "" })
+            AmberReason = $(if ($Level -eq "Amber") { $Why } else { "" })
+            PerRunCount = $PerRun
+            Many        = $Many
         }
     }
-    $runs = if ($TimerResult.PSObject.Properties['TimerRuns'] -and [int]$TimerResult.TimerRuns -gt 0) {
-        [int]$TimerResult.TimerRuns
-    } else {
-        [math]::Max(1, $RunCount)
-    }
-    $perRunCount = [double]$TimerResult.Count / [double]$runs
-    # Mild >500 us amber cutoff scales with per-run sample count (~0.0125%, min 3 -> 3 @ 15s/30s, 5 @ 60s, 10 @ 120s)
-    # so occasional harmless 0.5-0.9 ms C-state/scheduler blips do not falsely flag clean 60s/120s runs.
-    # >1000 us (>1 ms) stalls stay fixed (3 Amber / 5 Red) at every duration so real >=1 ms hitches never slip through.
-    $amberOver500  = [math]::Max(3, [int][math]::Round($perRunCount / 8000.0, [System.MidpointRounding]::AwayFromZero))
-    $amberOver1000 = 3
-    $redOver1000   = 5
-
-    $p99   = if ($TimerResult.PSObject.Properties['P99ExtraUs'])   { [double]$TimerResult.P99ExtraUs }   else { 0.0 }
-    $p999  = if ($TimerResult.PSObject.Properties['P999ExtraUs'])  { [double]$TimerResult.P999ExtraUs }  else { 0.0 }
-    $worst = if ($TimerResult.PSObject.Properties['WorstExtraUs']) { [double]$TimerResult.WorstExtraUs } else { 0.0 }
-    $o500  = if ($TimerResult.PSObject.Properties['Over500'])      { [double]$TimerResult.Over500 }      else { 0.0 }
-    $o1000 = if ($TimerResult.PSObject.Properties['Over1000'])     { [double]$TimerResult.Over1000 }     else { 0.0 }
-
-    # Reserve Red strictly for >= 1 ms timer stalls:
-    # - >= 5 stalls > 1000 us OR Worst >= 5 ms is always Red (idle or in-game).
-    # - Elevated P99 (>= 250 us) / P99.9 (>= 500 us) is Red on idle runs only when Worst >= 1 ms (or Over1000 > 0);
-    #   sub-1 ms elevated jitter (Worst < 1 ms, Over1000 = 0) and in-game load jitter without >= 5 stalls > 1 ms
-    #   demote to Amber ('P99' / 'P999') so users see calm 'Elevated jitter' instead of alarming red 'High spikes'.
-    $redReason = ""
-    $amberReason = ""
-    $has1ms = ($worst -ge 1000.0 -or $o1000 -gt 0.0)
-    if ($o1000 -ge $redOver1000)         { $redReason = "Over1000" }
-    elseif ($worst -ge 5000.0)           { $redReason = "Worst" }
-    elseif ($p99 -ge 250.0) {
-        if (-not $GameOpen -and $has1ms) { $redReason = "P99" } else { $amberReason = "P99" }
-    } elseif ($p999 -ge 500.0) {
-        if (-not $GameOpen -and $has1ms) { $redReason = "P999" } else { $amberReason = "P999" }
-    }
-
-    if (-not $redReason -and -not $amberReason) {
-        if ($o500 -ge $amberOver500)        { $amberReason = "Over500" }
-        elseif ($worst -ge 2000.0)          { $amberReason = "Worst" }
-        elseif ($o1000 -ge $amberOver1000)  { $amberReason = "Over1000" }
-    }
-
-    $isRed   = [bool]$redReason
-    $isAmber = [bool]$amberReason
-    $level   = if ($isRed) { "Red" } elseif ($isAmber) { "Amber" } else { "Green" }
-    $brush   = if ($isRed) { "#F87171" } elseif ($isAmber) { "#FBBF24" } else { "#4ADE80" }
-    return [PSCustomObject]@{
-        Level         = $level
-        IsRed         = $isRed
-        IsAmber       = $isAmber
-        Brush         = $brush
-        RedReason     = $redReason
-        AmberReason   = $amberReason
-        PerRunCount   = $perRunCount
-        AmberOver500  = $amberOver500
-        AmberOver1000 = $amberOver1000
-        RedOver1000   = $redOver1000
-    }
+    if (-not ($TimerResult -and $TimerResult.PSObject.Properties['Count'] -and [int]$TimerResult.Count -gt 0)) { return (& $say "None" "" 0.0 5) }
+    $runs = if ($TimerResult.PSObject.Properties['TimerRuns'] -and [int]$TimerResult.TimerRuns -gt 0) { [int]$TimerResult.TimerRuns } else { [math]::Max(1, $RunCount) }
+    $perRun = [double]$TimerResult.Count / [double]$runs
+    # 5 in a minute, in proportion for shorter and longer checks, and never a single one
+    # (a check from before 1.5.0 doesn't know its seconds: about 660 waits in each)
+    $sec = if ([double]$TimerResult.Seconds -gt 0.0) { [double]$TimerResult.Seconds } else { $perRun / 660.0 }
+    $many = [math]::Max(2, [int][math]::Round($sec / 12.0, [System.MidpointRounding]::AwayFromZero))
+    $p99 = [double]$TimerResult.P99ExtraUs; $worst = [double]$TimerResult.WorstExtraUs
+    # With Windows' slow clock only the delays of 1 ms and more count
+    if ($p99 -lt 1000.0 -and (Test-DpcTimerCoarse $TimerResult)) { $p99 = 0.0 }
+    # The longer a delay, the fewer it takes. Under 1 ms nobody hears or sees one, and games' own waits allow for 1 to 2 ms: they
+    # wake up early and use up the rest. On the desktop the 99% value mostly shows how deeply the CPU sleeps between two ticks, by
+    # the makers' figures up to 0.3 ms on desktop PCs and 1 ms on laptops, so it says nothing about a game. One single delay of
+    # 1 to 3 ms is common: a magazine's tests of 506 laptops (LatencyMon, under load) had their longest at 1.4 ms in the middle,
+    # and one of five at 3 ms or more.
+    if ([double]$TimerResult.Over2000 -ge $many) { return (& $say "Red" "Over2000" $perRun $many) }
+    if ($worst -ge 5000.0) { return (& $say "Red" "Worst" $perRun $many) }
+    if ($worst -ge 3000.0) { return (& $say "Amber" "Worst" $perRun $many) }
+    if ($GameOpen -and [double]$TimerResult.Over1000 -ge $many) { return (& $say "Amber" "Over1000" $perRun $many) }
+    if ($p99 -ge 1100.0) { return (& $say "Amber" "P99" $perRun $many) }
+    if ($p99 -ge 250.0 -or $worst -ge 1000.0) { return (& $say "Calm" "" $perRun $many) }
+    return (& $say "Green" "" $perRun $many)
 }
 
 # Several runs' drivers with long DPCs or ISRs at a fixed interval (ZhEtlParseResult.Rhythms): only those that most of the
@@ -81632,17 +84972,21 @@ function Merge-DpcRhythms {
 }
 
 # The summary's note about a driver whose long DPCs or ISRs come at a fixed interval, the one with the longest: "" when all of
-# them stayed under 500 us (over several runs: on average), half of the report's red line. GameSmooth: a game without stutters clears its graphics drivers.
+# them stayed under 1 ms (over several runs: on average), which is too short to notice.
 # HeldUp: the longest DPC (us) of each driver whose DPCs were only long because an interrupt ran inside them, so not its own.
+# FrameNotes: the notes about the frame times that stand above it. When one of them tells the same pace of the stutters, and what
+# to do about it (Get-DpcStutterRhythmNote), this one only adds the driver.
 function Format-DpcRhythmNote {
-    param($EtlResult, [switch]$GameSmooth, $HeldUp = $null)
-    foreach ($r in @($EtlResult.Rhythms | Where-Object { $_ -and [double]$(if ($_.PSObject.Properties['UsualMaxUs']) { $_.UsualMaxUs } else { $_.MaxUs }) -ge 500.0 } | Sort-Object -Property @{ Expression = { [double]$_.MaxUs }; Descending = $true })) {
-        if ($GameSmooth -and (Test-DpcSpikeCleared -Driver $r.Driver -Us ([double]$r.MaxUs))) { continue }
+    param($EtlResult, $HeldUp = $null, [string[]]$FrameNotes = @())
+    $told = 0.0
+    foreach ($n in $FrameNotes) { if ($n -match '^Note \(Stutter rhythm\): .*? came about every ([0-9.]+) s\.') { $told = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture) } }
+    foreach ($r in @($EtlResult.Rhythms | Where-Object { $_ -and -not (Test-DpcSpikeCleared -Us ([double]$(if ($_.PSObject.Properties['UsualMaxUs']) { $_.UsualMaxUs } else { $_.MaxUs }))) } | Sort-Object -Property @{ Expression = { [double]$_.MaxUs }; Descending = $true })) {
         if ($HeldUp -and [string]$r.Kind -eq "DPC" -and $HeldUp.ContainsKey([string]$r.Driver) -and [double]$r.MaxUs -le ([double]$HeldUp[[string]$r.Driver] + 1.0)) { continue }
         $every = [double]$r.EverySec
         $who = if ([string]$r.Driver -eq "unknown") { "a driver that the trace has no name for" } else { [string]$r.Driver }
         $in = if ($r.PSObject.Properties['Runs'] -and [int]$r.Runs -gt 1) { " in $([int]$r.Runs) runs" } else { "" }
-        return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (Fixed rhythm): {0} had a long {1} about every $(if ($every -lt 0.995) { '{2:0.00}' } else { '{2:0.0}' }) s ({3} times{4}, up to {5}). Something asks for it on a timer, often a hardware monitor, RGB or fan control app, or the driver itself. Close such apps one at a time and check again.", [object[]]@($who, $r.Kind, $every, [int]$r.Count, $in, (Format-DpcSpikeLength ([double]$r.MaxUs))))
+        $after = if ($told -gt 0.0 -and [math]::Abs($every - $told) -le 0.1 * $told) { ", at the same pace as the stutters." } else { ". Something asks for it on a timer, often a hardware monitor, RGB or fan control app, or the driver itself. Close such apps one at a time and check again." }
+        return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (Fixed rhythm): {0} had a long {1} about every $(if ($every -lt 0.995) { '{2:0.00}' } else { '{2:0.0}' }) s ({3} times{4}, up to {5}){6}", [object[]]@($who, $r.Kind, $every, [int]$r.Count, $in, (Format-DpcSpikeLength ([double]$r.MaxUs)), $after))
     }
     return ""
 }
@@ -81709,7 +85053,7 @@ function Format-DpcDiagnosisSummary {
         $notes = @(@($gameNotes) + @($batNote) + @($More.WatchNotes) + @($defNote) | Where-Object { $_ })
         $told = New-Object 'System.Collections.Generic.HashSet[string]'
         # "": all the others, in their own order
-        foreach ($tag in @("Frame times", "On battery", "Built-in graphics", "CPU speed", "Stutter", "USB drop-out", "Windows Defender", "")) {
+        foreach ($tag in @("Frame times", "On battery", "Built-in graphics", "CPU speed", "Stutter", "Video memory", "USB drop-out", "Windows Defender", "")) {
             foreach ($n in $notes) { if ((-not $tag -or $n -like "Note ($tag*") -and $told.Add($n)) { & $addWrapped "   " "     " $n } }
         }
         foreach ($n in $about) { & $addWrapped "   " "     " $n }
@@ -81718,10 +85062,11 @@ function Format-DpcDiagnosisSummary {
         foreach ($n in $about.ToArray() + @($More.WatchNotes) + @($batNote)) { if ($n) { & $addWrapped "   " "     " $n } }
     }
 
-    # Align driver threshold with the top WORST DRIVER card (>= 250 us amber, >= 1000 us red). Cleared: graphics drivers
-    # over it in a game without stutters (GameSmooth: Test-DpcFramesSmooth), for a note of their own.
+    # The drivers to look at, as on the card (Get-DpcSpikeColor): from 1 ms on. Cleared: the ones over 250 us below that, for
+    # a note of their own.
     $culprits = [System.Collections.Generic.List[object]]::new()
     $cleared = [System.Collections.Generic.List[object]]::new()
+    $anyLong = $false
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $worstDr = $null
     $totalDrOver500 = 0.0
@@ -81736,7 +85081,8 @@ function Format-DpcDiagnosisSummary {
             $pUs = [double]$Sp.PreemptedIsrUs
             $exUs = if ($Sp.PSObject.Properties['ExclusiveUs']) { [double]$Sp.ExclusiveUs } else { [math]::Max(0.0, $tot - $pUs) }
             $pBy = if ($Sp.PSObject.Properties['PreemptedByDriver']) { [string]$Sp.PreemptedByDriver } else { "" }
-            return ($tot -gt 0.0 -and $pUs -ge ($tot * 0.50) -and $exUs -lt 250.0 -and -not [string]::IsNullOrWhiteSpace($pBy) -and $pBy -ine "unknown")
+            # Under 1 ms it needs no look anyway and is in the note about long pauses, like any other
+            return (-not (Test-DpcSpikeCleared -Us $tot) -and $pUs -ge ($tot * 0.50) -and (Test-DpcSpikeCleared -Us $exUs) -and -not [string]::IsNullOrWhiteSpace($pBy) -and $pBy -ine "unknown" -and $pBy -ine [string]$Sp.Driver)
         }
         # Several runs have their spikes in SeriesTopSpikes, and none in WorstSpikes
         $isSeries = ($EtlResult.PSObject.Properties['SeriesTopSpikes'] -and @($EtlResult.SeriesTopSpikes).Count -gt 0)
@@ -81753,7 +85099,7 @@ function Format-DpcDiagnosisSummary {
         # An average over several runs can also come from a run in which the driver was slow by itself: then it stays listed
         if ($isSeries) {
             foreach ($sp0 in $prePool) {
-                if ($sp0 -and [string]$sp0.Kind -eq "DPC" -and [double]$sp0.Us -ge 250.0 -and -not (& $isPreemptedOnlySpike $sp0)) { [void]$preemptedOnlyDpc.Remove([string]$sp0.Driver) }
+                if ($sp0 -and [string]$sp0.Kind -eq "DPC" -and -not (Test-DpcSpikeCleared -Us ([double]$sp0.Us)) -and -not (& $isPreemptedOnlySpike $sp0)) { [void]$preemptedOnlyDpc.Remove([string]$sp0.Driver) }
             }
         }
         foreach ($dr in @($EtlResult.TopDpc)) {
@@ -81794,26 +85140,56 @@ function Format-DpcDiagnosisSummary {
         }
         foreach ($c in @($cand | Sort-Object MaxUs -Descending)) {
             if ($seen.Add($c.Driver)) {
-                if ($GameSmooth -and (Test-DpcSpikeCleared -Driver $c.Driver -Us $c.MaxUs)) { [void]$cleared.Add($c); continue }
+                if (Test-DpcSpikeCleared -Us $c.MaxUs) {
+                    $anyLong = $true
+                    # Not one that a note about single runs sends to
+                    if (@($SeriesNotes | Where-Object { "$_".Contains("from $($c.Driver)") }).Count -eq 0) { [void]$cleared.Add($c) }
+                    continue
+                }
                 [void]$culprits.Add($c)
                 if ($culprits.Count -ge 5) { break }
             }
         }
     }
 
-    # Align timer jitter checks with the top TIMER JITTER card via Get-DpcTimerSeverity (GC samples excluded by ZhDpcTimer):
-    # Red: Over1000 >= 5 OR Worst >= 5 ms OR (idle P99 >= 250 us / P99.9 >= 500 us with Worst >= 1 ms / Over1000 > 0)
-    # Amber: sub-1 ms P99/P99.9 elevated jitter, in-game P99/P99.9 jitter (< 5 >1000 us), Over500 >= AmberOver500, Worst >= 2 ms, or Over1000 >= 3
+    # The same verdict as on the card (Get-DpcTimerSeverity; GC samples excluded by ZhDpcTimer)
     # Several runs: their averages per run, so these keep their decimal
-    $tOver500  = if ($TimerResult -and $TimerResult.PSObject.Properties['Over500'])  { [double]$TimerResult.Over500 }  else { 0 }
     $tOver1000 = if ($TimerResult -and $TimerResult.PSObject.Properties['Over1000']) { [double]$TimerResult.Over1000 } else { 0 }
     $tP999     = if ($TimerResult -and $TimerResult.PSObject.Properties['P999ExtraUs']) { [double]$TimerResult.P999ExtraUs } else { 0.0 }
     $tSev      = Get-DpcTimerSeverity -TimerResult $TimerResult -RunCount $RunCount -GameOpen:([bool]$gamesText)
+    $slowClock = Test-DpcTimerCoarse $TimerResult
     $timerHigh  = $tSev.IsRed
     $timerMinor = $tSev.IsAmber
-    $timerElevated = $timerHigh -or ($timerMinor -and $tSev.AmberReason -in @("P99", "P999"))
+    $timerElevated = $timerHigh -or ($timerMinor -and $tSev.AmberReason -eq "P99")
+    $busy = Get-DpcBusiestCpu $CpuRows
+    $busyHigh = [bool]($busy -and (Get-DpcCpuTimeColor -Pct ([double]$busy.TimePct) -Usual:([bool]$gamesText -or [bool]$More.BusyIsPinned)) -ne "#4ADE80")
+    # The driver that did at least half of that CPU's drivers' work, its DPCs and ISRs together
+    $byWho = ""
+    if ($busyHigh) {
+        $onIt = @{}; $allUs = 0.0
+        if ($EtlResult -and $EtlResult.Ok) {
+            foreach ($dr in @($EtlResult.TopDpc) + @($EtlResult.TopIsr)) {
+                if (-not $dr) { continue }
+                $share = [regex]::Match([string]$dr.TopCpus, "\bCPU$([int]$busy.Cpu):(\d+)%")
+                $us = if ($dr.CpuUs) { [double]$dr.CpuUs[[int]$busy.Cpu] } elseif ($share.Success) { [double]$dr.TotalUs * [int]$share.Groups[1].Value / 100.0 } else { 0.0 }
+                if ($us -gt 0.0) { $onIt[[string]$dr.Driver] = [double]$onIt[[string]$dr.Driver] + $us; $allUs += $us }
+            }
+        }
+        foreach ($k in $onIt.Keys) { if ([double]$onIt[$k] * 2.0 -ge $allUs -and $allUs -gt 0.0 -and $k -ne "unknown") { $byWho = $k } }
+    }
 
     $appendTimerTweakNotes = {
+        # One CPU that is busy with drivers' work: on the card in the same colour (Get-DpcCpuTimeColor)
+        if ($busyHigh) {
+            & $addWrapped "   " "     " "Note (Busy CPU): CPU $([int]$busy.Cpu) spent $(Format-DpcCpuTimePct $busy.TimePct) of its time on drivers' work (DPCs and interrupts)$(if ($byWho) { ", most of it for $byWho ($([string](Get-DpcDriverHint -DriverName $byWho).Label))" }). Nothing else can run there meanwhile, and $(if ($gamesText) { 'even in' } else { 'without' }) a game that is a lot. $(if (-not $byWho) { 'Update your graphics, network and chipset drivers first.' } elseif (@($culprits | Where-Object { $_.Driver -ieq $byWho }).Count -gt 0) { "See the tip for $byWho." } else { [string](Get-DpcDriverHint -DriverName $byWho).Tip })"
+        }
+        # Not beside a note that calls the timer of single runs a real problem
+        if ($tSev.IsCalm -and @($SeriesNotes | Where-Object { "$_" -like "*timer delay*" }).Count -eq 0) {
+            $single = ([double]$TimerResult.WorstExtraUs -ge 1000.0)
+            $lead = if ($single) { "Single delays of 1 to 3 ms are common" } else { "That is too short to notice" }
+            $why = if ($gamesText) { "a game keeps the CPU busy" } else { "on the desktop $(if ($single) { 'they mostly show' } else { 'it mostly shows' }) how deeply the CPU sleeps, above all on laptops" }
+            & $addWrapped "   " "     " ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (Timer): Windows' timer came up to {0:0.00} ms late (99% within {1:0} us). $lead, and $why, so there is nothing to fix.", [object[]]@(([double]$TimerResult.WorstExtraUs / 1000.0), [double]$TimerResult.P99ExtraUs)))
+        }
         $tResMs = if ($TimerResult -and $TimerResult.Count -gt 0 -and $TimerResult.PSObject.Properties['TimerResMs']) { [double]$TimerResult.TimerResMs } else { 0.0 }
         $sub1ms = ($tResMs -gt 0.0 -and $tResMs -lt 0.9)
         $globalOn = [bool]($TimerTweakInfo -and $TimerTweakInfo.PSObject.Properties['GlobalOverride'] -and $TimerTweakInfo.GlobalOverride)
@@ -81842,7 +85218,7 @@ function Format-DpcDiagnosisSummary {
                 $msg = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (System timer resolution): {0:0.000} ms {1} - {2} the system timer below 1 ms{3}. On Windows 10 2004+ / Windows 11, games already request the timer they need per-process; forcing sub-1 ms system-wide keeps clock interrupts firing ~2,000 times/sec and can hurt latency. Try disabling it{4} and re-running this check.", [object[]]@($tResMs, $atWhat, $who, $globPart, $remPart))
             } else {
                 # Drivers with long DPCs or ISRs are listed above it then
-                $latWord = if ($culprits.Count -gt 0) { "The timer itself" } elseif ($gamesText) { "Your latency" } else { "Your idle latency" }
+                $latWord = if ($culprits.Count -gt 0 -or $mixedLine) { "The timer itself" } elseif ($gamesText) { "Your latency" } else { "Your idle latency" }
                 $msg = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (System timer resolution): {0:0.000} ms {1} - {2} the system timer below 1 ms{3}. {4} looks clean here, though Windows 10 2004+ / Windows 11 already lets games request their own timer per-process; if you see in-game stutters, try testing with default Windows timer resolution.", [object[]]@($tResMs, $atWhat, $who, $globPart, $latWord))
             }
             & $addWrapped "   " "     " $msg
@@ -81874,23 +85250,26 @@ function Format-DpcDiagnosisSummary {
         }
     }
 
-    # The first DPC over 250 us that is long mostly because interrupts held it up: it gets a note of its own (Nested ISR),
+    # The first DPC from 1 ms on that is long mostly because interrupts held it up: it gets a note of its own (Nested ISR),
     # and the clean line names it
     $preSpike = $null
     if ($EtlResult -and $EtlResult.Ok) {
-        foreach ($sp in $prePool) {
-            if (-not $sp -or [string]$sp.Kind -ne "DPC") { continue }
-            if (-not $sp.PSObject.Properties['PreemptedIsrUs']) { continue }
-            $pUs = [double]$sp.PreemptedIsrUs
-            $totUs = [double]$sp.Us
-            if ($totUs -ge 250.0 -and $pUs -ge 50.0 -and $pUs -ge ($totUs * 0.50)) {
-                if ($GameSmooth -and (Test-DpcSpikeCleared -Driver $sp.Driver -Us $totUs) -and (Test-DpcSpikeCleared -Driver $sp.PreemptedByDriver -Us $pUs)) { continue }
-                $preSpike = $sp
-                break
-            }
-        }
+        $heldUp = @($prePool | Where-Object { $_ -and [string]$_.Kind -eq "DPC" -and -not (Test-DpcSpikeCleared -Us ([double]$_.Us)) -and [double]$_.PreemptedIsrUs -ge 0.5 * [double]$_.Us })
+        # Before one that is a finding of its own anyway (held up by its own driver's interrupt, or long without them too)
+        $preSpike = @(@($heldUp | Where-Object { & $isPreemptedOnlySpike $_ }) + $heldUp)[0]
     }
+    # Both the graphics card's, with a game open: part of drawing it, so there is nothing to look up
+    $preBy = if ($preSpike) { [string]$preSpike.PreemptedByDriver } else { "" }
+    $preDraws = ($gamesText -and $preBy -and [double]$preSpike.Us -le 3000.0 -and [bool](Get-DpcDriverHint -DriverName $preSpike.Driver).Graphics -and [bool](Get-DpcDriverHint -DriverName $preBy).Graphics)
     $preApart = if ($preSpike) { ", apart from a long DPC that interrupts held up (Nested ISR, below)" } else { "" }
+    # Several runs, each with a long pause, but not of the same driver (or once a DPC of it and once an interrupt): no driver's own average
+    # is too long then, and the card and the verdict go by the average of the runs' longest ones. Not when other drivers' interrupts held
+    # those up (Nested ISR). The overview takes the colour from the first words.
+    $mixedLine = ""
+    if ($RunCount -gt 1 -and $culprits.Count -eq 0 -and $EtlResult -and $EtlResult.Ok -and -not (Test-DpcSpikeCleared -Us ([double]$EtlResult.LongestOwnUs)) -and -not (Test-DpcSpikeCleared -Us ([double]$EtlResult.LongestAvgUs))) {
+        $mixedWho = if ($EtlResult.LongestOf) { "all of them from $($EtlResult.LongestOf)" } else { "though not always the same driver's" }
+        $mixedLine = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Driver pauses {0}: the longest of each run took {1:0.00} ms on average, {2}.{3}", [object[]]@($(if ([double]$EtlResult.LongestAvgUs -gt 3000.0) { "too long" } else { "worth checking" }), ([double]$EtlResult.LongestAvgUs / 1000.0), $mixedWho, $(if ($GameSmooth) { " No frame stuttered, so they did no harm here." } else { "" })))
+    }
 
     $appendTraceAccuracyNotes = {
         if (-not $EtlResult -or -not $EtlResult.Ok) { return }
@@ -81901,7 +85280,9 @@ function Format-DpcDiagnosisSummary {
             if ($evLost -gt 0) { [void]$dParts.Add("$evLost event$(if ($evLost -ne 1) { 's' })") }
             if ($bufLost -gt 0) { [void]$dParts.Add("$bufLost buffer$(if ($bufLost -ne 1) { 's' })") }
             $dropTxt = $dParts -join " and "
-            & $addWrapped "   " "     " "Note (Trace drops): Windows' kernel trace dropped $dropTxt under load, so some driver spikes during this check may be missing from sections 3-5. Close heavy background apps or run a shorter 15-30 s check for a complete capture."
+            # What was behind a stutter comes from the same recording
+            $dropToo = if (@($FrameNotes | Where-Object { $_ -match '^Note \(Stutter' }).Count -gt 0) { ", and what was behind a stutter may be missing too" } else { "" }
+            & $addWrapped "   " "     " "Note (Trace drops): Windows' kernel trace dropped $dropTxt under load, so some driver spikes during this check may be missing from sections 3-5$dropToo. Close heavy background apps or run a shorter 15-30 s check for a complete capture."
         }
         $skip1s = if ($EtlResult.PSObject.Properties['SkippedOver1s']) { [int]$EtlResult.SkippedOver1s } else { 0 }
         if ($skip1s -gt 0) {
@@ -81912,19 +85293,19 @@ function Format-DpcDiagnosisSummary {
             $pEx = if ($preSpike.PSObject.Properties['ExclusiveUs']) { [double]$preSpike.ExclusiveUs } else { [math]::Max(0.0, ([double]$preSpike.Us - [double]$preSpike.PreemptedIsrUs)) }
             $pBy = if ($preSpike.PSObject.Properties['PreemptedByDriver']) { [string]$preSpike.PreemptedByDriver } else { "" }
             $pByLbl = if (-not $pBy -or $pBy -eq "unknown") { "a hardware ISR" } elseif ($pBy -ieq [string]$preSpike.Driver) { "its own ISR" } else { "$pBy's ISR" }
-            # Both the graphics card's, with a game open: part of drawing it, so there is nothing to look up
-            $pDraws = ($gamesText -and $pBy -and (Test-DpcSpikeCleared -Driver $preSpike.Driver -Us ([double]$preSpike.Us)) -and (Test-DpcSpikeCleared -Driver $pBy -Us ([double]$preSpike.PreemptedIsrUs)))
-            $pCheck = if ($pDraws) { "both are your graphics card's work for the game" } elseif ($pBy -and $pBy -ne "unknown") { "check $pBy first" } else { "check section 4's ISR drivers first" }
+            $pCheck = if ($pBy -ine "unknown" -and $pBy -ieq [string]$preSpike.Driver) { "both are its own work" } elseif ($preDraws) { "both are your graphics card's work for the game" } elseif ($pBy -and $pBy -ne "unknown") { "check $pBy first" } else { "check section 4's ISR drivers first" }
             & $addWrapped "   " "     " ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Note (Nested ISR): {0}'s {1:0.0} us DPC spike included {2:0.0} us while preempted by {3} on CPU {4} (its own DPC work was {5:0.0} us) - {6}.", [object[]]@($preSpike.Driver, [double]$preSpike.Us, [double]$preSpike.PreemptedIsrUs, $pByLbl, [int]$preSpike.Cpu, $pEx, $pCheck)))
         }
     }
 
-    # The overview clears them too when it sees this note (ConvertFrom-DpcReportText: GameSmooth)
     $appendClearedNote = {
-        if ($cleared.Count -eq 0) { return }
-        $clTxt = @(foreach ($c in $cleared) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0.0} us {2})", [object[]]@($c.Driver, $c.MaxUs, $c.Kind)) })
+        # The one whose interrupt held up a long DPC is named for that (Nested ISR), and the one behind a busy CPU too
+        $toFix = @($cleared | Where-Object { (-not $preBy -or $preDraws -or $_.Driver -ine $preBy) -and (-not $byWho -or $_.Driver -ine $byWho) })
+        if ($toFix.Count -eq 0) { return }
+        $clTxt = @(foreach ($c in @($toFix | Select-Object -First 3)) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0.0} us {2})", [object[]]@($c.Driver, $c.MaxUs, $c.Kind)) })
+        if ($toFix.Count -gt 3) { $clTxt += "$($toFix.Count - 3) more" }
         $clTxt = if ($clTxt.Count -gt 1) { "$($clTxt[0..($clTxt.Count - 2)] -join ', ') and $($clTxt[-1])" } else { $clTxt[0] }
-        & $addWrapped "   " "     " "Note (Graphics driver): $clTxt ran long at times. That belongs to drawing the game, and no frame stuttered, so there is nothing to fix. It would matter with stutters or, from about 2 ms, with audio crackles."
+        & $addWrapped "   " "     " "Note (Long pauses): $clTxt took longer than usual. Under 1 ms that is too short to hear or to make a game stutter, so there is nothing to fix."
     }
 
     if ($culprits.Count -eq 0 -and -not $timerHigh -and -not $timerMinor) {
@@ -81936,16 +85317,22 @@ function Format-DpcDiagnosisSummary {
             } else {
                 "no $(if ($preSpike) { 'other ' })driver spikes >= 250 us"
             }
-            $tNote = if ($TimerResult -and $TimerResult.Count -gt 0) {
+            # Nothing about a 99% that only counts as green because Windows' clock was slow
+            $tNote = if ($TimerResult -and $TimerResult.Count -gt 0 -and -not $tSev.IsCalm -and [double]$TimerResult.P99ExtraUs -lt 250.0) {
                 " and timer jitter is low (P99 = $([math]::Round([double]$TimerResult.P99ExtraUs, 1)) us)"
             } else { "" }
             $cleanWhat = if ($RunCount -gt 1) { if ($gamesText) { "Clean runs with $gamesText open" } else { "Clean idle runs" } } elseif ($gamesText) { "Clean run with $gamesText open" } else { "Clean idle run" }
             # Next to a note about stutters, only the drivers and the timer are clean
             if (@($gameNotes -like "Note (Stutter*").Count -gt 0) { $cleanWhat = "Drivers look healthy$(if ($gamesText) { " with $gamesText open" })" }
+            # Nor is a check clean in which one CPU had a lot of drivers' work (Busy CPU)
+            if ($busyHigh) { $cleanWhat = "Driver pauses$(if ($TimerResult -and $TimerResult.Count -gt 0) { ' and timer' }) look fine$(if ($gamesText) { " with $gamesText open" })" }
             # The overview's "No stutters" badge comes from these words (ConvertFrom-DpcReportText)
             if ($GameSmooth) { $cleanWhat += " and no stutters" }
             $cleanWhat += $preApart
-            if ($cleared.Count -gt 0) {
+            if ($mixedLine) {
+                & $addWrapped "   " "     " $mixedLine
+                & $appendClearedNote
+            } elseif ($anyLong) {
                 & $addWrapped "   " "     " "$cleanWhat$($tNote -replace '^ and', ':')."
                 & $appendClearedNote
             } else {
@@ -81959,7 +85346,7 @@ function Format-DpcDiagnosisSummary {
             & $addWrapped "   " "     " "Timer wake-up sampler and per-driver kernel trace were unavailable on this run."
         }
         if ($EtlResult -and $EtlResult.PSObject.Properties['Rhythms'] -and @($EtlResult.Rhythms | Where-Object { $_ }).Count -gt 0) {
-            foreach ($rn in @(Format-DpcRhythmNote -EtlResult $EtlResult -GameSmooth:$GameSmooth -HeldUp $preemptedOnlyDpc)) { if ($rn) { & $addWrapped "   " "     " $rn } }
+            foreach ($rn in @(Format-DpcRhythmNote -EtlResult $EtlResult -HeldUp $preemptedOnlyDpc -FrameNotes $gameNotes)) { if ($rn) { & $addWrapped "   " "     " $rn } }
         }
         foreach ($sn in @($SeriesNotes)) { if ($sn) { & $addWrapped "   " "     " $sn } }
         & $appendTraceAccuracyNotes
@@ -81971,7 +85358,7 @@ function Format-DpcDiagnosisSummary {
         return ($out -join "`r`n")
     }
 
-    if ($culprits.Count -eq 0 -and $cleared.Count -eq 0 -and $EtlResult -and $EtlResult.Ok) {
+    if ($culprits.Count -eq 0 -and -not $anyLong -and -not $mixedLine -and $EtlResult -and $EtlResult.Ok) {
         $drNote = if ($preSpike -and $worstDr) {
             "the worst other spike was $($worstDr.Driver) ($([math]::Round($worstDr.MaxUs, 1)) us $($worstDr.Kind))"
         } elseif ($worstDr) {
@@ -81987,47 +85374,28 @@ function Format-DpcDiagnosisSummary {
         $hvciOnHere = [bool]($vbsAvHere -and $VbsInfo.PSObject.Properties['HvciRunning'] -and [bool]$VbsInfo.HvciRunning)
         $vbsOnHere  = [bool]($vbsAvHere -and ($hvciOnHere -or ($VbsInfo.PSObject.Properties['VbsRunning'] -and [bool]$VbsInfo.VbsRunning)))
         $vbsTagHere = if ($hvciOnHere) { "VBS / Memory integrity (HVCI)" } else { "VBS" }
-        # Without a parsed kernel trace there are no driver lines below, so do not point at them.
-        if (-not $timerHigh -and $gamesText) {
-            $vbsGamePart = if ($vbsOnHere) { " and $vbsTagHere on" } else { "" }
-            $tTail = if ($EtlResult -and $EtlResult.Ok) {
-                "normal under load with $gamesText open$vbsGamePart; check any drivers below or close $gThe for an idle reading."
-            } else {
-                "normal under load with $gamesText open$vbsGamePart; close $gThe for an idle reading (per-driver kernel trace was unavailable, see section 3)."
-            }
-        } else {
-            $vbsHint = if ($vbsOnHere) { " ($vbsTagHere is on, which can add wake-up and ISR jitter)" } else { "" }
-            $tTail = if ($EtlResult -and $EtlResult.Ok) {
-                "close background apps or check power plan and any drivers below$vbsHint."
-            } elseif ($RunCount -gt 1) {
-                "close background apps and check your power plan$vbsHint. The per-driver kernel trace was unavailable on these runs (see section 3), so no driver can be named - run the check again once the trace works."
-            } else {
-                "close background apps and check your power plan$vbsHint. The per-driver kernel trace was unavailable on this run (see section 3), so no driver can be named - run the check again once the trace works."
-            }
-        }
-        $tMsg = ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Timer jitter elevated (P99 = {0:0.0} us, Worst = {1:0.00} ms) - ", [object[]]@([double]$TimerResult.P99ExtraUs, ([double]$TimerResult.WorstExtraUs / 1000.0)))) + $tTail
+        $vbsHint = if ($vbsOnHere) { " ($vbsTagHere is on, which can add wake-up and ISR jitter)" } else { "" }
+        $tDo = if (-not $timerHigh -and $gamesText) { "likely $gamesText, open during the check: close $gThe for an idle reading" } else { "close background apps and check your power plan" }
+        # Only when there are drivers below
+        if ($culprits.Count -gt 0) { $tDo += ", and check the drivers below" }
+        $tTail = "$tDo$vbsHint."
+        if (-not ($EtlResult -and $EtlResult.Ok)) { $tTail += " The per-driver kernel trace was unavailable on $(if ($RunCount -gt 1) { 'these runs' } else { 'this run' }) (see section 3), so no driver can be named - run the check again once the trace works." }
+        # The overview takes the colour from the first words (ConvertFrom-DpcReportText)
+        $tMsg = ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "$(if ($timerHigh) { 'Timer delays too long' } else { 'Timer delays worth checking' }) (99% = {0:0.0} us, worst = {1:0.00} ms$(if ($tSev.RedReason -eq "Over2000") { ", {2:0.#}$(if ($RunCount -gt 1) { ' per run' }) over 2 ms" })) - ", [object[]]@([double]$TimerResult.P99ExtraUs, ([double]$TimerResult.WorstExtraUs / 1000.0), [double]$TimerResult.Over2000))) + $tTail
         & $addWrapped "   " "     " $tMsg
     } elseif ($timerMinor) {
         $jCause = if ($gamesText) { "likely $gamesText, open during the check." } else { "usually an open background app or browser during the check." }
-        if ($tSev.AmberReason -eq "Over1000") {
-            $wWord = if ($tOver1000 -eq 1) { "wake-up" } else { "wake-ups" }
-            if ($RunCount -gt 1) { $wWord += " per run" }
-            $tMsg = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Minor timer jitter: {0} {1} > 1000 us (worst {2:0.00} ms), while 99% latency is low ({3:0.0} us) - {4}", [object[]]@($tOver1000, $wWord, ([double]$TimerResult.WorstExtraUs / 1000.0), [double]$TimerResult.P99ExtraUs, $jCause))
-        } elseif ($tOver500 -gt 0) {
-            $wWord = if ($tOver500 -eq 1) { "wake-up" } else { "wake-ups" }
-            if ($RunCount -gt 1) { $wWord += " per run" }
-            $tMsg = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Minor timer jitter: {0} {1} > 500 us (worst {2:0.00} ms), while 99% latency is low ({3:0.0} us) - {4}", [object[]]@($tOver500, $wWord, ([double]$TimerResult.WorstExtraUs / 1000.0), [double]$TimerResult.P99ExtraUs, $jCause))
-        } else {
-            $tMsg = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Minor timer jitter: isolated wake-up spike ({0:0.00} ms), while 99% latency is low ({1:0.0} us) - {2}", [object[]]@(([double]$TimerResult.WorstExtraUs / 1000.0), [double]$TimerResult.P99ExtraUs, $jCause))
-        }
+        $tWhat = if ($tSev.AmberReason -eq "Over1000") { "{0:0.#}$(if ($RunCount -gt 1) { ' per run' }) over 1 ms, the longest {1:0.00} ms" } else { "the longest {1:0.00} ms" }
+        $tMsg = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "Timer delays worth checking: $tWhat (99% = {2:0.0} us) - {3}", [object[]]@($tOver1000, ([double]$TimerResult.WorstExtraUs / 1000.0), [double]$TimerResult.P99ExtraUs, $jCause))
         & $addWrapped "   " "     " $tMsg
     }
 
+    if ($mixedLine) { & $addWrapped "   " "     " $mixedLine }
     foreach ($c in $culprits) {
         $hint = Get-DpcDriverHint -DriverName $c.Driver
-        $sev = if ($c.MaxUs -ge 1000.0) { "high >= 1000 us" } else { "elevated >= 250 us" }
+        $sev = if ($c.MaxUs -gt 3000.0) { "over 3 ms: too long" } else { "1 to 3 ms: worth checking" }
         & $addWrapped "   - " "       " ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0.0} us {2}, {3}): {4}", [object[]]@($c.Driver, $c.MaxUs, $c.Kind, $sev, $hint.Label)))
-        & $addWrapped "       " "       " $hint.Tip
+        & $addWrapped "       " "       " "$($hint.Tip)$(if ($GameSmooth) { ' No frame stuttered in this check, so it did no harm here.' })"
     }
     & $appendClearedNote
 
@@ -82043,7 +85411,7 @@ function Format-DpcDiagnosisSummary {
     $tmMatches = [System.Collections.Generic.List[object]]::new()
     if ($EtlResult -and $EtlResult.Ok -and $EtlResult.PSObject.Properties['Windowed'] -and [bool]$EtlResult.Windowed -and $TimerResult -and $TimerResult.PSObject.Properties['WorstStalls']) {
         $tmWinOff = if ($EtlResult.PSObject.Properties['WindowOffsetSec']) { [double]$EtlResult.WindowOffsetSec } else { 0.0 }
-        $tmStalls = @($TimerResult.WorstStalls | Where-Object { $_ })
+        $tmStalls = @($TimerResult.WorstStalls | Where-Object { $_ -and (-not $slowClock -or [double]$_.ExtraUs -ge 1000.0) })
         if ($tmWinOff -ge 0.0 -and $tmStalls.Count -gt 0) {
             $tmSpikes = if ($EtlResult.PSObject.Properties['WorstSpikes']) { @($EtlResult.WorstSpikes | Where-Object { $_ -and [double]$_.Us -ge 250.0 }) } else { @() }
             foreach ($st in $tmStalls) {
@@ -82062,8 +85430,8 @@ function Format-DpcDiagnosisSummary {
                     }
                 }
                 if ($bestSp) { $tmAny = $true }
-                # Nor one that the note about the graphics driver just called nothing to fix
-                if ($bestSp -and $GameSmooth -and (Test-DpcSpikeCleared -Driver $bestSp.Driver -Us ([double]$bestSp.Us))) { continue }
+                # Nor one that the note about long pauses just called nothing to fix
+                if ($bestSp -and (Test-DpcSpikeCleared -Us ([double]$bestSp.Us))) { continue }
                 if ($bestSp -and ([double]$bestSp.Us * 1.5) -gt $stEx -and $stallsAlone -notcontains $stAt) {
                     [void]$tmMatches.Add([PSCustomObject]@{ StallUs = $stEx; StallAt = $stAt; Driver = [string]$bestSp.Driver; Kind = [string]$bestSp.Kind; SpikeUs = [double]$bestSp.Us; Cpu = [int]$bestSp.Cpu })
                 }
@@ -82094,15 +85462,13 @@ function Format-DpcDiagnosisSummary {
     # Not shown for a lone worst-case spike (Worst >= 5 ms only), when a driver spiked >= 1000 us (a real culprit is
     # already listed), when one CPU spent >= 5% of the run in DPCs + interrupts (many short routines can add up),
     # or when the notes below already name a forced sub-1 ms timer / HPET clock as the first thing to undo.
-    # With as many stalls as make it red that were looked up and that no driver explains, a long spike or a busy CPU
-    # elsewhere doesn't matter. With fewer of them, one that many short routines filled is enough to leave it out.
+    # With enough stalls that were looked up and that no driver explains ($hcEnough), a long spike or a busy CPU elsewhere
+    # doesn't matter. With fewer of them, one that many short routines filled is enough to leave it out.
     # Never with a game open: threads of its own or of the sound can have a higher priority than the timer's.
-    if ($timerHigh -and $EtlResult -and $EtlResult.Ok) {
-        $hcP99 = [double]$TimerResult.P99ExtraUs
+    if (($timerHigh -or $timerMinor) -and $EtlResult -and $EtlResult.Ok) {
         $hcStallUs = 0.0
-        if ($tOver1000 -ge $tSev.RedOver1000) { $hcStallUs = 1000.0 }
-        if ($tP999 -ge 500.0 -and $tP999 -gt $hcStallUs) { $hcStallUs = $tP999 }
-        if ($hcP99 -ge 250.0 -and $hcP99 -gt $hcStallUs) { $hcStallUs = $hcP99 }
+        if ($tSev.RedReason -eq "Over2000") { $hcStallUs = 2000.0 } elseif ($tOver1000 -ge $tSev.Many) { $hcStallUs = 1000.0 }
+        if ($tP999 -ge 1000.0 -and $tP999 -gt $hcStallUs) { $hcStallUs = $tP999 }
         $hcDr = $worstDr
         $hcLongestUs = if ($worstDr) { [double]$worstDr.MaxUs } else { 0.0 }
         # Several runs: the drivers' highest are averages there, but this note is about single spikes
@@ -82118,11 +85484,14 @@ function Format-DpcDiagnosisSummary {
         $hcFlags = ($TimerTweakInfo -and $TimerTweakInfo.PSObject.Properties['BootFlags'] -and @($TimerTweakInfo.BootFlags | Where-Object { $_ -in "useplatformclock", "useplatformtick" }).Count -gt 0)
         $hcTweak = ($hcFlags -or ($hcResMs -gt 0.0 -and $hcResMs -lt 0.9) -or [bool]($TimerTweakInfo -and $TimerTweakInfo.PSObject.Properties['HpetLikely'] -and $TimerTweakInfo.HpetLikely))
         $hcFirst = ""
-        if (-not $hcTweak -and -not $gamesText -and $stallsAlone.Count -ge $tSev.RedOver1000) {
+        # Without the ones that a driver explains, the others still have to be worth checking (the limits of Get-DpcTimerSeverity)
+        $hcAlone = @($stallsSeen | Where-Object { $stallsAlone -contains [double]$_.AtSec } | ForEach-Object { [double]$_.FrameMs })
+        $hcEnough = ($hcAlone.Count -ge $tSev.Many -and (($tSev.AmberReason -eq "P99" -and 2 * $hcAlone.Count -gt $stallsSeen.Count) -or @($hcAlone | Where-Object { $_ -ge 3.0 }).Count -gt 0 -or @($hcAlone | Where-Object { $_ -gt 2.0 }).Count -ge $tSev.Many))
+        if (-not $hcTweak -and -not $gamesText -and $hcEnough) {
             # Not all of them: there were more than are looked up, or some lie outside the trace
             $hcWhich = "$($stallsSeen.Count) timer stalls over 1 ms$(if ($stallsSeen.Count -lt $tOver1000) { ' that were looked up' })"
             $hcFirst = if ($stallsAlone.Count -eq $stallsSeen.Count) { "none of the $hcWhich had driver work inside it that explains it." } else { "$($stallsAlone.Count) of the $hcWhich had no driver work inside them that explains them." }
-        } elseif (-not $gamesText -and $stallsAlone.Count -eq $stallsSeen.Count -and $hcStallUs -gt 0.0 -and $hcLongestUs -lt 1000.0 -and ($hcLongestUs * 1.5) -le $hcStallUs -and -not $hcBusyCpu -and -not $hcTweak) {
+        } elseif (-not $gamesText -and $stallsAlone.Count -eq $stallsSeen.Count -and $hcStallUs -gt 0.0 -and $hcLongestUs -lt 1000.0 -and ($hcLongestUs * 1.5) -le $hcStallUs -and -not $hcBusyCpu -and -not $hcTweak -and [long]$EtlResult.EventsLost -le 0 -and [long]$EtlResult.BuffersLost -le 0) {
             $hcLongest = if ($hcDr) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, " (longest: {0}, {1:0.0} us {2})", [object[]]@($hcDr.Driver, $hcLongestUs, $hcDr.Kind)) } else { "" }
             $hcNoMatch = if ($tmChecked -gt 0 -and -not $tmAny) { ", and none of the worst timer stalls coincided with any top driver spike" } else { "" }
             $hcTrace = if ($RunCount -gt 1) { "these traces" } else { "this trace" }
@@ -82148,7 +85517,7 @@ function Format-DpcDiagnosisSummary {
         }
     }
     if ($EtlResult -and $EtlResult.PSObject.Properties['Rhythms'] -and @($EtlResult.Rhythms | Where-Object { $_ }).Count -gt 0) {
-        foreach ($rn in @(Format-DpcRhythmNote -EtlResult $EtlResult -GameSmooth:$GameSmooth -HeldUp $preemptedOnlyDpc)) { if ($rn) { & $addWrapped "   " "     " $rn } }
+        foreach ($rn in @(Format-DpcRhythmNote -EtlResult $EtlResult -HeldUp $preemptedOnlyDpc -FrameNotes $gameNotes)) { if ($rn) { & $addWrapped "   " "     " $rn } }
     }
     foreach ($sn in @($SeriesNotes)) { if ($sn) { & $addWrapped "   " "     " $sn } }
     & $appendTraceAccuracyNotes
@@ -82519,6 +85888,7 @@ function Get-DpcAppsDifference {
 function Format-DpcBaselineComparison {
     param($Baseline, $Current, $Versus = $null, [string]$Changes = "")
     if (-not $Baseline -or -not $Current) { return "" }
+    if ($Versus -and $Versus.OfFile) { return (Format-DpcFileComparison -Baseline $Baseline -Current $Current -Of $Versus.OfFile -Note ([string]$Versus.Note)) }
     $w = if ($Versus) {
         @{ Title = "7. COMPARISON OF TWO PAST CHECKS"; B = "Before"; C = "After"; InB = "the earlier check"; InC = "the later check"; AtB = "before"; AtC = "after"; Run = "check" }
     } else {
@@ -82574,6 +85944,10 @@ function Format-DpcBaselineComparison {
         } else {
             [void]$out.Add("   Note: some of these runs were on battery and others plugged in, so the two $($w.Run)s aren't like for like.")
         }
+    }
+    $slowClock = @(foreach ($sl in @(@($Baseline, $w.InB), @($Current, $w.InC))) { if (@(@($sl[0].Timer) + @($sl[0].RunSnapshots | ForEach-Object { if ($_) { $_.Timer } }) | Where-Object { Test-DpcTimerCoarse $_ }).Count -gt 0) { $sl[1] } })
+    if ($slowClock.Count -gt 0 -and $Baseline.Timer -and $Current.Timer) {
+        [void]$out.Add("   Note: Windows' clock ran at its slow pace during $($slowClock -join ' and '), which can make the timer 0.5 ms late on a healthy PC too, so the timer isn't compared.")
     }
     # The rows then only say how far apart the two are, without 'better' and 'worse', as with another FPS cap
     $unlike = ($otherPower -or [double]$Baseline.SleptSec -ge 1.0 -or [double]$Current.SleptSec -ge 1.0)
@@ -82678,19 +86052,20 @@ function Format-DpcBaselineComparison {
     }
     if ($Baseline.Timer -and $Current.Timer) {
         $bt = $Baseline.Timer; $ct = $Current.Timer
+        $fmtTimer = if ($slowClock.Count -gt 0) { { "not compared" } } else { $fmtChange }
         $rP99 = & $spreadOf { param($s) if ($s.Timer) { $s.Timer.P99ExtraUs } }
         $rP999 = & $spreadOf { param($s) if ($s.Timer) { $s.Timer.P999ExtraUs } }
         $rWorst = & $spreadOf { param($s) if ($s.Timer) { $s.Timer.WorstExtraUs } }
-        [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,9:0.0} us {2,9:0.0} us  {3}", [object[]]@("Timer wake-up P99", [double]$bt.P99ExtraUs, [double]$ct.P99ExtraUs, (& $fmtChange ([double]$bt.P99ExtraUs) ([double]$ct.P99ExtraUs) " us" 5.0 $false $rP99)))))
-        [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,9:0.0} us {2,9:0.0} us  {3}", [object[]]@("Timer wake-up P99.9", [double]$bt.P999ExtraUs, [double]$ct.P999ExtraUs, (& $fmtChange ([double]$bt.P999ExtraUs) ([double]$ct.P999ExtraUs) " us" 10.0 $false $rP999)))))
-        [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,9:0.0} us {2,9:0.0} us  {3}", [object[]]@("Timer wake-up Worst", [double]$bt.WorstExtraUs, [double]$ct.WorstExtraUs, (& $fmtChange ([double]$bt.WorstExtraUs) ([double]$ct.WorstExtraUs) " us" 25.0 $false $rWorst)))))
+        [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,9:0.0} us {2,9:0.0} us  {3}", [object[]]@("Timer wake-up P99", [double]$bt.P99ExtraUs, [double]$ct.P99ExtraUs, (& $fmtTimer ([double]$bt.P99ExtraUs) ([double]$ct.P99ExtraUs) " us" 5.0 $false $rP99)))))
+        [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,9:0.0} us {2,9:0.0} us  {3}", [object[]]@("Timer wake-up P99.9", [double]$bt.P999ExtraUs, [double]$ct.P999ExtraUs, (& $fmtTimer ([double]$bt.P999ExtraUs) ([double]$ct.P999ExtraUs) " us" 10.0 $false $rP999)))))
+        [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,9:0.0} us {2,9:0.0} us  {3}", [object[]]@("Timer wake-up Worst", [double]$bt.WorstExtraUs, [double]$ct.WorstExtraUs, (& $fmtTimer ([double]$bt.WorstExtraUs) ([double]$ct.WorstExtraUs) " us" 25.0 $false $rWorst)))))
         if ($anySeries -or $perMin) {
             # Several runs: delays per run (an average, so it keeps its decimal)
             $rO500 = & $spreadOf { param($s) if ($s.Timer) { $s.Timer.Over500 } } $bMin $cMin
             $bO500 = [double]$bt.Over500 * $bMin; $cO500 = [double]$ct.Over500 * $cMin
-            [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,12:0.0} {2,12:0.0}  {3}", [object[]]@("Timer delays > 500 us/$(if ($perMin) { 'min' } else { 'run' })", $bO500, $cO500, (& $fmtChange $bO500 $cO500 "" $minBand $false $rO500)))))
+            [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,12:0.0} {2,12:0.0}  {3}", [object[]]@("Timer delays > 500 us/$(if ($perMin) { 'min' } else { 'run' })", $bO500, $cO500, (& $fmtTimer $bO500 $cO500 "" $minBand $false $rO500)))))
         } else {
-            [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,12} {2,12}  {3}", [object[]]@("Timer delays > 500 us", [int]$bt.Over500, [int]$ct.Over500, (& $fmtChange ([double]$bt.Over500) ([double]$ct.Over500) "" 1.0 $true)))))
+            [void]$out.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-28} {1,12} {2,12}  {3}", [object[]]@("Timer delays > 500 us", [int]$bt.Over500, [int]$ct.Over500, (& $fmtTimer ([double]$bt.Over500) ([double]$ct.Over500) "" 1.0 $true)))))
         }
     }
     # By what was read, not by the tool's name: an older ZeroHook saved that also when its trace couldn't be read
@@ -82887,6 +86262,7 @@ function Get-DpcSeriesRunRow {
         # The timer crossed a red line on this run (the TIMER JITTER card's red lines), and which one
         TimerRed    = $tSev.IsRed
         TimerRedWhy = [string]$tSev.RedReason
+        SlowClock   = (Test-DpcTimerCoarse $t)
         SpikeUs     = if ($sp) { [double]$sp.Us } else { $null }
         SpikeDriver = if ($sp) { [string]$sp.Driver } else { "" }
         SpikeKind   = if ($sp) { [string]$sp.Kind } else { "" }
@@ -82951,6 +86327,8 @@ function Get-DpcSeriesData {
         foreach ($metric in @("Worst", "SpikeUs")) {
             foreach ($r in $rows) {
                 if ($null -eq $r.$metric) { continue }
+                # Windows' slow clock is no reason to call a run unusual
+                if ($metric -eq "Worst" -and $r.SlowClock -and [double]$r.Worst -lt 1000.0) { continue }
                 $others = @(foreach ($o in $rows) { if ($o.Index -ne $r.Index -and $null -ne $o.$metric) { [double]$o.$metric } })
                 if ($others.Count -eq 0) { continue }
                 $sorted = @($others | Sort-Object)
@@ -82988,12 +86366,13 @@ function Get-DpcSeriesData {
     if ($tRecs.Count -gt 0) {
         $tn = [double]$tRecs.Count
         $sumOf = { param([string]$F) $s = 0.0; foreach ($x in $tRecs) { $s += [double]$x.TimerResult.$F }; return $s }
-        $resMin = 0.0; $resMax = 0.0; $hiRes = $true
+        $resMin = 0.0; $resMax = 0.0; $clockMs = 0.0; $hiRes = $true
         foreach ($x in $tRecs) {
             $rv = [double]$x.TimerResult.TimerResMs
             if ($rv -gt 0 -and ($resMin -le 0 -or $rv -lt $resMin)) { $resMin = $rv }
             if ($rv -gt $resMax) { $resMax = $rv }
             if (-not [bool]$x.TimerResult.HighResolution) { $hiRes = $false }
+            $clockMs = [math]::Max($clockMs, $(if ([double]$x.TimerResult.ClockMs -gt 0.0) { [double]$x.TimerResult.ClockMs } else { $rv }))
         }
         $avgTimer = [PSCustomObject]@{
             Count          = [int](& $sumOf "Count")
@@ -83001,6 +86380,7 @@ function Get-DpcSeriesData {
             HighResolution = $hiRes
             TimerResMs     = $resMin
             TimerResMaxMs  = $resMax
+            ClockMs        = $clockMs
             MedianUs       = [math]::Round((& $sumOf "MedianUs") / $tn, 1)
             P90ExtraUs     = [math]::Round((& $sumOf "P90ExtraUs") / $tn, 1)
             P99ExtraUs     = [math]::Round((& $sumOf "P99ExtraUs") / $tn, 1)
@@ -83009,6 +86389,8 @@ function Get-DpcSeriesData {
             Over100        = [math]::Round((& $sumOf "Over100") / $tn, 1)
             Over500        = [math]::Round((& $sumOf "Over500") / $tn, 1)
             Over1000       = [math]::Round((& $sumOf "Over1000") / $tn, 1)
+            Over2000       = [math]::Round((& $sumOf "Over2000") / $tn, 1)
+            Seconds        = (& $sumOf "Seconds") / $tn
             GcSkipped      = [int](& $sumOf "GcSkipped")
             GcOver500      = [int](& $sumOf "GcOver500")
         }
@@ -83064,7 +86446,7 @@ function Get-DpcSeriesData {
                 if (-not $dr -or -not $dr.Driver) { continue }
                 $k = ([string]$dr.Driver).ToLowerInvariant()
                 if (-not $acc.ContainsKey($k)) {
-                    $acc[$k] = [PSCustomObject]@{ Driver = [string]$dr.Driver; Kind = [string]$dr.Kind; Calls = 0.0; TotalUs = 0.0; MaxSum = 0.0; OverLimit = 0.0; Over250 = 0.0; Over500 = 0.0; Over1000 = 0.0; SeenIn = 0; CpuW = @{} }
+                    $acc[$k] = [PSCustomObject]@{ Driver = [string]$dr.Driver; Kind = [string]$dr.Kind; Calls = 0.0; TotalUs = 0.0; MaxSum = 0.0; OverLimit = 0.0; Over250 = 0.0; Over500 = 0.0; Over1000 = 0.0; SeenIn = 0; CpuW = @{}; CpuUs = (New-Object double[] 256) }
                     [void]$order.Add($k)
                 }
                 $a = $acc[$k]
@@ -83075,6 +86457,8 @@ function Get-DpcSeriesData {
                 $a.OverLimit += [double]$dr.OverLimit; $a.Over250 += [double]$dr.Over250
                 $a.Over500 += [double]$dr.Over500; $a.Over1000 += [double]$dr.Over1000
                 $a.SeenIn = $a.SeenIn + 1
+                if ($null -eq $dr.CpuUs) { $a.CpuUs = $null }
+                if ($a.CpuUs) { for ($c = 0; $c -lt $dr.CpuUs.Count; $c++) { $a.CpuUs[$c] += [double]$dr.CpuUs[$c] } }
                 foreach ($m in [regex]::Matches([string]$dr.TopCpus, 'CPU(\d+):(\d+)%')) {
                     $ck = [int]$m.Groups[1].Value
                     $w = ([double]$m.Groups[2].Value / 100.0) * [math]::Max(1.0, $calls)
@@ -83101,6 +86485,7 @@ function Get-DpcSeriesData {
                 Over500     = [math]::Round($a.Over500 / $nEtl, 1)
                 Over1000    = [math]::Round($a.Over1000 / $nEtl, 1)
                 TopCpus     = $cpuTxt
+                CpuUs       = $a.CpuUs
                 SeenIn      = [int]$a.SeenIn
             }
         })
@@ -83143,8 +86528,8 @@ function Get-DpcSeriesData {
     # What came back in another run of the same check is no one-off: one note for all runs that crossed the same line
     $say = { param([string]$Form, [object[]]$With) [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, $Form, $With) }
     $again = {
-        param([int[]]$Of, [string]$What, [string]$Do)
-        "Note (Runs $($Of[0..($Of.Count - 2)] -join ', ') and $($Of[-1]) of $n): these runs crossed a red line with $What, although the average of all $n runs stays below it. It came back, so it isn't a one-off: $Do"
+        param([int[]]$Of, [string]$What, [string]$Whose, [string]$Do)
+        "Note (Runs $($Of[0..($Of.Count - 2)] -join ', ') and $($Of[-1]) of $n): these runs went over a limit with $What, although $Whose over all $n runs stays below it. It came back, so it isn't a one-off: $Do"
     }
     $redRows = @(if (-not $avgTimerRed) { $rows | Where-Object { $_.TimerRed } })
     if ($redRows.Count -gt 1) {
@@ -83153,15 +86538,13 @@ function Get-DpcSeriesData {
         $most = { param([string]$F) $x = 0.0; foreach ($rt in $redTimers) { if ([double]$rt.$F -gt $x) { $x = [double]$rt.$F } }; $x }
         # Different lines: each of them needs a delay of 1 ms or more, so the longest one says it for all
         $what = switch ($(if ($why.Count -eq 1) { $why[0] } else { "" })) {
-            "Over1000" {
-                $counts = @($redTimers | ForEach-Object { [int]$_.Over1000 } | Sort-Object)
-                "$(if ($counts[0] -eq $counts[-1]) { $counts[0] } else { "$($counts[0]) to $($counts[-1])" }) timer delays over 1 ms each"
+            "Over2000" {
+                $counts = @($redTimers | ForEach-Object { [int]$_.Over2000 } | Sort-Object)
+                "$(if ($counts[0] -eq $counts[-1]) { $counts[0] } else { "$($counts[0]) to $($counts[-1])" }) timer delays over 2 ms each"
             }
-            "P999" { & $say "a timer P99.9 of up to {0:0.0} us" @((& $most "P999ExtraUs")) }
-            "P99" { & $say "a timer P99 of up to {0:0.0} us" @((& $most "P99ExtraUs")) }
             default { & $say "timer delays of up to {0:0.00} ms" @(((& $most "WorstExtraUs") / 1000.0)) }
         }
-        [void]$notes.Add((& $again @($redRows | ForEach-Object { [int]$_.Index }) $what "treat it as a real problem."))
+        [void]$notes.Add((& $again @($redRows | ForEach-Object { [int]$_.Index }) $what "the average" "treat it as a real problem."))
     }
     # A DPC that was only long because another driver's interrupt ran inside it isn't its own work (the note Nested ISR
     # names the other one): then the longest of its own counts
@@ -83172,7 +86555,7 @@ function Get-DpcSeriesData {
         foreach ($sp in @($recs[$Row.Index - 1].EtlResult.WorstSpikes)) {
             if (-not $sp -or [string]$sp.Kind -ne "DPC" -or [string]$sp.Driver -ine $Driver) { continue }
             $by = [string]$sp.PreemptedByDriver
-            if ($by -and $by -ine "unknown" -and $by -ine $Driver -and [double]$sp.PreemptedIsrUs -ge 0.5 * [double]$sp.Us -and [double]$sp.ExclusiveUs -lt 250.0) {
+            if ($by -and $by -ine "unknown" -and $by -ine $Driver -and [double]$sp.PreemptedIsrUs -ge 0.5 * [double]$sp.Us -and (Test-DpcSpikeCleared -Us ([double]$sp.ExclusiveUs))) {
                 if ([double]$sp.Us -ge $Us - 1.0) { $held = $true }
             } elseif ([double]$sp.Us -gt $own) { $own = [double]$sp.Us }
         }
@@ -83191,7 +86574,6 @@ function Get-DpcSeriesData {
             if (-not $long.ContainsKey($k) -or $us -gt $long[$k].MaxUs) { $long[$k] = [PSCustomObject]@{ Driver = [string]$dr.Driver; MaxUs = $us } }
         }
         foreach ($k in $long.Keys) {
-            if ($serSmooth -and (Test-DpcSpikeCleared -Driver $k -Us ([double]$long[$k].MaxUs))) { continue }
             if (-not $redDrv.ContainsKey($k)) { $redDrv[$k] = [PSCustomObject]@{ Driver = [string]$long[$k].Driver; Runs = [System.Collections.Generic.List[int]]::new(); Us = 0.0 } }
             [void]$redDrv[$k].Runs.Add([int]$r.Index)
             if ([double]$long[$k].MaxUs -gt $redDrv[$k].Us) { $redDrv[$k].Us = [double]$long[$k].MaxUs }
@@ -83199,8 +86581,8 @@ function Get-DpcSeriesData {
     }
     foreach ($rd in @($redDrv.Values | Where-Object { $_.Runs.Count -gt 1 } | Sort-Object -Property @{ Expression = { $_.Us }; Descending = $true }, @{ Expression = { $_.Driver } })) {
         $avgMax = [double]$maxByDrv[$rd.Driver.ToLowerInvariant()]
-        if ($avgMax -ge 1000.0 -and -not ($serSmooth -and (Test-DpcSpikeCleared -Driver $rd.Driver -Us $avgMax))) { continue }
-        [void]$notes.Add((& $again $rd.Runs.ToArray() (& $say "spikes of up to {0:0.00} ms from {1}" @(($rd.Us / 1000.0), $rd.Driver)) "look at $($rd.Driver) first."))
+        if (-not (Test-DpcSpikeCleared -Us $avgMax)) { continue }
+        [void]$notes.Add((& $again $rd.Runs.ToArray() (& $say "spikes of up to {0:0.00} ms from {1}" @(($rd.Us / 1000.0), $rd.Driver)) "that driver's average" "look at $($rd.Driver) first."))
     }
     foreach ($r in $rows) {
         $parts = [System.Collections.Generic.List[string]]::new()
@@ -83209,9 +86591,7 @@ function Get-DpcSeriesData {
             $t = $recs[$r.Index - 1].TimerResult
             [void]$parts.Add($(switch ($r.TimerRedWhy) {
                 "Worst" { & $say "a {0:0.00} ms timer delay" @(([double]$t.WorstExtraUs / 1000.0)) }
-                "P999" { & $say "a timer P99.9 of {0:0.0} us" @([double]$t.P999ExtraUs) }
-                "P99" { & $say "a timer P99 of {0:0.0} us" @([double]$t.P99ExtraUs) }
-                default { "$([int]$t.Over1000) timer delays over 1 ms" }
+                default { "$([int]$t.Over2000) timer delays over 2 ms" }
             }))
         }
         $many = if ($r.SpikeDriver) { $redDrv[([string]$r.SpikeDriver).ToLowerInvariant()] } else { $null }
@@ -83219,17 +86599,17 @@ function Get-DpcSeriesData {
         if ($spikeUs -ge 1000.0 -and -not ($many -and $many.Runs.Count -gt 1)) {
             $k = ([string]$r.SpikeDriver).ToLowerInvariant()
             $avgMax = if ($maxByDrv.ContainsKey($k)) { [double]$maxByDrv[$k] } else { 0.0 }
-            # In a game without stutters, a graphics driver's red line is 2 ms (Test-DpcSpikeCleared)
-            $spClear = ($serSmooth -and (Test-DpcSpikeCleared -Driver $r.SpikeDriver -Us $spikeUs))
-            $avgClear = ($serSmooth -and (Test-DpcSpikeCleared -Driver $r.SpikeDriver -Us $avgMax))
-            if (-not $spClear -and ($avgMax -lt 1000.0 -or $avgClear)) {
+            if (Test-DpcSpikeCleared -Us $avgMax) {
                 [void]$parts.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "a {0:0.00} ms {1} spike from {2}", [object[]]@(($spikeUs / 1000.0), $r.SpikeKind, $r.SpikeDriver))))
                 $spDrv = [string]$r.SpikeDriver
             }
         }
         if ($parts.Count -gt 0) {
             $tail = if ($spDrv) { "If it shows up again in later checks, look at $spDrv first." } else { "If it shows up again in later checks, treat it as a real problem." }
-            [void]$notes.Add("Note (Run $($r.Index) of $n): on its own, this run crossed a red line with $($parts -join ' and '), while the average of all $n runs stays below it - a one-off rather than a steady problem. $tail")
+            $whose = if (-not $spDrv) { "the average over all $n runs stays" } elseif ($parts.Count -gt 1) { "the timer's and that driver's averages over all $n runs stay" } else { "that driver's average over all $n runs stays" }
+            # No one-off when the runs had a long pause on average, only of another driver each time
+            $once = if ($spDrv -and -not (Test-DpcSpikeCleared -Us ([double]$sSpike.Avg))) { "" } else { " - a one-off rather than a steady problem" }
+            [void]$notes.Add("Note (Run $($r.Index) of $n): on its own, this run went over a limit with $($parts -join ' and '), while $whose below it$once. $tail")
         }
     }
 
@@ -83281,19 +86661,20 @@ function Get-DpcSeriesData {
             # When the runs' longest spikes came from different drivers the average mixes them, so the card says how
             # many runs had this one (as the table's Average line does)
             $cards.Driver = if ($topDrvN -lt $spikeRuns) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0} us avg, {2} of {3})", [object[]]@($topDrvRow.SpikeDriver, [double]$sSpike.Avg, $topDrvN, $spikeRuns)) } else { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0} us avg)", [object[]]@($topDrvRow.SpikeDriver, [double]$sSpike.Avg)) }
-            $cards.DriverBrush = if ([double]$sSpike.Avg -ge 250 -and $serSmooth -and (Test-DpcSpikeCleared -Driver $topDrvRow.SpikeDriver -Us ([double]$sSpike.Avg))) { "#38BDF8" } elseif ([double]$sSpike.Avg -ge 1000) { "#F87171" } elseif ([double]$sSpike.Avg -ge 250) { "#FBBF24" } elseif ([double]$sSpike.Avg -ge $(if ([string]$topDrvRow.SpikeKind -eq "ISR") { 25 } else { 100 })) { "#38BDF8" } else { "#4ADE80" }
+            $cards.DriverBrush = Get-DpcSpikeColor -Us ([double]$sSpike.Avg)
         }
     }
     $last = $recs[$n - 1]
     # The devices pinned to a CPU (Get-DpcPinInfo), as the last run read them
-    $pinInfo = $null; $isLopsided = $false; $restartFirst = $false
+    $pinInfo = $null; $isLopsided = $false; $restartFirst = $false; $busyPinned = $false
     if ($cpuBusy) {
         if ($last.PSObject.Properties['Pins'] -and $last.Pins -and $last.Pins.Count -gt 0) { $pinInfo = Get-DpcPinInfo -Pins $last.Pins -BusiestCpu $cpuBusy.Cpu }
         $isLopsided = ((Test-DpcBusiestCpuLopsided $cpuBusy) -and -not ($pinInfo -and $pinInfo.Expected))
         $restartFirst = ($isLopsided -and [bool]$last.PinsWait)
         if ($restartFirst) { $isLopsided = $false }
         $cards.Cpu = "CPU $($cpuBusy.Cpu) ($(Format-DpcCpuTimePct $cpuBusy.TimePct))$(if ($pinInfo) { $pinInfo.Card })"
-        $cards.CpuBrush = if ($isLopsided) { "#FBBF24" } else { "#4ADE80" }
+        $busyPinned = [bool]($pinInfo -and $pinInfo.Card)
+        $cards.CpuBrush = Get-DpcCpuTimeColor -Pct ([double]$cpuBusy.TimePct) -Usual:($seriesHasGame -or ($pinInfo -and $pinInfo.Card))
     }
 
     $klNote = ""
@@ -83315,7 +86696,7 @@ function Get-DpcSeriesData {
     }
 
     # What comes of all runs' other findings (LastRunData's More): CpuFacts are lines of section 2, the rest is for the summary
-    $serMore = @{ CpuFacts = [System.Collections.Generic.List[string]]::new() }
+    $serMore = @{ CpuFacts = [System.Collections.Generic.List[string]]::new(); BusyIsPinned = $busyPinned }
     try {
     $watched = @($recs | ForEach-Object { if ($_.PSObject.Properties['More'] -and $_.More) { $_.More.Watch } } | Where-Object { $_ })
     if ($watched.Count -gt 0) {
@@ -83332,8 +86713,11 @@ function Get-DpcSeriesData {
     # The averaged results in the shape of a kernel trace's, for the summary and the snapshot: per-driver rows only
     # (a single run's spikes are named by the notes above)
     $summaryEtl = $null
+    # The average of the runs' longest ones, without those that another driver's interrupt held up
+    $longOwn = @(foreach ($r in $rows) { if ($null -ne $r.SpikeUs) { [double](& $ownUs $r $r.SpikeDriver $r.SpikeKind $r.SpikeUs) } })
+    $longOwnUs = if ($longOwn.Count -gt 0) { [double]($longOwn | Measure-Object -Average).Average } else { 0.0 }
     if ($etlRecs.Count -gt 0) {
-        $summaryEtl = [PSCustomObject]@{ Ok = $true; Error = ""; SpanSeconds = $totalSpan; KernelImages = $maxImages; TotalEvents = $totEvents; TopDpc = $combDpc; TopIsr = $combIsr; WorstSpikes = @(); SeriesTopSpikes = $topSpikes; HighestEvent = $null; EventsLost = $totEventsLost; BuffersLost = $totBuffersLost; SkippedOver1s = $totSkippedOver1s }
+        $summaryEtl = [PSCustomObject]@{ Ok = $true; Error = ""; SpanSeconds = $totalSpan; KernelImages = $maxImages; TotalEvents = $totEvents; TopDpc = $combDpc; TopIsr = $combIsr; WorstSpikes = @(); SeriesTopSpikes = $topSpikes; LongestAvgUs = $sSpike.Avg; LongestOwnUs = $longOwnUs; LongestOf = $(if ($drvCount.Count -eq 1 -and $topDrvRow) { [string]$topDrvRow.SpikeDriver } else { "" }); HighestEvent = $null; EventsLost = $totEventsLost; BuffersLost = $totBuffersLost; SkippedOver1s = $totSkippedOver1s }
         $rhythmRuns = @($etlRecs | ForEach-Object { $_.EtlResult } | Where-Object { $_.PSObject.Properties['Rhythms'] -and @($_.Rhythms | Where-Object { $_ }).Count -gt 0 })
         if ($rhythmRuns.Count -gt 1) { $summaryEtl | Add-Member -NotePropertyName Rhythms -NotePropertyValue @(Merge-DpcRhythms $rhythmRuns -Of $etlRecs.Count) }
     }
@@ -83441,7 +86825,7 @@ function Format-DpcSeriesReport {
     [void]$lines.Add("   Spike: the run's longest single DPC / ISR in us (section 5) and its driver.")
     [void]$lines.Add("   Average: plain average of the runs; Range: lowest to highest.")
     if (@($d.Rows | Where-Object { $_.Unusual }).Count -gt 0) {
-        [void]$lines.Add("   unusual: worst delay or spike over double the other runs' - a one-off, not the norm.")
+        [void]$lines.Add("   unusual: worst delay or spike over double what the other runs usually had.")
     }
     if (@($d.Rows | Where-Object { @($_.Games).Count -gt 0 }).Count -gt 0) {
         [void]$lines.Add("   game open: a game was open in that run, so it isn't an idle run.")
@@ -83462,6 +86846,7 @@ function Format-DpcSeriesReport {
         if ([double]$t.TimerResMs -gt 0) {
             $resPart = if (([double]$t.TimerResMaxMs - [double]$t.TimerResMs) -gt 0.0005) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "  |  System timer res: {0:0.000}-{1:0.000} ms", [object[]]@([double]$t.TimerResMs, [double]$t.TimerResMaxMs)) } else { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "  |  System timer res: {0:0.000} ms", [object[]]@([double]$t.TimerResMs)) }
         }
+        if ([double]$t.TimerResMaxMs -gt 1.05 -and [double]$t.ClockMs -gt 0.0 -and [double]$t.ClockMs -le 1.05) { $resPart += " (1 ms during the check)" }
         $tw = $d.TimerTweak
         if ($tw -and $tw.GlobalOverride) { $resPart += "  |  GlobalTimerResolutionRequests: 1" }
         if ($tw -and $tw.HpetLikely) { $resPart += ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "  |  QPC: {0:0.000} MHz (HPET?)", [object[]]@($tw.QpcMhz))) }
@@ -83489,7 +86874,7 @@ function Format-DpcSeriesReport {
             [void]$lines.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-6} {1,6:0.00}% {2,10:0.00}% {3,12:0} {4,10:0} {5,11:0}", [object[]]@(("CPU " + $cr.Cpu), $cr.DpcPct, $cr.IrqPct, $cr.IrqPerSec, $cr.DpcPerSec, $cr.SwitchesPerSec))))
         }
         if ($d.Lopsided -or $d.RestartFirst) {
-            [void]$lines.Add((Format-DpcBusiestCpuNote $d.Busiest -Rows @(@($d.TopDpc) + @($d.TopIsr)) -Waits:([bool]$d.RestartFirst)))
+            [void]$lines.Add((Format-DpcBusiestCpuNote $d.Busiest -Rows @(@($d.TopDpc) + @($d.TopIsr)) -Waits:([bool]$d.RestartFirst) -High:([string]$d.Cards.CpuBrush -ne "#4ADE80")))
         }
         if ($d.PinLine) { [void]$lines.Add([string]$d.PinLine) }
         if ($d.PinLaterLine) { [void]$lines.Add([string]$d.PinLaterLine) }
@@ -83535,7 +86920,7 @@ function Format-DpcSeriesReport {
         }
     } else {
         [void]$lines.Add("3. PER-DRIVER DPC/ISR TRACE")
-        [void]$lines.Add((Format-DpcNoTraceMessage -EtlResult $last.EtlResult -HadTrace ([bool]$last.HadTrace) -TraceUsed ([string]$last.TraceUsed)))
+        [void]$lines.Add((Format-DpcNoTraceMessage -EtlResult $last.EtlResult -HadTrace ([bool]$last.HadTrace) -TraceUsed ([string]$last.TraceUsed) -Refusal ([string]$last.Refusal)))
     }
     [void]$lines.Add("")
     $serPwrArg = if ($d.PSObject.Properties['PowerStatus']) { $d.PowerStatus } else { $null }
@@ -83560,6 +86945,8 @@ function Update-DpcBaselineUi {
         }
         if ($TxtDpcBaselineInfo) {
             $TxtDpcBaselineInfo.Text = "Two past checks: before $($versus.Stamp)$(if ($versus.Note) { " ($($versus.Note))" }), after $($Script:DpcCtx.PastCheck)$(if ($versus.NowNote) { " ($($versus.NowNote))" })"
+            if ($versus.OfFile -eq "First") { $TxtDpcBaselineInfo.Text = "First file: $($versus.Names[0])  |  second file: $($versus.Names[1])" }
+            elseif ($versus.OfFile) { $TxtDpcBaselineInfo.Text = "Your check from $($versus.Stamp)$(if ($versus.Note) { " ($($versus.Note))" }) beside the file" }
             $TxtDpcBaselineInfo.Foreground = Get-CachedBrush "#38BDF8"
         }
         return
@@ -83716,7 +87103,7 @@ function ConvertFrom-DpcReportText {
         Spikes            = [System.Collections.Generic.List[object]]::new()
         SpikesNotes       = [System.Collections.Generic.List[string]]::new()
         SummaryItems      = [System.Collections.Generic.List[object]]::new()
-        # A game without stutters clears its graphics drivers' spikes (Test-DpcSpikeCleared)
+        # No frame of the game stuttered (Test-DpcFramesSmooth)
         GameSmooth        = $false
         Baseline          = $null
         VerdictLevel      = "Good"
@@ -83727,10 +87114,12 @@ function ConvertFrom-DpcReportText {
     $frameFactRx = '^(?:' + (@(
         "Shown as", "Frame generation", "Shaders compiled", "CPU time"
         "Not shown", "Frame latency"
+        "PC latency"
         "Variable refresh"
         "Video memory"
         "Graphics card time"
         "Ran on"
+        "In the game"
     ) -join '|') + '): '
     $cpuFactRx = '^(?:' + (@(
         "CPU facts"
@@ -83747,7 +87136,7 @@ function ConvertFrom-DpcReportText {
     ) -join '|') + '): (.+)$'
     # The summary's notes that are amber
     $warnTags = @(
-        "Hidden cause", "Clock source", "Kernel logger", "Device drivers", "Trace drops", "Long freeze", "Nested ISR", "On battery", "Timer match", "Stutter match", "Saved pin"
+        "Hidden cause", "Clock source", "Busy CPU", "Kernel logger", "Device drivers", "Trace drops", "Long freeze", "Nested ISR", "On battery", "Timer match", "Stutter match", "Saved pin"
         "CPU speed", "USB drop-out"
         "Built-in graphics"
         "PC slept"
@@ -83773,7 +87162,9 @@ function ConvertFrom-DpcReportText {
                 # What was behind the stutters (Label, Count, Ms), and a frame's way from the click to the screen (3 times in ms)
                 Causes = [System.Collections.Generic.List[object]]::new(); Way = @()
             }
-            if ($fmTitle -match '^(.+?), ((?:\d+ runs?, )?[0-9.]+ s(?: in front)?, PresentMon .+)$') { $m.Frames.Game = [string]$Matches[1]; $m.Frames.Meta = [string]$Matches[2] }
+            # An opened file first: its game's name can look like the rest of this line. Whether there are several runs says "Duration" above it.
+            if ($fmTitle -match "^(.+), ($(if ($m.DurationLine -match '^\d+ runs of ') { '\d+ runs, ' })[0-9.]+ s), from a file$") { $m.Frames.Game = [string]$Matches[1]; $m.Frames.Meta = [string]$Matches[2] }
+            elseif ($fmTitle -match '^(.+?), ((?:\d+ runs?, )?[0-9.]+ s(?: in front)?, PresentMon .+)$') { $m.Frames.Game = [string]$Matches[1]; $m.Frames.Meta = [string]$Matches[2] }
             continue
         }
         if ($ln -match '^1\.\s+TIMER WAKE-UP LATENCY') { $sec = "TIMER"; $m.TimerTitle = $tr; continue }
@@ -83783,7 +87174,7 @@ function ConvertFrom-DpcReportText {
         if ($ln -match '^4\.\s+TOP DRIVERS BY ISR TIME') { $sec = "ISR"; $m.IsrTitle = $tr; continue }
         if ($ln -match '^5\.\s+LONGEST SINGLE DPC') { $sec = "SPIKES"; $m.SpikesTitle = $tr; continue }
         if ($ln -match '^6\.\s+PLAIN-ENGLISH SUMMARY') { $sec = "SUMMARY"; continue }
-        if ($ln -match '^7\.\s+COMPARISON (VS SAVED BASELINE|OF TWO PAST CHECKS)') { $sec = "BASELINE"; $twoPast = ($Matches[1] -eq "OF TWO PAST CHECKS"); continue }
+        if ($ln -match '^7\.\s+COMPARISON (VS SAVED BASELINE|OF TWO PAST CHECKS|OF YOUR CHECK AND A FILE|OF TWO FILES)') { $sec = "BASELINE"; $twoPast = ($Matches[1] -ne "VS SAVED BASELINE"); $blFile = switch ($Matches[1]) { "OF YOUR CHECK AND A FILE" { "Yours" } "OF TWO FILES" { "First" } default { "" } }; continue }
         if (-not $tr) { continue }
 
         switch ($sec) {
@@ -83853,6 +87244,7 @@ function ConvertFrom-DpcReportText {
                         $fmRow.Cause = [string]$Matches[1]; $fmRow.Work = [string]$Matches[2]
                         $fmRow.Overlaps = ($fmRow.Cause -eq "A driver")
                     } else {
+                        if ($fmRow.Work -ceq "not in the file") { $fmRow.Work = "" }
                         # Driver work that lines up starts with its length ("2.10 ms ..."), the other texts don't
                         $fmRow.Overlaps = ($fmRow.Work -match '^[0-9]')
                     }
@@ -84002,22 +87394,26 @@ function ConvertFrom-DpcReportText {
                     }
                 }
             }
-            [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Culprit"; Tag = $cDrv; Body = $cHead; Tip = $cTip; Severity = $(if ($cUs -ge 1000.0 -or $cSev -like "high*") { "Bad" } else { "Warn" }) })
+            [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Culprit"; Tag = $cDrv; Body = $cHead; Tip = $cTip; Severity = $(if ($cUs -gt 3000.0) { "Bad" } elseif (-not (Test-DpcSpikeCleared -Us $cUs)) { "Warn" } else { "Info" }) })
         } elseif ($joined -match '^Note \(([^)]+)\):\s*(.+)$') {
             $nTag = $Matches[1]; $nBody = $Matches[2]
-            $nSev = if ($nTag -in $warnTags) { "Warn" } elseif ($nTag -like "Run *" -or $nTag -like "Runs *") { "Warn" }
+            $nSev = if ($nTag -eq "Busy CPU" -and $nBody -match '^CPU \d+ spent ([0-9.]+)%' -and (& $parseDbl $Matches[1]) -ge 50.0) { "Bad" } elseif ($nTag -in $warnTags) { "Warn" } elseif ($nTag -like "Run *" -or $nTag -like "Runs *") { "Warn" }
                 # Alone, disabledynamictick only costs power
                 elseif ($nTag -eq "Boot flags" -and $nBody -notlike "Windows was started with disabledynamictick, which*") { "Warn" } else { "Info" }
             [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Note"; Tag = $nTag; Body = $nBody; Tip = ""; Severity = $nSev })
         } else {
             $mSev = "Good"
-            if ($joined.StartsWith("Timer jitter elevated")) {
-                $lineWorstUs = $parsedTimerWorstUs
-                if ($lineWorstUs -lt 0.0 -and $joined -match 'Worst\s*=\s*([0-9.,]+)\s*ms') { $lineWorstUs = (& $parseDbl $Matches[1]) * 1000.0 }
-                $sub1msOnly = ($lineWorstUs -ge 0.0 -and $lineWorstUs -lt 1000.0 -and $parsedTimerOver1000 -le 0.0)
-                $inGameLoadOnly = ($hasGameOpenCtx -and $parsedTimerOver1000 -lt 5.0 -and ($lineWorstUs -lt 0.0 -or $lineWorstUs -lt 5000.0))
-                $mSev = if ($sub1msOnly -or $inGameLoadOnly) { "Warn" } else { "Bad" }
-            } elseif ($joined.StartsWith("Minor timer jitter") -or $joined.Contains("were unavailable")) {
+            if ($joined -match '^(Timer delays|Driver pauses) too long') { $mSev = "Bad" }
+            elseif ($joined -match '^(Timer delays|Driver pauses) worth checking') { $mSev = "Warn" }
+            # A report from before 1.5.0: by today's limits, like its card (Get-DpcHistoryCards), as far as the report has the figures
+            elseif ($joined -match '^(Timer jitter elevated|Minor timer jitter)') {
+                $was = [PSCustomObject]@{ Count = 1; P99ExtraUs = 0.0; WorstExtraUs = [math]::Max(0.0, $parsedTimerWorstUs); Over1000 = [math]::Max(0.0, $parsedTimerOver1000) }
+                if ([string]$m.DurationLine -match '(\d+) s\b') { $was | Add-Member -NotePropertyName Seconds -NotePropertyValue ([double]$Matches[1]) }
+                if ($m.TimerExtraLine -match '99%\s*=\s*([0-9.,]+)\s*us') { $was.P99ExtraUs = (& $parseDbl $Matches[1]) }
+                if ($parsedTimerWorstUs -lt 0.0 -and $joined -match '(?:Worst\s*=\s*|worst\s+|spike\s+\()([0-9.,]+)\s*ms') { $was.WorstExtraUs = (& $parseDbl $Matches[1]) * 1000.0 }
+                $is = Get-DpcTimerSeverity -TimerResult $was -GameOpen:$hasGameOpenCtx
+                $mSev = if ($is.IsRed) { "Bad" } elseif ($is.IsAmber) { "Warn" } else { "Info" }
+            } elseif ($joined.Contains("were unavailable")) {
                 $mSev = "Warn"
             }
             [void]$sumBlocks.Add([PSCustomObject]@{ Kind = "Main"; Tag = ""; Body = $joined; Tip = ""; Severity = $mSev })
@@ -84039,11 +87435,17 @@ function ConvertFrom-DpcReportText {
     }
     & $flushSum
     foreach ($sb in $sumBlocks) { [void]$m.SummaryItems.Add($sb) }
+    # Its bars and cards have today's colours. A graphics driver's "normal" pauses were only called so up to 2 ms, and are amber from 1 ms on.
+    $oldWords = ($sumRaw -join "`n")
+    if ($oldWords -match 'elevated >= 250 us|high >= 1000 us|Timer jitter elevated|Minor timer jitter' -or ($oldWords.Contains("Note (Graphics driver)") -and @(@($m.DpcDrivers) + @($m.IsrDrivers) | Where-Object { $_ -and -not (Test-DpcSpikeCleared -Us ([double]$_.MaxUs)) }).Count -gt 0)) {
+        [void]$m.SummaryItems.Add([PSCustomObject]@{ Kind = "Note"; Tag = "Older check"; Body = "ZeroHook has other limits since version 1.5.0. The colors go by them, this text still has the words of the version that made the check."; Tip = ""; Severity = "Info" })
+    }
 
     # Parse section 7 (Comparison vs Saved Baseline, or of two past checks)
     if ($blRaw.Count -gt 0) {
         $blObj = [PSCustomObject]@{
             PastChecks   = $twoPast
+            OfFile       = [string]$blFile
             BaselineMeta = ""
             CurrentMeta  = ""
             DriverChange = ""
@@ -84055,15 +87457,15 @@ function ConvertFrom-DpcReportText {
         $footParts = [System.Collections.Generic.List[string]]::new()
         foreach ($blLine in $blRaw) {
             $bt = $blLine.Trim()
-            if ($bt -match '^(Baseline|Before):') { $blObj.BaselineMeta = ($bt -replace '^\w+:\s*', ''); continue }
-            if ($bt -match '^(Current|After):') { $blObj.CurrentMeta = ($bt -replace '^\w+:\s*', ''); continue }
-            if ($bt -match '^Metric\s+(Baseline\s+Current|Before\s+After)\s+Change') { $inBlTable = $true; continue }
+            if ($bt -match '^(Baseline|Before|Yours|First file):') { $blObj.BaselineMeta = ($bt -replace '^[\w ]+:\s*', ''); continue }
+            if ($bt -match '^(Current|After|File|Second file):') { $blObj.CurrentMeta = ($bt -replace '^[\w ]+:\s*', ''); continue }
+            if ($bt -match '^Metric\s+(Baseline\s+Current|Before\s+After|Yours\s+File|First file\s+Second file)\s+(Change|Difference)') { $inBlTable = $true; continue }
             if (-not $inBlTable) {
                 [void]$blObj.Notes.Add($bt)
                 continue
             }
             if ($bt.StartsWith("Note: per-driver comparison")) { [void]$blObj.Notes.Add($bt); continue }
-            if ($bt.StartsWith("Note: compares kernel driver") -or $footParts.Count -gt 0) {
+            if ($bt.StartsWith("Note: compares ") -or $footParts.Count -gt 0) {
                 [void]$footParts.Add($bt)
                 continue
             }
@@ -84084,7 +87486,7 @@ function ConvertFrom-DpcReportText {
         $bDrvVer = ""; $cDrvVer = ""
         if ($blObj.BaselineMeta -match '\(driver\s+([^()]+?)(?:\s*\([^)]*\))?\)') { $bDrvVer = $Matches[1].Trim() }
         if ($blObj.CurrentMeta -match '\(driver\s+([^()]+?)(?:\s*\([^)]*\))?\)')  { $cDrvVer = $Matches[1].Trim() }
-        if ($bDrvVer -and $cDrvVer -and $bDrvVer -ine "unknown" -and $cDrvVer -ine "unknown" -and $bDrvVer -cne $cDrvVer) {
+        if (-not $blFile -and $bDrvVer -and $cDrvVer -and $bDrvVer -ine "unknown" -and $cDrvVer -ine "unknown" -and $bDrvVer -cne $cDrvVer) {
             $blObj.DriverChange = "$bDrvVer -> $cDrvVer"
         }
         if ($footParts.Count -gt 0) { $blObj.Footnote = ($footParts -join " ") }
@@ -84093,12 +87495,12 @@ function ConvertFrom-DpcReportText {
 
     # Overall verdict level and badge (aligned with KPI cards and summary)
     $hasBad = $false; $hasWarn = $false; $hasGameOpen = [bool]$m.GamesLine; $isSmooth = $false
-    $hasRealSpike = $false; $hasElevatedTimerWarn = $false
+    $hasRealSpike = $false; $hasBadTimer = $false; $hasElevatedTimerWarn = $false
     foreach ($si in $m.SummaryItems) {
         if ($si.Severity -eq "Bad") {
             $hasBad = $true
-            if ($si.Kind -eq "Culprit") { $hasRealSpike = $true }
-            elseif ($si.Kind -eq "Main" -and ($parsedTimerOver1000 -ge 5.0 -or $parsedTimerWorstUs -ge 1000.0 -or $parsedTimerWorstUs -lt 0.0)) { $hasRealSpike = $true }
+            # What is red is what the badge names
+            if ($si.Kind -eq "Culprit") { $hasRealSpike = $true } elseif ($si.Kind -eq "Main") { $hasBadTimer = $true }
         } elseif ($si.Severity -eq "Warn") {
             $hasWarn = $true
             if ($si.Kind -eq "Main" -and $si.Body.StartsWith("Timer jitter elevated")) { $hasElevatedTimerWarn = $true }
@@ -84107,14 +87509,14 @@ function ConvertFrom-DpcReportText {
         if ($si.Kind -eq "Main" -and $si.Body -match '^Clean runs? with .+ and no stutters[:.]') { $isSmooth = $true; $m.GameSmooth = $true }
         if ($si.Kind -eq "Note" -and $si.Tag -eq "Graphics driver") { $m.GameSmooth = $true }
     }
-    foreach ($sp in $m.Spikes) {
-        if ($sp.Us -ge 1000.0 -and -not $m.RunsTitle -and -not ($m.GameSmooth -and (Test-DpcSpikeCleared -Driver $sp.Driver -Us $sp.Us))) {
-            $hasBad = $true
-            $hasRealSpike = $true
-        }
+    # Also one that interrupts held up, which is no finding in the summary's list. Several runs: the averages, as on the card
+    $avgSpike = if ([string]@($m.RunsTableLines | Where-Object { $_ -match '^\s*Average\s' })[0] -match '^\s*Average(?:\s+\S+){4}\s+([0-9.,]+)(?=\s|$)') { (& $parseDbl $Matches[1]) } else { 0.0 }
+    foreach ($spUs in @(if ($m.RunsTitle) { $avgSpike; @($m.DpcDrivers) + @($m.IsrDrivers) | Where-Object { $_ } | ForEach-Object { [double]$_.MaxUs } } else { $m.Spikes | ForEach-Object { [double]$_.Us } })) {
+        if ($spUs -gt 3000.0) { $hasBad = $true; $hasRealSpike = $true }
+        elseif (-not (Test-DpcSpikeCleared -Us $spUs)) { $hasWarn = $true }
     }
     if ($hasBad) {
-        $m.VerdictLevel = "Bad"; $m.VerdictBadge = if ($hasRealSpike) { "High spikes" } else { "Elevated jitter" }
+        $m.VerdictLevel = "Bad"; $m.VerdictBadge = if ($hasRealSpike) { "High spikes" } elseif ($hasBadTimer) { "Timer delays" } else { "Busy CPU" }
     } elseif ($m.NoTraceText) {
         $m.VerdictLevel = "Warn"; $m.VerdictBadge = "No kernel trace"
     } elseif ($hasWarn) {
@@ -84911,6 +88313,8 @@ function Add-DpcFrameGraph {
         }
     })
 
+    # Somebody else's recording is a file already
+    if ($list[0].FromFile) { $right.Children[$right.Children.Count - 1].Visibility = [System.Windows.Visibility]::Collapsed }
     $cv.Margin = [System.Windows.Thickness]::new(0, 12, 0, 0)
     [void]$sp.Children.Add($cv)
 
@@ -85091,7 +88495,9 @@ function Update-DpcFrameGraph {
     $redPart = if ($mode -ne "Frame") { -not $g.OnScreen } elseif ($g.OnScreen) { $onRendered -or $bars } else { -not $d -or [bool]$View.Show["Frame"] }
     $threshMs = 2.5 * $(if ($onRendered) { [double]$View.RenderedMs } else { [double]$g.MedianMs })
 
-    $noSpikes = if ($g.HasTrace -and $g.Spikes.Length -eq 0) { "Driver spikes over 250 us: none" } elseif (-not $g.HasTrace) { "Without the kernel trace, the driver spikes can't be shown." } else { "" }
+    # Somebody else's recording has other names for the two sides, and never a trace
+    $fileWords = if ($View.Runs[$View.Index].FromFile) { Get-DpcFileWords $(if ($View.Earlier.Count -and $View.Earlier[0].FromFile) { "First" } else { "Yours" }) }
+    $noSpikes = if ($g.HasTrace -and $g.Spikes.Length -eq 0) { "Driver spikes over 250 us: none" } elseif (-not $g.HasTrace -and -not $fileWords) { "Without the kernel trace, the driver spikes can't be shown." } else { "" }
     $axisH = if ($noSpikes -and $mode -eq "All") { 40.0 } elseif ($noSpikes) { 40.0 } else { 24.0 }
     $red = "#FB7185"
     $every = 60.0
@@ -85239,6 +88645,7 @@ function Update-DpcFrameGraph {
         param([double]$TopY)
         if ($View.Earlier.Count -eq 0) { return }
         $beforeLbl = if ($was) { "before" } else { "before: zoom out" }
+        if ($fileWords) { $beforeLbl = $beforeLbl.Replace("before", $fileWords.KeyB) }
         $mTmp = [System.Windows.Controls.TextBlock]::new()
         $mTmp.Text = $beforeLbl; $mTmp.FontSize = 10.5
         $mTmp.Measure([System.Windows.Size]::new(200.0, 30.0))
@@ -85247,7 +88654,7 @@ function Update-DpcFrameGraph {
         $xAfter = $kx - $wBefore - 26.0
         # Add "after" before "before" so logical child order is "after, before".
         $afterFill = if ($afterGreen) { "#4ADE80" } else { "#38BDF8" }
-        $ktA = Add-ChartText -On $cv -Text "after" -X $xAfter -Y ($TopY + 5.0) -Color "#D4D4D8" -Size 10.5 -Align Right
+        $ktA = Add-ChartText -On $cv -Text $(if ($fileWords) { $fileWords.KeyC } else { "after" }) -X $xAfter -Y ($TopY + 5.0) -Color "#D4D4D8" -Size 10.5 -Align Right
         $ktA.Measure([System.Windows.Size]::new(200.0, 30.0))
         [void](Add-ChartBox -On $cv -X ($xAfter - $ktA.DesiredSize.Width - 15.0) -Y ($TopY + 11.0) -Width 11.0 -Height 2.5 -Fill $afterFill -Radius 1.0)
         [void](Add-ChartText -On $cv -Text $beforeLbl -X $kx -Y ($TopY + 5.0) -Color "#D4D4D8" -Size 10.5 -Align Right)
@@ -85787,14 +89194,14 @@ function Update-DpcFrameGraph {
                 if ($View.Marks.Count -eq 0) { [void]$say.Add("None was long enough to be a stutter.") }
                 else { [void]$say.Add("$(if ($View.Marks.Count -eq 1) { "Red $redWord marks the stutter." } else { "Red ${redWord}s mark the $(if ($short -gt 0) { "$($View.Marks.Count) longest " })stutters ($redWhy)." })") }
                 if ($g.MaxMs -gt $capLine) { [void]$say.Add("Longer frames end at the upper edge.") }
-                if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })the earlier check.") }
+                if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })$(if ($fileWords) { $fileWords.Grey } else { 'the earlier check' }).") }
             }
             default {
                 [void]$say.Add($(if ($g.OnScreen) { "Frame Gen ON: display pacing vs. clean rendered frame times." } elseif ($d -and $d.HasDisp) { "Present frame time and display time on one axis. Click legend pills to toggle." } else { "How long each frame took." }))
                 if ($View.Marks.Count -eq 0) { [void]$say.Add("None was long enough to be a stutter.") }
                 else { [void]$say.Add("$(if ($View.Marks.Count -eq 1) { "Red $redWord marks the stutter." } else { "Red ${redWord}s mark the $(if ($short -gt 0) { "$($View.Marks.Count) longest " })stutters ($redWhy)." })$(if ($short -gt 0) { ' Small dots mark shorter ones.' })") }
                 if ($g.MaxMs -gt $capLine) { [void]$say.Add("Longer frames end at the upper edge.") }
-                if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })the earlier check.") }
+                if ($was) { [void]$say.Add("The grey line is $(if ($View.Runs.Count -gt 1 -or $View.Earlier.Count -gt 1) { "run $($was.Run) of " })$(if ($fileWords) { $fileWords.Grey } else { 'the earlier check' }).") }
             }
         }
         $View.Caption.Text = $say -join " "
@@ -86324,6 +89731,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $el.Add_Click({ param($s, $e) Show-DpcGraphStutter -View $s.Tag.View -Step $s.Tag.Step })
     }
     $save = $win.FindName("BtnGraphSave")
+    if (@($Runs)[0].FromFile) { $save.Visibility = [System.Windows.Visibility]::Collapsed }
     $save.Tag = [PSCustomObject]@{ View = $view; Hint = $hint }
     $save.Add_Click({
         param($s, $e)
@@ -86740,6 +90148,96 @@ function Update-DpcCausesChart {
     }
 }
 
+# How many frames the screen gets for each one that the game renders: 1 without frame generation, 2 or more with it, and -1 with it when
+# that isn't a whole number (it changed on the way) or isn't known. 0: not known whether it was on, or on in only some of the runs.
+function Get-DpcFrameGenFactor {
+    param($Frames)
+    if (-not $Frames -or $Frames.MixedFrameGen -or $Frames.FrameGen -isnot [bool]) { return 0 }
+    if (-not $Frames.FrameGen) { return 1 }
+    if (-not ([double]$Frames.RenderedFps -gt 0.0)) { return -1 }
+    $per = [double]$Frames.AvgFps / [double]$Frames.RenderedFps; $whole = [math]::Round($per)
+    if ($whole -ge 2.0 -and [math]::Abs($per - $whole) -le 0.03 * $whole) { return [int]$whole }
+    return -1
+}
+
+# Where the chart of the last checks says why its lines jump: At (the later one of two neighbours), Say, and Gen: another frame
+# generation, after which the FPS can't be compared with the ones before. What a check doesn't know makes no mark. Points: the chart's.
+# Also where mods or overlays came or went, and another version of DLSS.
+function Get-DpcTrendMarks {
+    param($Points)
+    $pts = @($Points)
+    for ($i = 1; $i -lt $pts.Count; $i++) {
+        $was = $pts[$i - 1]; $is = $pts[$i]; $per = @([int]$was.Gen, [int]$is.Gen)
+        # On without a whole number (-1) is another setting than off (1), but maybe the same as 3x
+        $gen = ($per -notcontains 0 -and $per[0] -ne $per[1] -and ($per -notcontains -1 -or $per -contains 1))
+        $drivers = @(foreach ($p in @($was, $is)) { if ([string]$p.Driver -notin @("", "unknown")) { [string]$p.Driver } })
+        $say = @(
+            if ($gen) { if ($per[1] -gt 1) { "frame gen $($per[1])x" } elseif ($per[1] -eq 1) { "frame gen off" } else { "frame gen on" } }
+            if ($drivers.Count -eq 2 -and $drivers[0] -ne $drivers[1]) { "driver $($drivers[1])" }
+            if ($null -ne $was.Loaded -and $null -ne $is.Loaded) { Get-DpcInGameMark -Was $was.Loaded -Is $is.Loaded }
+            if ([string]$was.Dlss -and [string]$is.Dlss -and [string]$was.Dlss -ne [string]$is.Dlss) { "DLSS $($is.Dlss)" }
+        )
+        # Two things at most, the rest is in the tooltip. First: where there is only room for one.
+        $say = @($say | Where-Object { $_ } | Select-Object -First 2)
+        if ($say.Count -gt 0) { [PSCustomObject]@{ At = $i; Gen = $gen; Say = ($say -join ", "); First = [string]$say[0] } }
+    }
+}
+
+# FPS | Latency | Stutters beside the title of "Your last checks of this game", like the pill of the FPS breakdown. Its place is kept from
+# the start, and it shows up when the past checks have been read and there is more to see than the FPS (Show-DpcTrendPill).
+function New-DpcTrendPill {
+    param($Canvas)
+    $pill = New-Object System.Windows.Controls.Border
+    $pill.Background = Get-CachedBrush "#0B0B0F"; $pill.BorderBrush = Get-CachedBrush "#2D2D3A"; $pill.BorderThickness = [System.Windows.Thickness]::new(1)
+    $pill.CornerRadius = [System.Windows.CornerRadius]::new(6); $pill.Padding = [System.Windows.Thickness]::new(3); $pill.Visibility = [System.Windows.Visibility]::Hidden
+    $row = New-Object System.Windows.Controls.StackPanel; $row.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+    # Say: the card's line about what the chart shows, set by the one who makes the card
+    $state = [PSCustomObject]@{ Canvas = $Canvas; Pill = $pill; Say = $null; Buttons = [System.Collections.Generic.List[object]]::new(); Paint = $null }
+    $state.Paint = {
+        param($St)
+        $mode = [string]$St.Canvas.Tag.Mode
+        foreach ($b in $St.Buttons) {
+            $on = ($mode -eq [string]$b.Content)
+            $b.Background  = if ($on) { Get-CachedBrush "#17171F" } else { [System.Windows.Media.Brushes]::Transparent }
+            $b.BorderBrush = if ($on) { Get-CachedBrush "#38BDF8" } else { [System.Windows.Media.Brushes]::Transparent }
+            $b.Foreground  = if ($on) { Get-CachedBrush "#38BDF8" } else { Get-CachedBrush "#B4B4C2" }
+            $b.FontWeight  = if ($on) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+        }
+        if ($St.Say) { $St.Say.Text = "$(if ($mode -eq "Latency") { "PC latency in ms, lower is better." } elseif ($mode -eq "Stutters") { "Stutters a minute, lower is better." } else { "Average FPS and 1% low." }) Click a point to open that check." }
+    }
+    foreach ($k in @(@("FPS", "Show the average FPS and the 1% low"), @("Latency", "Show the PC latency: from your input reaching the PC to the frame going to the screen"), @("Stutters", "Show how many stutters there were a minute"))) {
+        $b = New-Object System.Windows.Controls.Button
+        $b.Content = $k[0]; $b.ToolTip = $k[1]; $b.Height = 20; $b.Padding = [System.Windows.Thickness]::new(8, 0, 8, 0); $b.FontSize = 10.5
+        if ($state.Buttons.Count -gt 0) { $b.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0) }
+        $b.Tag = $state
+        $b.Add_Click({
+            param($s, $e)
+            $st = $s.Tag
+            if ([string]$st.Canvas.Tag.Mode -eq [string]$s.Content) { return }
+            $st.Canvas.Tag.Mode = [string]$s.Content
+            & $st.Paint $st
+            Update-ChartCanvas -Canvas $st.Canvas -Width $st.Canvas.Tag.Width
+        })
+        $state.Buttons.Add($b); [void]$row.Children.Add($b)
+    }
+    $pill.Child = $row
+    Add-Member -InputObject $Canvas.Tag -NotePropertyMembers @{ Mode = "FPS"; Pill = $state } -Force
+    & $state.Paint $state
+    Show-DpcTrendPill -Canvas $Canvas -Points @()
+    return $pill
+}
+
+# Shows the pill with the figures that there is something to see for: the PC latency from two checks on, the stutters when a check had one
+function Show-DpcTrendPill {
+    param($Canvas, $Points)
+    $st = $Canvas.Tag.Pill
+    if (-not $st) { return }
+    $pts = @($Points | Where-Object { $_ })
+    $can = @{ FPS = $true; Latency = (@($pts | Where-Object { [double]$_.Ms -gt 0.0 }).Count -ge 2); Stutters = ($pts.Count -ge 2 -and @($pts | Where-Object { [double]$_.PerMin -gt 0.0 }).Count -ge 1) }
+    foreach ($b in $st.Buttons) { $b.Visibility = if ($can[[string]$b.Content]) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+    $st.Pill.Visibility = if ($can.Latency -or $can.Stutters) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Hidden }
+}
+
 # The last checks of this game: average and 1% low, from the oldest to the newest. Data: the points (Get-DpcTrendPoints)
 # or a text to show instead.
 function Update-DpcTrendChart {
@@ -86747,10 +90245,29 @@ function Update-DpcTrendChart {
     if ($Data -is [string]) { [void](Add-ChartText -On $On -Text $Data -X 0.0 -Y 4.0 -Room $Width -Color "#B4B4C2" -Size 11.5 -Wrap); return }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $pts = @($Data); $n = $pts.Count
+    # What the pill above it asks for: the FPS as two lines, or one line for another figure. A check that doesn't have that one gets no point.
+    $mode = [string]$On.Tag.Mode
+    $lines = @(if ($mode -eq "Latency") { , @("Ms", "#0EA5E9", "Latency") } elseif ($mode -eq "Stutters") { , @("PerMin", "#0EA5E9", "Stutters") } else { , @("Low", "#8B5CF6", "1% low"); , @("Avg", "#0EA5E9", "Average") })
+    $has = { param($P, [string]$Name) if ($Name -eq "Ms") { [double]$P.Ms -gt 0.0 } elseif ($Name -eq "PerMin") { $null -ne $P.PerMin -and [double]$P.PerMin -ge 0.0 } else { $true } }
+    # The figures of a check that aren't in the chart, for its tooltip
+    $facts = {
+        param($P)
+        $ran = @(
+            if (& $has $P "PerMin") { if ([double]$P.PerMin -gt 0.0) { [string]::Format($inv, "{0:0.0} stutters a minute", [object[]]@([double]$P.PerMin)) } else { "No stutters" } }
+            if (& $has $P "Ms") { [string]::Format($inv, "PC latency {0:0.0} ms", [object[]]@([double]$P.Ms)) }
+        ) -join ", "
+        $with = @(
+            if ([string]$P.Driver -notin @("", "unknown")) { "Driver $($P.Driver)" }
+            if ([int]$P.Gen -gt 1) { "frame generation $([int]$P.Gen)x" } elseif ([int]$P.Gen -lt 0) { "frame generation on" }
+        ) -join ", "
+        $in = @(@($P.Loaded) + @(if ($P.Dlss) { "DLSS $($P.Dlss)" }) | Where-Object { $_ }) -join ", "
+        "$(if ($in) { "`nIn the game: $in" })$(if ($ran) { "`n$ran" })$(if ($with) { "`n$($with.Substring(0, 1).ToUpperInvariant())$($with.Substring(1))" })"
+    }
     $left = 34.0; $right = 62.0; $top = 18.0; $h = $On.Height - $top - 22.0; $w = $Width - $left - $right
     # Lines don't have to start at 0, but a small change must not look like a big one: at least a fifth of the highest value
     $hi = 0.0; $lo = 1000000.0
-    foreach ($p in $pts) { $hi = [math]::Max($hi, [math]::Max($p.Avg, $p.Low)); $lo = [math]::Min($lo, [math]::Min($p.Avg, $p.Low)) }
+    foreach ($p in $pts) { foreach ($s in $lines) { if (& $has $p $s[0]) { $hi = [math]::Max($hi, [double]$p.($s[0])); $lo = [math]::Min($lo, [double]$p.($s[0])) } } }
+    if ($mode -eq "Stutters") { $lo = 0.0 }
     $lo = [math]::Min($lo, 0.8 * $hi)
     $step = (Get-ChartAxis -Want ($hi - $lo) -Steps 4).Step
     $from = [math]::Max(0.0, $step * [math]::Floor($lo / $step)); $to = $step * [math]::Ceiling($hi / $step)
@@ -86800,11 +90317,45 @@ function Update-DpcTrendChart {
         [void](Add-ChartText -On $On -Text $(if ($rare) { "On battery" } else { "Plugged in" }) -X ($at + 4.0) -Y 0.0 -Room 52.0 -Align $(if ($at -lt $x) { "Right" } else { "Left" }) -Color "#B4B4C2")
         $said = $true
     }
-    foreach ($s in @(@("Low", "#8B5CF6", "1% low"), @("Avg", "#0EA5E9", "Average"))) {
+    # Between two checks with another frame generation or another graphics driver: a dashed line, and the words for it under the axis, below
+    # the line if there is room, else beside it or beside the words that are in the way. Frame generation gets its words first, because it
+    # explains more. What finds no place is in the tooltip.
+    $marks = @(Get-DpcTrendMarks -Points $pts); $anew = @{}; $under = [System.Collections.Generic.List[double[]]]::new()
+    # The names at the lines' ends (below) can hang down to these words: then the words end before them
+    $last = @($pts | Where-Object { & $has $_ $lines[0][0] } | Select-Object -Last 1)
+    $deep = if ($last.Count -gt 0) { & $yOf $last[0].($lines[0][0]) } else { 0.0 }
+    if ($lines.Count -gt 1) { $deep = [math]::Max($deep, 0.5 * ((& $yOf $pts[$n - 1].Avg) + (& $yOf $pts[$n - 1].Low)) + 15.0) }
+    $edge = if ($deep + 16.0 -gt $top + $h + 5.0) { $Width - $right + 2.0 } else { $Width }
+    foreach ($m in @($marks | Where-Object { $_.Gen }) + @($marks | Where-Object { -not $_.Gen })) {
+        if ($m.Gen) { $anew[[int]$m.At] = $true }
+        $x = [math]::Floor(0.5 * ((& $xOf ($m.At - 1)) + (& $xOf $m.At))) + 0.5
+        $dash = Add-ChartPath -On $On -Data ([string]::Format($inv, "M{0:0.#},{1:0.#} V{2:0.#}", [object[]]@($x, $top, ($top + $h + 4.0)))) -Stroke "#5B5B6B"
+        $dash.StrokeDashArray = [System.Windows.Media.DoubleCollection]::new([double[]]@(3.0, 3.0))
+        $words = Add-ChartText -On $On -Text $m.Say -X 0.0 -Y ($top + $h + 5.0) -Color "#B4B4C2"
+        $spot = -1.0
+        # Two things at one line: only the first of them where there isn't room for both
+        foreach ($say in @($m.Say, $m.First | Where-Object { $_ } | Select-Object -Unique)) {
+            if ($spot -ge 0.0) { break }
+            $words.Text = $say
+            $words.Measure([System.Windows.Size]::new(4000.0, 400.0)); $long = $words.DesiredSize.Width
+            $spots = @(($x - 0.5 * $long), ($x - $long + 6.0), ($x - 6.0)) + @(foreach ($u in $under) { if ($u[1] + 14.0 -gt $x -and $u[1] - 12.0 -le $x) { $u[1] + 8.0 }; if ($u[0] - 14.0 -lt $x -and $u[0] + 12.0 -ge $x) { $u[0] - 8.0 - $long } })
+            foreach ($c in $spots) { if ($spot -lt 0.0 -and $c -ge 0.0 -and $c + $long -le $edge -and @($under | Where-Object { $_[0] -lt $c + $long + 6.0 -and $_[1] -gt $c - 6.0 }).Count -eq 0) { $spot = $c } }
+        }
+        if ($spot -lt 0.0) { $On.Children.Remove($words); continue }
+        [System.Windows.Controls.Canvas]::SetLeft($words, $spot); $under.Add([double[]]@($spot, ($spot + $long)))
+    }
+    foreach ($s in $lines) {
         $line = [System.Text.StringBuilder]::new()
-        for ($i = 0; $i -lt $n; $i++) { [void]$line.Append([string]::Format($inv, "{0}{1:0.#},{2:0.#} ", [object[]]@($(if ($i) { "L" } else { "M" }), (& $xOf $i), (& $yOf $pts[$i].($s[0]))))) }
+        # After another frame generation the line begins anew, so that it doesn't look like a gain or a loss
+        $begin = $true
+        for ($i = 0; $i -lt $n; $i++) {
+            if ($anew[$i]) { $begin = $true }
+            if (-not (& $has $pts[$i] $s[0])) { continue }
+            [void]$line.Append([string]::Format($inv, "{0}{1:0.#},{2:0.#} ", [object[]]@($(if ($begin) { "M" } else { "L" }), (& $xOf $i), (& $yOf $pts[$i].($s[0]))))); $begin = $false
+        }
         [void](Add-ChartPath -On $On -Data $line.ToString() -Stroke $s[1] -Thick 2.0)
         for ($i = 0; $i -lt $n; $i++) {
+            if (-not (& $has $pts[$i] $s[0])) { continue }
             $size = if ($pts[$i].Current) { 12.0 } else { 9.0 }
             [void](Add-ChartBox -On $On -X ((& $xOf $i) - 0.5 * $size) -Y ((& $yOf $pts[$i].($s[0])) - 0.5 * $size) -Width $size -Height $size -Fill $s[1] -Line $(if ($pts[$i].Current) { "#FFFFFF" } else { "#08080C" }) -Radius (0.5 * $size) -Thick 1.5)
         }
@@ -86812,19 +90363,25 @@ function Update-DpcTrendChart {
     # The lines' names at their ends, without covering each other
     $ya = & $yOf $pts[$n - 1].Avg; $yl = & $yOf $pts[$n - 1].Low
     if ($yl - $ya -lt 30.0) { $mid = 0.5 * ($ya + $yl); $ya = $mid - 15.0; $yl = $mid + 15.0 }
-    foreach ($s in @(@($ya, "Average", $pts[$n - 1].Avg), @($yl, "1% low", $pts[$n - 1].Low))) {
+    $ends = @(, @($ya, "Average", $pts[$n - 1].Avg); , @($yl, "1% low", $pts[$n - 1].Low))
+    if ($lines.Count -eq 1) { $ends = @(@($pts | Where-Object { & $has $_ $lines[0][0] }) | Select-Object -Last 1 | ForEach-Object { $v = [double]$_.($lines[0][0]); , @((& $yOf $v), $lines[0][2], $v) }) }
+    foreach ($s in $ends) {
         [void](Add-ChartText -On $On -Text $s[1] -X ($Width - $right + 8.0) -Y ($s[0] - 15.0) -Color "#E4E4E7" -Size 11 -Bold)
-        [void](Add-ChartText -On $On -Text ([string]::Format($inv, "{0:0.0}", [object[]]@([double]$s[2]))) -X ($Width - $right + 8.0) -Y ($s[0] - 1.0) -Color "#B4B4C2")
+        [void](Add-ChartText -On $On -Text ([string]::Format($inv, $(if ($mode -eq "Latency") { "{0:0.0} ms" } else { "{0:0.0}" }), [object[]]@([double]$s[2]))) -X ($Width - $right + 8.0) -Y ($s[0] - 1.0) -Color "#B4B4C2")
     }
-    [void](Add-ChartText -On $On -Text "oldest" -X $left -Y ($top + $h + 5.0))
-    [void](Add-ChartText -On $On -Text "newest" -X ($left + $w) -Y ($top + $h + 5.0) -Align Right)
+    # Not where the words of a mark stand
+    foreach ($o in @(@("oldest", $left, "Left"), @("newest", ($left + $w), "Right"))) {
+        $t = Add-ChartText -On $On -Text $o[0] -X $o[1] -Y ($top + $h + 5.0) -Align $o[2]
+        $t.Measure([System.Windows.Size]::new(4000.0, 400.0)); $l = [System.Windows.Controls.Canvas]::GetLeft($t); $r = $l + $t.DesiredSize.Width
+        if (@($under | Where-Object { $_[0] -lt $r + 6.0 -and $_[1] -gt $l - 6.0 }).Count -gt 0) { $On.Children.Remove($t) }
+    }
     # The whole height of a point can be pointed at and clicked
     $each = if ($n -gt 1) { ($w - 16.0) / ($n - 1.0) } else { $w }
     for ($i = 0; $i -lt $n; $i++) {
         $p = $pts[$i]
         $hit = [System.Windows.Controls.Border]::new()
         $hit.Width = [math]::Max(12.0, [math]::Min(60.0, $each)); $hit.Height = $h + 12.0; $hit.Background = [System.Windows.Media.Brushes]::Transparent
-        $hit.ToolTip = "$([string]::Format($inv, "{0}`nAverage {1:0.0} FPS, 1% low {2:0.0}, 0.1% low {3:0.0}", [object[]]@($p.Time, $p.Avg, $p.Low, $p.Low01)))$(if ($p.OnBattery -eq $true) { "`nOn battery" })$(if ($p.Note) { "`n$($p.Note)" })$(if ($p.Current) { "`nThis check" } elseif ($p.File) { "`nClick to open it" })"
+        $hit.ToolTip = "$([string]::Format($inv, "{0}`nAverage {1:0.0} FPS, 1% low {2:0.0}, 0.1% low {3:0.0}", [object[]]@($p.Time, $p.Avg, $p.Low, $p.Low01)))$(& $facts $p)$(if ($p.OnBattery -eq $true) { "`nOn battery" })$(if ($p.Note) { "`n$($p.Note)" })$(if ($p.Current) { "`nThis check" } elseif ($p.File) { "`nClick to open it" })"
         [System.Windows.Controls.ToolTipService]::SetInitialShowDelay($hit, 120)
         if (-not $p.Current -and $p.File) {
             $hit.Cursor = [System.Windows.Input.Cursors]::Hand
@@ -86857,9 +90414,11 @@ function Get-DpcTrendPoints {
         if (-not $r -or $r.Problem -or [double]$r.SleptSec -ge 1.0 -or -not $r.Frames -or [string]$r.Frames.Game -ine $game -or -not ([double]$r.Frames.AvgFps -gt 0.0)) { continue }
         $now = ($r.Time -eq $time)
         if ($now) { if ($has -or $slept) { continue }; $has = $true }
-        $all.Add([PSCustomObject]@{ Time = [string]$r.Time; File = [string]$r.File; Avg = [double]$r.Frames.AvgFps; Low = [double]$r.Frames.Low1Fps; Low01 = [double]$r.Frames.Low01Fps; Note = [string]$r.Note; Current = $now; OnBattery = $r.OnBattery })
+        $all.Add([PSCustomObject]@{ Time = [string]$r.Time; File = [string]$r.File; Avg = [double]$r.Frames.AvgFps; Low = [double]$r.Frames.Low1Fps; Low01 = [double]$r.Frames.Low01Fps; Note = [string]$r.Note; Current = $now; OnBattery = $r.OnBattery; Driver = [string]$r.Driver; Gen = [int]$r.Frames.FrameGen; Loaded = $r.Frames.Loaded; Dlss = [string]$r.Frames.Dlss; Ms = [double]$r.Frames.PcLatencyMs
+            PerMin = $(if ($null -ne $r.Frames.StuttersPerMin -and [double]$r.Frames.StuttersPerMin -ge 0.0) { [double]$r.Frames.StuttersPerMin } elseif ([double]$r.Seconds -gt 0.0) { 60.0 * [double]$r.Frames.Stutters / ([double]$r.Seconds * [math]::Max(1, [int]$r.Runs)) } else { -1.0 }) })
     }
-    if (-not $has -and -not $slept) { $all.Add([PSCustomObject]@{ Time = $time; File = ""; Avg = [double]$f.AvgFps; Low = [double]$f.Low1Fps; Low01 = [double]$f.Low01Fps; Note = ""; Current = $true; OnBattery = $Snapshot.OnBattery }) }
+    $brief = if ($f.InGame -is [array]) { Get-DpcInGameShort $f } else { $null }
+    if (-not $has -and -not $slept) { $all.Add([PSCustomObject]@{ Time = $time; File = ""; Loaded = $brief.Loaded; Dlss = [string]$brief.Dlss; Avg = [double]$f.AvgFps; Low = [double]$f.Low1Fps; Low01 = [double]$f.Low01Fps; Note = ""; Current = $true; OnBattery = $Snapshot.OnBattery; Driver = [string]$Snapshot.ShortDriver; Gen = (Get-DpcFrameGenFactor $f); Ms = [double]$f.PcLatencyMs; PerMin = $(if ($null -ne $f.StuttersPerMin) { [double]$f.StuttersPerMin } else { -1.0 }) }) }
     $sorted = @($all | Sort-Object -Property { Get-DpcCheckOrder -File $_.File -Time $_.Time })
     # The newest 12. An older check on screen stays in: then it is the first of them.
     $last = @($sorted | Select-Object -Last 12)
@@ -86891,6 +90450,7 @@ function Start-DpcTrendRead {
     $finishTrend = {
         param($rows, $cv, $snap)
         $pts = @(Get-DpcTrendPoints -Rows $rows -Snapshot $snap)
+        Show-DpcTrendPill -Canvas $cv -Points $pts
         $cv.Tag.Data = if ($pts.Count -gt 1) { $pts } elseif (Get-DpcHistoryOn) { if ([double]$snap.SleptSec -ge 1.0) { "The PC slept or stood still during this check, so it isn't in the chart." } else { "This is the first check of this game for this chart. From the next one on, you see here whether it got better." } } else { "Your checks aren't kept now. 'Past checks' has the switch for it: with it on, you see here whether the game got better." }
         Update-ChartCanvas -Canvas $cv -Width $cv.Tag.Width
     }
@@ -86918,6 +90478,7 @@ function Start-DpcTrendRead {
             elseif ($st.Stamps[$f] -and $Script:DpcHistorySummaryCache.ContainsKey($st.Stamps[$f])) { $Script:DpcHistorySummaryCache[$st.Stamps[$f]] }
         })
         $pts = @(Get-DpcTrendPoints -Rows $rows -Snapshot $st.Snapshot)
+        Show-DpcTrendPill -Canvas $st.Canvas -Points $pts
         $st.Canvas.Tag.Data = if ($pts.Count -gt 1) { $pts } elseif (Get-DpcHistoryOn) { if ([double]$st.Snapshot.SleptSec -ge 1.0) { "The PC slept or stood still during this check, so it isn't in the chart." } else { "This is the first check of this game for this chart. From the next one on, you see here whether it got better." } } else { "Your checks aren't kept now. 'Past checks' has the switch for it: with it on, you see here whether the game got better." }
         Update-ChartCanvas -Canvas $st.Canvas -Width $st.Canvas.Tag.Width
     } -OnError {
@@ -86937,7 +90498,7 @@ function Add-DpcChartRow {
     if ($fpsData) {
         $fpsCv = New-ChartCanvas -Height $high -Data $fpsData -Draw "Update-DpcChartFps"
         $fpsToggle = New-DpcChartFpsToggle -Canvas $fpsCv
-        $fpsSay = if ($fpsData.HasFrameGen) { "On-screen FPS vs. lows and rendered FPS" } else { "Average FPS vs. 1% and 0.1% lows" }
+        $fpsSay = if ($fpsData.HasFrameGen -and -not (@($Runs)[0].FromFile -and @($Runs)[0].Graph -and -not @($Runs)[0].Graph.OnScreen)) { "On-screen FPS vs. lows and rendered FPS" } else { "Average FPS vs. 1% and 0.1% lows" }
         $fpsFoot = if ($fpsData.HasPercentiles) { "1% / 0.1% low: average of slowest frames. P95 / P1 / P0.1: percentiles." } else { "1% / 0.1% low: average of slowest frames (CapFrameX method)." }
         [void]$cards.Add((New-DpcChartCard -Make $Make -Title "FPS breakdown" -Say $fpsSay -Chart $fpsCv -Foot $fpsFoot -HeaderRight $fpsToggle))
     }
@@ -86947,13 +90508,14 @@ function Add-DpcChartRow {
     }
     $trend = $null
     $snap = if ($Script:DpcCtx) { $Script:DpcCtx.LastSnapshot } else { $null }
-    if ($DpcHistoryDir -and (Get-DpcSnapshotFrames $snap)) {
+    if ($DpcHistoryDir -and (Get-DpcSnapshotFrames $snap) -and -not @($Runs)[0].FromFile) {
         $trend = New-ChartCanvas -Height $high -Data "Loading..." -Draw "Update-DpcTrendChart"
-        [void]$cards.Add((New-DpcChartCard -Make $Make -Title "Your last checks of this game" -Say "Average FPS and 1% low. Click a point to open that check." -Chart $trend -Foot "Only checks of the same scene can be compared."))
+        [void]$cards.Add((New-DpcChartCard -Make $Make -Title "Your last checks of this game" -Say "Average FPS and 1% low. Click a point to open that check." -Chart $trend -Foot "Only checks of the same scene can be compared." -HeaderRight (New-DpcTrendPill -Canvas $trend)))
+        $trend.Tag.Pill.Say = $cards[$cards.Count - 1].Child.Children[1]
     }
     $bins = @(Get-DpcRateBins -Runs $Runs)
     if ($bins.Count -gt 0) {
-        [void]$cards.Add((New-DpcChartCard -Make $Make -Title "Time spent at each frame rate" -Say "How much of the check ran in each range" -Chart (New-ChartCanvas -Height $high -Data $bins -Draw "Update-DpcRatesChart") -Foot "Measured every quarter of a second."))
+        [void]$cards.Add((New-DpcChartCard -Make $Make -Title "Time spent at each frame rate" -Say "How much of the $(if (@($Runs)[0].FromFile) { 'time was' } else { 'check ran' }) in each range" -Chart (New-ChartCanvas -Height $high -Data $bins -Draw "Update-DpcRatesChart") -Foot "Measured every quarter of a second."))
     }
     if ($cards.Count -eq 0) { return }
     $cols = if ($cards.Count -ge 4) { 2 } else { $cards.Count }
@@ -87251,6 +90813,12 @@ function Add-DpcFramesCard {
                     $name.Width = 120
                     [void]$row.Children.Add($name)
                 }
+                if ([string]$facts[$i] -like "In the game: *") {
+                    # A name and its version stay on one line
+                    $said = [regex]::Replace($said, '(?<=[^,| ]) (?=[^| (])', [string][char]0xA0)
+                    $row.Background = [System.Windows.Media.Brushes]::Transparent
+                    $row.ToolTip = "What was loaded in the game right after the recording, as far as ZeroHook knows it by name. Loaded doesn't mean switched on."
+                }
                 [void]$row.Children.Add((& $Make.Txt ($said -replace '\s+\|\s+', $dot) "#C9C9D4" 12.5 $false $true "0,0,0,0"))
                 [void]$side.Children.Add($row)
             }
@@ -87267,7 +90835,7 @@ function Add-DpcFramesCard {
     $listed = (@($Runs | Where-Object { $_ -and $_.Graph -and @($_.Graph.StutterText | Where-Object { $_ }).Count -gt 0 }).Count -gt 0)
     if ($Frames.Rows.Count -gt 0 -and -not $listed) {
         $named = (@($Frames.Rows | Where-Object { $_.Cause }).Count -gt 0)
-        [void]$sp.Children.Add((& $Make.Txt $(if ($named) { "The stutters and what was behind them" } else { "Stutters and the driver work inside them" }) "#FFFFFF" 12 $true $true "0,6,0,4"))
+        [void]$sp.Children.Add((& $Make.Txt $(if ($named) { "The stutters and what was behind them" } elseif (@($Runs)[0].FromFile) { "The stutters" } else { "Stutters and the driver work inside them" }) "#FFFFFF" 12 $true $true "0,6,0,4"))
         foreach ($r in $Frames.Rows) {
             $g = New-Object System.Windows.Controls.Grid
             $g.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
@@ -87352,6 +90920,7 @@ function Open-DpcToolLink {
         "graphics"   { [void](Open-WindowsSecurityPage -Uri "ms-settings:display-advancedgraphics" -Where "Settings > System > Display > Graphics (Windows 10: Graphics settings)") }
         "history"    { Invoke-UiAction "Open change history" { Show-ChangeHistoryWindow } }
         "usbportmap" { Open-AppPlace -Key "usbmap" }
+        "whatchanged" { Open-AppPlace -Key "whatchanged" }
     }
 }
 
@@ -87378,6 +90947,31 @@ function Add-DpcToolLink {
         $lnk.Add_Click({ param($linkSender, $e) $e.Handled = $true; Open-DpcToolLink -Key ([string]$linkSender.Tag) })
         [void]$tb.Inlines.Add($lnk)
     }
+    [void]$To.Children.Add($tb)
+}
+
+# Below a comparison of two checks from different days: a link to "What changed?", which has everything else that changed on this PC
+# meanwhile. That window goes back 30 days, so there is no link when the older check is from before that. Beside: "Open Change History" is
+# the last thing in To, and the link stands next to it. First: nothing above it says what was changed in ZeroHook.
+function Add-DpcPcChangesLink {
+    param($To, $Comparison, [switch]$Beside, [switch]$First, [DateTime]$Now = [DateTime]::Now)
+    $days = @(foreach ($side in @($Comparison.BaselineMeta, $Comparison.CurrentMeta)) { $at = ConvertTo-DpcJournalTime ("$side" -split '  \|  ')[0].Trim(); if ($at) { $at.Substring(0, 10) } })
+    $since = $Now.Date.AddDays(-30).ToString("yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+    if ($days.Count -ne 2 -or $days[0] -ceq $days[1] -or @($days | Where-Object { [string]::CompareOrdinal($_, $since) -lt 0 }).Count -gt 0) { return }
+    $lnk = [System.Windows.Documents.Hyperlink]::new([System.Windows.Documents.Run]::new($(if ($First) { "What changed on this PC?" } else { "What else changed on this PC?" })))
+    $lnk.Foreground = Get-CachedBrush "#38BDF8"; $lnk.FontWeight = [System.Windows.FontWeights]::SemiBold; $lnk.Cursor = [System.Windows.Input.Cursors]::Hand
+    $lnk.ToolTip = "Opens 'What changed?': updates, drivers, programs and settings, day by day"
+    $lnk.Tag = "whatchanged"
+    $lnk.Add_Click({ param($linkSender, $e) $e.Handled = $true; Open-DpcToolLink -Key ([string]$linkSender.Tag) })
+    $last = if ($To.Children.Count -gt 0) { $To.Children[$To.Children.Count - 1] } else { $null }
+    if ($Beside -and $last -is [System.Windows.Controls.TextBlock]) {
+        [void]$last.Inlines.Add([System.Windows.Documents.Run]::new("      ")); [void]$last.Inlines.Add($lnk)
+        return
+    }
+    if ($last -and -not $First) { $last.Margin = [System.Windows.Thickness]::new(0) }
+    $tb = [System.Windows.Controls.TextBlock]::new()
+    $tb.FontSize = 11.5; $tb.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left; $tb.Margin = [System.Windows.Thickness]::new(0, 1, 0, 7)
+    [void]$tb.Inlines.Add($lnk)
     [void]$To.Children.Add($tb)
 }
 
@@ -87477,16 +91071,12 @@ function Render-DpcOverviewPanel {
         $refHead = New-Object System.Windows.Controls.DockPanel
         $refHead.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
         [void]$refHead.Children.Add((& $mkTxt "What the latency colors mean" "#FFFFFF" 14.5 $true $false "0,0,18,0"))
-        $guide = & $mkTxt "Microsoft's guidelines: DPC under 100 us, ISR under 25 us" "#8E8E9C" 12 $false $true "0,0,0,0"
-        $guide.TextAlignment = [System.Windows.TextAlignment]::Right
-        $guide.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        [void]$refHead.Children.Add($guide)
         [void]$rsp.Children.Add($refHead)
         foreach ($lg in @(
-            @("< 100 us", "#4ADE80", "Within Microsoft's DPC guideline"),
-            @("100 - 249 us", "#38BDF8", "Normal gaming range, rarely felt"),
-            @("250 - 999 us", "#FBBF24", "Elevated spike: worth checking the driver, power saving or polling apps"),
-            @(">= 1000 us", "#F87171", "High spike (1 ms or more): likely source of micro-stutters or audio crackles")
+            @("< 250 us", "#4ADE80", "Fine (Microsoft's guidelines for drivers are stricter: DPC 100 us, ISR 25 us)"),
+            @("250 - 999 us", "#38BDF8", "Longer than usual, but too short to hear or to make a game stutter: nothing to fix"),
+            @("1 - 3 ms", "#FBBF24", "Worth checking: sound can crackle, and a frame can take a little longer"),
+            @("over 3 ms", "#F87171", "Too long: sound can drop out and games can hitch")
         )) {
             $lb = New-Object System.Windows.Controls.Border
             $lb.BorderBrush = Get-CachedBrush "#1B1B24"; $lb.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1); $lb.Padding = [System.Windows.Thickness]::new(0, 8, 0, 7)
@@ -87498,7 +91088,6 @@ function Render-DpcOverviewPanel {
             $lb.Child = $lr
             [void]$rsp.Children.Add($lb)
         }
-        [void]$rsp.Children.Add((& $mkTxt "In a game, its frame times decide: without stutters, the graphics driver's spikes under 2 ms are blue too." "#C9C9D4" 12.5 $false $true "0,12,0,0"))
         [void]$rsp.Children.Add((& $mkTxt "'Copy report' copies the whole report as plain text, ready for Discord or any AI." "#8E8E9C" 12.5 $false $true "0,6,0,0"))
         $refCard.Child = $rsp
         [System.Windows.Controls.Grid]::SetColumn($refCard, 2)
@@ -87601,14 +91190,16 @@ function Render-DpcOverviewPanel {
     # What a line calls "below" stays below it: the drivers that the timer's line sends to, and the note about interrupts
     # that held up a DPC, which the clean line names itself.
     $redDriver = @($sumOrder | Where-Object { $_.Kind -eq "Culprit" -and $_.Severity -eq "Bad" }).Count -gt 0
-    $sumTop = @($sumOrder | Where-Object { $_.Kind -ne "Note" -and ($_.Severity -eq "Bad" -or ($_.Severity -eq "Warn" -and (-not $framesShown -or ($redDriver -and $_.Body -like "*any drivers below*")))) })
+    $sumTop = @($sumOrder | Where-Object { $_.Kind -ne "Note" -and ($_.Severity -eq "Bad" -or ($_.Severity -eq "Warn" -and (-not $framesShown -or ($redDriver -and $_.Body -like "*drivers below*")))) })
     $namedBelow = @($sumOrder | Where-Object { $_.Kind -eq "Main" -and $_.Body -like "*(Nested ISR, below)*" }).Count -gt 0
     $sumNotes = @($sumOrder | Where-Object { $_.Kind -eq "Note" -and $_.Tag -ne "Game open" -and -not ($namedBelow -and $_.Tag -eq "Nested ISR") })
     if ($Model.VerdictLevel -ne "Good" -and $sumNotes.Count -gt 0 -and ($framesShown -or ($sumTop.Count -eq 0 -and @($sumNotes | Where-Object { $_.Severity -eq "Warn" }).Count -gt 0))) {
         $sumOrder = $sumTop + $sumNotes + @($Model.SummaryItems | Where-Object { $sumTop -notcontains $_ -and $sumNotes -notcontains $_ })
     }
+    # A busy CPU as the only thing that is red: its note goes on top, as the card's title says
+    if ($Model.VerdictBadge -eq "Busy CPU") { $sumOrder = @(@($sumOrder | Where-Object { $_.Tag -eq "Busy CPU" }) + @($sumOrder | Where-Object { $_.Tag -ne "Busy CPU" })) }
     $hasToolLinks = [bool](Get-Command -Name 'Add-DpcToolLink' -ErrorAction SilentlyContinue)
-    $foldTags = @("Game open", "Graphics driver", "System timer resolution", "Timer tweak")
+    $foldTags = @("Game open", "Graphics driver", "Long pauses", "Timer", "System timer resolution", "Timer tweak")
     # Without stutters the Frame Times card right below says the same
     if ($framesShown -and $Model.VerdictLevel -eq "Good") { $foldTags += "Frame times" }
     # How several runs were averaged is no verdict either
@@ -87629,9 +91220,10 @@ function Render-DpcOverviewPanel {
             $mc = if ($si.Severity -eq "Bad") { "#FCA5A5" } elseif ($si.Severity -eq "Warn") { "#E4E4E7" } else { "#C9C9D4" }
             $said = & $mkTxt $si.Body $mc 12.5 $false $true "0,0,0,0"
         } elseif ($si.Kind -eq "Culprit" -and -not $isLead) {
-            $cBar = if ($si.Severity -eq "Bad") { "#EF4444" } else { "#D97706" }
+            # Info: a driver under 1 ms in a report of an earlier version
+            $cBar = if ($si.Severity -eq "Bad") { "#EF4444" } elseif ($si.Severity -eq "Info") { "#38BDF8" } else { "#D97706" }
             $cBd  = if ($si.Severity -eq "Bad") { "#461E22" } else { "#2D2D3A" }
-            $cFg  = if ($si.Severity -eq "Bad") { "#FCA5A5" } else { "#FCD34D" }
+            $cFg  = if ($si.Severity -eq "Bad") { "#FCA5A5" } elseif ($si.Severity -eq "Info") { "#C9C9D4" } else { "#FCD34D" }
             $cb = & $mkCard "#08080C" $cBd "0,0" "0,2,0,8"
             $cGrid = New-Object System.Windows.Controls.Grid
             $cStripe = New-Object System.Windows.Controls.Border
@@ -87648,15 +91240,17 @@ function Render-DpcOverviewPanel {
             [void]$vTo.Children.Add($cb)
             continue
         } elseif ($si.Kind -eq "Culprit") {
-            $said = & $mkTxt $si.Body $(if ($si.Severity -eq "Bad") { "#FCA5A5" } else { "#FCD34D" }) 12.5 $true $true "0,0,0,0"
+            $said = & $mkTxt $si.Body $(if ($si.Severity -eq "Bad") { "#FCA5A5" } elseif ($si.Severity -eq "Info") { "#C9C9D4" } else { "#FCD34D" }) 12.5 $true $true "0,0,0,0"
         } else {
-            $nTagClr = if ($si.Severity -eq "Warn") { "#FCD34D" } else { "#38BDF8" }
+            $nTagClr = if ($si.Severity -eq "Bad") { "#FCA5A5" } elseif ($si.Severity -eq "Warn") { "#FCD34D" } else { "#38BDF8" }
             $nBody = [string]$si.Body
             if ($framesShown -and $si.Tag -eq "Frame times") { $nBody = $nBody -replace '^.+? ran at [0-9.]+ FPS on average.*?, 0\.1% low [0-9.]+\.\s+', '' }
             $said = & $mkTxt "" "#C9C9D4" 12.5 $false $true "0,0,0,0"
             $r1 = New-Object System.Windows.Documents.Run("$($si.Tag): ")
             $r1.FontWeight = [System.Windows.FontWeights]::SemiBold; $r1.Foreground = Get-CachedBrush $nTagClr
-            [void]$said.Inlines.Add($r1); [void]$said.Inlines.Add((New-Object System.Windows.Documents.Run($nBody)))
+            # Not twice: without a game's frame times the title above is the same name
+            if (-not ($isLead -and $SummaryPanel -and -not $framesShown -and $si.Tag -eq $Model.VerdictBadge)) { [void]$said.Inlines.Add($r1) }
+            [void]$said.Inlines.Add((New-Object System.Windows.Documents.Run($nBody)))
         }
         if ($isLead) {
             $said.Margin = [System.Windows.Thickness]::new(0, 0, 14, 0)
@@ -87734,7 +91328,9 @@ function Render-DpcOverviewPanel {
         $bHdr = New-Object System.Windows.Controls.DockPanel
         $bHdr.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
         $names = if ($bl.PastChecks) { @("Before", "After") } else { @("Baseline", "Current") }
-        $bPill = & $mkPill $(if ($bl.PastChecks) { "Two past checks" } else { "Baseline diff" }) "#0D1722" "#1E4361" "#38BDF8" 10.5
+        $blWords = if ($bl.OfFile) { Get-DpcFileWords $bl.OfFile }
+        if ($blWords) { $names = @($blWords.B, $blWords.C) }
+        $bPill = & $mkPill $(if ($blWords) { $blWords.Pill } elseif ($bl.PastChecks) { "Two past checks" } else { "Baseline diff" }) "#0D1722" "#1E4361" "#38BDF8" 10.5
         [System.Windows.Controls.DockPanel]::SetDock($bPill, [System.Windows.Controls.Dock]::Right)
         [void]$bHdr.Children.Add($bPill)
         if ($bl.PSObject.Properties['DriverChange'] -and $bl.DriverChange) {
@@ -87743,10 +91339,11 @@ function Render-DpcOverviewPanel {
             [System.Windows.Controls.DockPanel]::SetDock($dChgPill, [System.Windows.Controls.Dock]::Right)
             [void]$bHdr.Children.Add($dChgPill)
         }
-        [void]$bHdr.Children.Add((& $mkTxt $(if ($bl.PastChecks) { "Before and after" } else { "Comparison vs Saved Baseline" }) "#FFFFFF" 13 $true $true "0,0,0,0"))
+        [void]$bHdr.Children.Add((& $mkTxt $(if ($blWords) { $blWords.Card } elseif ($bl.PastChecks) { "Before and after" } else { "Comparison vs Saved Baseline" }) "#FFFFFF" 13 $true $true "0,0,0,0"))
         [void]$bSp.Children.Add($bHdr)
         if ($bl.BaselineMeta) { [void]$bSp.Children.Add((& $mkTxt "$($names[0]): $($bl.BaselineMeta)" "#A1A1AA" 11 $false $true "0,0,0,2")) }
-        if ($bl.CurrentMeta)  { [void]$bSp.Children.Add((& $mkTxt "$($names[1]):  $($bl.CurrentMeta)" "#A1A1AA" 11 $false $true "0,0,0,4")) }
+        if ($bl.CurrentMeta)  { [void]$bSp.Children.Add((& $mkTxt "$($names[1]):$(if ($bl.OfFile -ne "First") { ' ' }) $($bl.CurrentMeta)" "#A1A1AA" 11 $false $true "0,0,0,4")) }
+        $pcAsk = [bool](-not $blWords -and (Get-Command -Name 'Add-DpcPcChangesLink' -ErrorAction SilentlyContinue))
         foreach ($bn in $bl.Notes) {
             if ($bn -match '^Verdict: ([^.]+)\. (.+)$') {
                 $vClr = switch -Wildcard ($Matches[1]) { "A real gain" { "#4ADE80" } "A real loss" { "#F87171" } "No real*" { "#D4D4D8" } default { "#FBBF24" } }
@@ -87760,6 +91357,7 @@ function Render-DpcOverviewPanel {
                 $bnLink = ($hasToolLinks -and $bn.StartsWith("Changed") -and (Get-DpcToolLink -Text $bn))
                 [void]$bSp.Children.Add((& $mkTxt $bn "#D4D4D8" 11 $false $true $(if ($bnLink) { "0,0,0,0" } else { "0,0,0,4" })))
                 if ($bnLink) { Add-DpcToolLink -To $bSp -Text $bn; $bSp.Children[$bSp.Children.Count - 1].Margin = [System.Windows.Thickness]::new(0, 1, 0, 7) }
+                if ($pcAsk -and $bn.StartsWith("Changed")) { Add-DpcPcChangesLink -To $bSp -Comparison $bl -Beside:([bool]$bnLink); $pcAsk = $false }
                 continue
             }
             # Amber is for what makes the two checks hard to compare: the same game on both sides isn't
@@ -87767,10 +91365,12 @@ function Render-DpcOverviewPanel {
             [void]$bSp.Children.Add((& $mkTxt $bn $(if ($bnCalm) { "#8E8E9C" } else { "#FBBF24" }) 11 $false $true "0,0,0,4"))
         }
 
+        if ($pcAsk) { Add-DpcPcChangesLink -To $bSp -Comparison $bl -First }
+
         # The game's FPS and PC latency as bars, the other figures in the table under them
         $barRows = @($bl.Rows | Where-Object { $_.Metric -in @("Average FPS", "1% low FPS", "0.1% low FPS", "PC latency (ms)") -and $_.BaselineVal -match '^[0-9.]+$' -and $_.CurrentVal -match '^[0-9.]+$' })
         if ($barRows.Count -gt 0) {
-            [void]$bSp.Children.Add((& $mkTxt $(if ($bl.PastChecks) { "The later check in blue, the earlier one in grey" } else { "This check in blue, your baseline in grey" }) "#B4B4C2" 11 $false $true "0,4,0,8"))
+            [void]$bSp.Children.Add((& $mkTxt $(if ($blWords) { $blWords.Bars } elseif ($bl.PastChecks) { "The later check in blue, the earlier one in grey" } else { "This check in blue, your baseline in grey" }) "#B4B4C2" 11 $false $true "0,4,0,8"))
             $bars = New-ChartCanvas -Height (36.0 * $barRows.Count - 8.0) -Data $barRows -Draw "Update-DpcBaselineChart"
             $bars.Margin = [System.Windows.Thickness]::new(0, 0, 0, 10)
             [void]$bSp.Children.Add($bars)
@@ -87787,7 +91387,7 @@ function Render-DpcOverviewPanel {
             $rowIdxB = 0
             $rdH = New-Object System.Windows.Controls.RowDefinition; $rdH.Height = [System.Windows.GridLength]::Auto
             [void]$bgGrid.RowDefinitions.Add($rdH)
-            $hdrCols = @("Metric", $names[0], $names[1], "Change")
+            $hdrCols = @("Metric", $names[0], $names[1], $(if ($blWords) { "Difference" } else { "Change" }))
             for ($ci = 0; $ci -lt 4; $ci++) {
                 $hMargin = if ($ci -eq 2) { "0,0,20,4" } elseif ($ci -eq 0) { "8,0,6,4" } else { "0,0,6,4" }
                 $ht = & $mkTxt $hdrCols[$ci] "#B4B4C2" 10.8 $true $false $hMargin
@@ -87869,7 +91469,10 @@ function Render-DpcOverviewPanel {
         [void]$Panel.Children.Add($sCard)
     }
 
-    # 4. TOP DRIVERS BY DPC & ISR TIME (visual horizontal latency bars) OR No-Trace Callout
+    # A recording has nothing about drivers, the timer and the CPUs
+    if (@($FrameRuns)[0].FromFile) { return }
+
+    # 4. LONGEST DPC AND ISR OF EACH DRIVER (horizontal bars, the longest first) OR No-Trace Callout
     if ($Model.NoTraceText) {
         $ntCard = & $mkCard "#0B0B0F" "#4A3412" "0,0" "0,0,0,12"
         $ntGrid = New-Object System.Windows.Controls.Grid
@@ -87916,10 +91519,11 @@ function Render-DpcOverviewPanel {
                 return
             }
 
-            $dispArr = @(if ($hasSelectDpcRows) { Select-DpcDisplayDriverRows -Rows $dArr } else { $dArr | Select-Object -First 10 })
+            $dispArr = @(if ($hasSelectDpcRows) { Select-DpcDisplayDriverRows -Rows $dArr -LongestFirst } else { $dArr | Select-Object -First 10 | Sort-Object -Property MaxUs -Descending })
             $maxScale = [math]::Max(250.0, ([double]($dispArr | Measure-Object -Property MaxUs -Maximum).Maximum))
             $dKind = if ($Heading -like "*ISR*") { "ISR" } else { "DPC" }
-            [void]$dSp.Children.Add((& $mkTxt "Each bar shows the driver's longest single $dKind. The drivers are in order of their total $dKind time$(if ($dispArr.Count -gt 10) { ', then come the others with one over 250 us' })." "#B4B4C2" 10.8 $false $true "0,-4,0,8"))
+            $sentTo = @($Model.SummaryItems | Where-Object { $_.Kind -eq "Note" -and $_.Severity -in "Warn", "Bad" } | ForEach-Object { [string]$_.Body }) -join " "
+            [void]$dSp.Children.Add((& $mkTxt "$(if ($dispArr.Count -gt 10) { "The 10 busiest drivers, and the others with one over 250 us. " } elseif ($dispArr.Count -eq 10) { "The 10 busiest drivers. " })Each bar shows $(if ($Model.RunsTitle) { "the average of the runs' longest $dKind" } else { "the longest single $dKind" }), the longest one first." "#B4B4C2" 10.8 $false $true "0,-4,0,8"))
             foreach ($dr in $dispArr) {
                 $rowG = New-Object System.Windows.Controls.Grid
                 $rowG.Margin = [System.Windows.Thickness]::new(0, 0, 0, 7)
@@ -87946,13 +91550,13 @@ function Render-DpcOverviewPanel {
                     if ($hObj -and $hObj.Label) { $hintLbl = $hObj.Label }
                     if ($hObj -and $hObj.Tip) { $hintTip = [string]$hObj.Tip }
                 }
-                # A graphics driver that the game's frame times clear: no warning colours, and no tip for a problem
-                $isCleared = ($gameSmooth -and (Test-DpcSpikeCleared -Driver $dr.Driver -Us $dr.MaxUs))
-                if ($isCleared) { $hintTip = "no frame of the game stuttered, so its long DPCs and ISRs need no fix." }
-                # Its calls a second times their average length: what it takes of one CPU's time, which the rows are in order of
+                # Too short to notice: no warning colours, and no tip for a problem
+                $isCleared = Test-DpcSpikeCleared -Us $dr.MaxUs
+                if ($isCleared) { $hintTip = if ($dr.MaxUs -ge 250.0 -and -not $Model.RunsTitle -and $sentTo -notmatch "(?<![\w.-])$([regex]::Escape([string]$dr.Driver))(?![\w-])") { "longer than usual, but under 1 ms it's too short to notice, so there is nothing to fix." } else { "" } }
+                # Its calls a second times their average length: what it takes of one CPU's time
                 $load = [double]$dr.CallsPerSec * [double]$dr.AvgUs / 10000.0
                 $loadTxt = if ($load -gt 0.0 -and $load -lt 0.01) { "< 0.01" } else { [string]::Format($inv, $(if ($load -lt 1.0) { "{0:0.00}" } else { "{0:0.0}" }), [object[]]@($load)) }
-                $rowTip = [string]::Format($inv, "{0}: Max {1:0.0} us | Avg {2:0.0} us | {3:0.0} calls/s | Load: {8}% of 1 CPU | >{4}us: {5} | >250us: {6} | >500us: {7}", [object[]]@($dr.Driver, $dr.MaxUs, $dr.AvgUs, $dr.CallsPerSec, [int]$GuidelineUs, $dr.OverLimit, $dr.Over250, $dr.Over500, $loadTxt))
+                $rowTip = [string]::Format($inv, "{0}: Max {1:0.0} us$(if ($Model.RunsTitle) { ' (average of the runs)' }) | Avg {2:0.0} us | {3:0.0} calls/s | Load: {8}% of 1 CPU | >{4}us: {5} | >250us: {6} | >500us: {7}", [object[]]@($dr.Driver, $dr.MaxUs, $dr.AvgUs, $dr.CallsPerSec, [int]$GuidelineUs, $dr.OverLimit, $dr.Over250, $dr.Over500, $loadTxt))
                 # Its column can be too narrow for them, above all with "[2 of 3 runs]" at the end
                 if ($dr.MainCpus) { $rowTip += "`nMain CPUs: $($dr.MainCpus)" }
                 if ($hintTip) { $rowTip += "`n${hintLbl}: $hintTip" }
@@ -87968,7 +91572,7 @@ function Render-DpcOverviewPanel {
                 [void]$rowG.Children.Add($lblSp)
 
                 # Col 1: Proportional horizontal latency bar
-                $barColor = if ($isCleared -and $dr.MaxUs -ge 250.0) { "#38BDF8" } elseif ($dr.MaxUs -ge 1000.0) { "#F87171" } elseif ($dr.MaxUs -ge 250.0) { "#FBBF24" } elseif ($dr.MaxUs -ge $GuidelineUs) { "#38BDF8" } else { "#4ADE80" }
+                $barColor = Get-DpcSpikeColor -Us $dr.MaxUs
                 $pct = [math]::Max(2.0, [math]::Min(100.0, ($dr.MaxUs / $maxScale) * 100.0))
                 $barTrack = New-Object System.Windows.Controls.Border
                 $barTrack.Background = Get-CachedBrush "#17171F"
@@ -88027,8 +91631,9 @@ function Render-DpcOverviewPanel {
 
         $dpcSub = ""
         if ($Model.DpcTitle -match '\(([^)]+)\)') { $dpcSub = $Matches[1] }
-        & $addDriverSection "Top Drivers by DPC Time" $dpcSub $Model.DpcDrivers 100.0 "(no DPC events)" "Deferred Procedure Calls - follow-up driver work that pauses normal threads on a CPU. Brief spikes under 250 us are usually invisible; sustained spikes over 1,000 us (1 ms) can cause audio pops or frame hitches."
-        & $addDriverSection "Top Drivers by ISR Time" "guideline: < 25 us" $Model.IsrDrivers 25.0 "(no ISR events)" "Interrupt Service Routines - immediate hardware interrupt handlers (highest priority on a CPU). Should finish under 25 us; long ISRs delay everything else on that core, including mouse input and frame submission."
+        # The report calls Microsoft's guideline a limit; beside bars that are green up to 250 us it has to be called what it is
+        & $addDriverSection "Longest DPC of Each Driver" ($dpcSub -replace 'limit: 100 us', 'guideline: < 100 us') $Model.DpcDrivers 100.0 "(no DPC events)" "Deferred Procedure Calls - follow-up driver work that pauses normal threads on a CPU. Under 1 ms you can't notice one. From 1 ms on sound can crackle, and over 3 ms a game can hitch."
+        & $addDriverSection "Longest ISR of Each Driver" "guideline: < 25 us" $Model.IsrDrivers 25.0 "(no ISR events)" "Interrupt Service Routines - immediate hardware interrupt handlers (highest priority on a CPU). Microsoft's guideline for the makers of drivers is 25 us. Under 1 ms you can't notice one; longer ones hold up everything else on that core, including mouse input and frame submission."
         if ($Model.DriversNotes.Count -gt 0) {
             [void]$Panel.Children.Add((& $mkTxt ($Model.DriversNotes -join "  |  ") "#B4B4C2" 10.8 $false $true "4,-4,0,10"))
         }
@@ -88045,7 +91650,7 @@ function Render-DpcOverviewPanel {
     $tCard = & $mkCard "#0B0B0F" "#24242F" "18,12" "0,0,0,0"
     $tSp = New-Object System.Windows.Controls.StackPanel
     $tHdrTxt = & $mkTxt "Timer Wake-Up Latency" "#FFFFFF" 12.5 $true $true "0,0,0,6"
-    $tHdrTxt.ToolTip = "How closely Windows wakes a thread asking for a 1.25 ms timer. Tiny delays (tens of microseconds) are normal and invisible; spikes over 1 ms mean a driver or background task blocked the core, which can show up as brief hitches."
+    $tHdrTxt.ToolTip = "How closely Windows wakes a thread asking for a 1.25 ms timer. Under 1 ms you can't notice a delay, and on the desktop it mostly shows how deeply the CPU sleeps. One of 5 ms, or several of more than 2 ms, mean that something held the CPU up, which can show up as brief hitches."
     [void]$tSp.Children.Add($tHdrTxt)
     if ($Model.TimerSamplesLine) { [void]$tSp.Children.Add((& $mkTxt $Model.TimerSamplesLine "#D4D4D8" 11.5 $false $true "0,0,0,4")) }
     if ($Model.TimerExtraLine)   { [void]$tSp.Children.Add((& $mkTxt $Model.TimerExtraLine "#F4F4F5" 11.8 $true $true "0,0,0,4")) }
@@ -88054,7 +91659,8 @@ function Render-DpcOverviewPanel {
         [void]$tSp.Children.Add((& $mkTxt "Timer wake-up sampler data unavailable for this run." "#B4B4C2" 11.5 $false $true "0,0,0,0"))
     }
     foreach ($tn in $Model.TimerNotes) {
-        $tnClr = if ($tn.StartsWith("Worst wake-up stalls:")) { "#FCD34D" } else { "#B4B4C2" }
+        $tnClr = "#B4B4C2"
+        if ($tn.StartsWith("Worst wake-up stalls:") -and @($Model.SummaryItems | Where-Object { $_.Kind -eq "Main" -and $_.Severity -in "Warn", "Bad" -and $_.Body -match '^(Timer |Minor timer)' }).Count -gt 0) { $tnClr = "#FCD34D" }
         [void]$tSp.Children.Add((& $mkTxt $tn $tnClr 10.8 $false $true "0,2,0,0"))
     }
     $tCard.Child = $tSp
@@ -88070,8 +91676,8 @@ function Render-DpcOverviewPanel {
         foreach ($sp in @($Model.Spikes | Select-Object -First 5)) {
             $spRow = New-Object System.Windows.Controls.DockPanel
             $spRow.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
-            $isCleared = ($gameSmooth -and (Test-DpcSpikeCleared -Driver $sp.Driver -Us $sp.Us))
-            $spClr = if ($isCleared -and $sp.Us -ge 250.0) { "#38BDF8" } elseif ($sp.Us -ge 1000.0) { "#F87171" } elseif ($sp.Us -ge 250.0) { "#FBBF24" } elseif (($sp.Kind -eq "ISR" -and $sp.Us -ge 25.0) -or $sp.Us -ge 100.0) { "#38BDF8" } else { "#4ADE80" }
+            $isCleared = Test-DpcSpikeCleared -Us $sp.Us
+            $spClr = Get-DpcSpikeColor -Us $sp.Us
             $usT = & $mkTxt ([string]::Format($inv, "{0,6:0.0} us", [object[]]@($sp.Us))) $spClr 11.5 $true $false "0,0,8,0" "Consolas"
             $usT.Width = 72
             [System.Windows.Controls.DockPanel]::SetDock($usT, [System.Windows.Controls.Dock]::Left)
@@ -88122,7 +91728,8 @@ function Render-DpcOverviewPanel {
         $cpuCnt = $Model.CpuRows.Count
         # The bars: each CPU's time in DPCs and interrupts, against the CPU with the most
         $maxBusy = 0.01
-        foreach ($cr in $Model.CpuRows) { $cb = [double]$cr.DpcPct + [double]$cr.IrqPct; if ($cb -gt $maxBusy) { $maxBusy = $cb } }
+        $maxBusyCpu = -1
+        foreach ($cr in $Model.CpuRows) { $cb = [double]$cr.DpcPct + [double]$cr.IrqPct; if ($cb -gt $maxBusy) { $maxBusy = $cb; $maxBusyCpu = [int]$cr.Cpu } }
         $autoExpand = ($cpuCnt -le 4)
 
         $cCard = & $mkCard "#0B0B0F" "#24242F" "18,12" "0,0,0,0"
@@ -88138,6 +91745,9 @@ function Render-DpcOverviewPanel {
         [void]$cHdr.Children.Add($cHdrTxt)
         [void]$cSp.Children.Add($cHdr)
 
+        # In the card's colour when that CPU's share is high (Get-DpcCpuTimeColor)
+        $cnColor = Get-DpcCpuTimeColor -Pct $maxBusy -Usual:([bool]$Model.GamesLine -or @($Model.PinnedCpus) -contains $maxBusyCpu)
+        if ($cnColor -eq "#4ADE80") { $cnColor = "#B4B4C2" }
         for ($cni = 0; $cni -lt $Model.CpuNotes.Count; $cni++) {
             $cn = $Model.CpuNotes[$cni]
             if ($cni -eq 0) {
@@ -88167,12 +91777,12 @@ function Render-DpcOverviewPanel {
                 })
                 [System.Windows.Controls.DockPanel]::SetDock($btnCpuInt, [System.Windows.Controls.Dock]::Right)
                 [void]$cnRow.Children.Add($btnCpuInt)
-                $cnTxt = & $mkTxt $cn "#FBBF24" 11.2 $false $true "0,2,0,0"
+                $cnTxt = & $mkTxt $cn $cnColor 11.2 $false $true "0,2,0,0"
                 $cnTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
                 [void]$cnRow.Children.Add($cnTxt)
                 [void]$cSp.Children.Add($cnRow)
             } else {
-                [void]$cSp.Children.Add((& $mkTxt $cn "#FBBF24" 11.2 $false $true "0,4,0,0"))
+                [void]$cSp.Children.Add((& $mkTxt $cn $cnColor 11.2 $false $true "0,4,0,0"))
             }
         }
         # The pinned CPUs are green, as in Live Interrupts
@@ -88189,12 +91799,12 @@ function Render-DpcOverviewPanel {
         $cpuListPanel.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
         $cpuListPanel.Visibility = if ($autoExpand) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $populateCpuRows = {
-            param($TargetPanel, $CpuRows, $PinnedList, [double]$MaxVal)
+            param($TargetPanel, $CpuRows, $PinnedList, [double]$MaxVal, [bool]$InGame)
             if ($null -eq $Script:ConsolasFontFamily) { $Script:ConsolasFontFamily = [System.Windows.Media.FontFamily]::new("Consolas") }
             $invLoc = [System.Globalization.CultureInfo]::InvariantCulture
             $brTrack = Get-CachedBrush "#17171F"
             $brGrn   = Get-CachedBrush "#4ADE80"; $brGrnBar = Get-CachedBrush "#22C55E"
-            $brYel   = Get-CachedBrush "#FBBF24"; $brCyn    = Get-CachedBrush "#38BDF8"
+            $brCyn   = Get-CachedBrush "#38BDF8"
             $brD4    = Get-CachedBrush "#D4D4D8"; $brA1     = Get-CachedBrush "#A1A1AA"; $brB4 = Get-CachedBrush "#B4B4C2"
             $cr3     = [System.Windows.CornerRadius]::new(3)
             $thRowM  = [System.Windows.Thickness]::new(0, 0, 0, 4)
@@ -88220,11 +91830,12 @@ function Render-DpcOverviewPanel {
                     $cd = [System.Windows.Controls.ColumnDefinition]::new(); $cd.Width = $cw
                     [void]$cg.ColumnDefinitions.Add($cd)
                 }
-                $isBusyCpu = (($cr.DpcPct + $cr.IrqPct) -ge 5.0)
                 $isPinnedCpu = (@($PinnedList) -contains $cr.Cpu)
+                $busyColor = Get-DpcCpuTimeColor -Pct ($cr.DpcPct + $cr.IrqPct) -Usual:($InGame -or $isPinnedCpu)
+                $isBusyCpu = ($busyColor -ne "#4ADE80")
                 $cLbl = [System.Windows.Controls.TextBlock]::new()
                 $cLbl.Text = ("CPU {0}" -f $cr.Cpu); $cLbl.FontSize = 11; $cLbl.FontFamily = $Script:ConsolasFontFamily
-                $cLbl.Foreground = if ($isPinnedCpu) { $brGrn } elseif ($isBusyCpu) { $brYel } else { $brD4 }
+                $cLbl.Foreground = if ($isBusyCpu) { Get-CachedBrush $busyColor } elseif ($isPinnedCpu) { $brGrn } else { $brD4 }
                 if ($isPinnedCpu -or $isBusyCpu) { $cLbl.FontWeight = [System.Windows.FontWeights]::SemiBold }
                 $cLbl.Margin = $thLblM
                 [System.Windows.Controls.Grid]::SetColumn($cLbl, 0)
@@ -88239,7 +91850,7 @@ function Render-DpcOverviewPanel {
                 $cbc2 = [System.Windows.Controls.ColumnDefinition]::new(); $cbc2.Width = [System.Windows.GridLength]::new([math]::Max(0.01, (100.0 - $cpPct)), [System.Windows.GridUnitType]::Star)
                 [void]$cbG.ColumnDefinitions.Add($cbc1); [void]$cbG.ColumnDefinitions.Add($cbc2)
                 $cFill = [System.Windows.Controls.Border]::new()
-                $cFill.Background = if ($isPinnedCpu) { $brGrnBar } elseif ($isBusyCpu) { $brYel } else { $brCyn }
+                $cFill.Background = if ($isBusyCpu) { Get-CachedBrush $busyColor } elseif ($isPinnedCpu) { $brGrnBar } else { $brCyn }
                 $cFill.CornerRadius = $cr3
                 [System.Windows.Controls.Grid]::SetColumn($cFill, 0); [void]$cbG.Children.Add($cFill)
                 $cTrack.Child = $cbG
@@ -88257,7 +91868,7 @@ function Render-DpcOverviewPanel {
                 [void]$TargetPanel.Children.Add($cg)
             }
         }
-        & $populateCpuRows $cpuListPanel $Model.CpuRows $pinnedCpus $maxBusy
+        & $populateCpuRows $cpuListPanel $Model.CpuRows $pinnedCpus $maxBusy ([bool]$Model.GamesLine)
         $btnCpuTog.Tag = [PSCustomObject]@{ Panel = $cpuListPanel; Count = $cpuCnt }
         $btnCpuTog.Add_Click({
             param($s, $e)
@@ -88274,7 +91885,8 @@ function Render-DpcOverviewPanel {
 
 # --- The report as one picture, to share ---
 # 'Share' draws a finished check on one 16:9 page (2560x1440 as a picture) and puts it on the clipboard. It names the game,
-# the drivers and, if the user wants that, the PC's parts, and with two past checks it shows the user's notes on them. It
+# the drivers and, if the user wants that, the PC's parts and what the game had loaded (each has its tick box). With two past
+# checks it shows the user's notes on them. It
 # never names the account, the PC, another program or a power plan that isn't Windows' or ZeroHook's.
 
 # What the page says, from the report's model (ConvertFrom-DpcReportText). Cards: the tab's top cards (Get-DpcCardState).
@@ -88331,7 +91943,8 @@ function Get-DpcShareTexts {
         if ($level -eq "Bad") {
             $say = [string]@($items | Where-Object { $_.Kind -ne "Note" -and $_.Severity -eq "Bad" })[0].Body
             # A long DPC that interrupts held up is red too, and only its note is about it
-            if (-not $say) { $say = [string]@($items | Where-Object { $_.Tag -eq "Nested ISR" })[0].Body }
+            if (-not $say -and $pill -eq "High spikes") { $say = [string]@($items | Where-Object { $_.Tag -eq "Nested ISR" })[0].Body }
+            if (-not $say) { $say = ([string]@($items | Where-Object { $_.Severity -eq "Bad" })[0].Body -split '(?<=\.) ')[0] }
         }
         elseif ($level -ne "Good") {
             $fixed = @{
@@ -88339,9 +91952,13 @@ function Get-DpcShareTexts {
                 "CPU speed" = "The CPU ran below its base speed."; "USB drop-out" = "A USB device left and came back during the check."
                 "Device drivers" = "A device or the chipset has a driver problem."; "Saved pin" = "The saved interrupt layout isn't in place any more."
             }
-            $told = @(foreach ($n in $items) {
+            # Runs in which another driver had a long pause each time: the line about all of them instead of the notes about single ones
+            $pauses = [string]@($items | Where-Object { $_.Kind -eq "Main" -and $_.Severity -eq "Warn" -and [string]$_.Body -like "Driver pauses *" })[0].Body
+            $told = @($(if ($pauses) { $pauses }); foreach ($n in $items) {
                 if ($n.Kind -ne "Note" -or $n.Severity -ne "Warn" -or $n.Tag -like "Stutter*") { continue }
-                if ($fixed.ContainsKey([string]$n.Tag)) { $fixed[[string]$n.Tag] } else { ([string]$n.Body -split '(?<=\.) ')[0] }
+                $ofRun = ([string]$n.Tag -match '^Runs? \d')
+                if ($ofRun -and $pauses) { continue }
+                if ($fixed.ContainsKey([string]$n.Tag)) { $fixed[[string]$n.Tag] } else { "$(if ($ofRun) { "$($n.Tag): " })$(([string]$n.Body -split '(?<=\.) ')[0])" }
             }) | Select-Object -First 2
             # Several runs, only some of them with a cap: the averages in the tiles are of both then
             if ([string]@($items | Where-Object { $_.Tag -eq "Frame times" })[0].Body -match '(An FPS cap or VSync held \d+ of the \d+ runs, [^.]+\.)') { $told = @($Matches[1]) + @($told) }
@@ -88357,7 +91974,7 @@ function Get-DpcShareTexts {
                 $beat = [string]@($items | Where-Object { $_.Tag -eq "Stutter rhythm" })[0].Body
                 if ($beat) { $told = @($told) + @(($beat -split '(?<=\.) ')[0]) }
             }
-            $say = @($told | Where-Object { $_ } | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) }) -join " "
+            $say = @($told | Where-Object { $_ } | ForEach-Object { if ($_ -match '^\S+\.(sys|exe|dll)\b') { $_ } else { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) } }) -join " "
             if (-not $say) { $say = [string]@($items | Where-Object { $_.Kind -ne "Note" -and $_.Severity -eq "Warn" })[0].Body }
         }
     }
@@ -88377,6 +91994,7 @@ function Get-DpcShareTexts {
         param([double]$Share, [string]$Label, [string]$Value, $Color, [string]$Foot, [string]$Metric = "", [string]$Was = "was {0}", [bool]$Pct = $true)
         $fc = "#B4B4C2"
         $r = if ($Metric) { $rows[$Metric] } else { $null }
+        if ($r -and [string]$r.ChangeText -eq "not compared") { $r = $null }
         $b = if ($r) { & $num $r.BaselineVal } else { -1.0 }
         if ($b -ge 0.0) {
             $c = & $num $r.CurrentVal
@@ -88429,19 +92047,22 @@ function Get-DpcShareTexts {
             '^Note: the game was in front only ([0-9.]+%)' { "In front only $($Matches[1]) of the time"; break }
         }
     })
+    # The names of mods and overlays only here, for a picture on which the user wants them: no other text of the page may have one
+    $mods = [string]@(if ($f) { $f.Lines | Where-Object { [string]$_ -clike "In the game: *" } })[0]
     return [PSCustomObject]@{
+        Mods = $mods
         Title = $title; Sub = ($sub -join "  |  "); Parts = ($parts -join "  |  "); Limit = $(if ($f) { [string]$f.LimitBadge } else { "" })
         Pill = $pill; Level = $level; Verdict = $say; Tiles = $tiles.ToArray(); Facts = ($facts -join "   |   "); Earlier = $(if ($bl) { & $past $bl.BaselineMeta } else { "" })
     }
 }
 
-# The drivers with the most DPC or ISR time, with a bar for the longest single one of each. Data: Rows (the report's),
-# Guide (Microsoft's guideline in us), Smooth (a game without stutters clears its graphics drivers), None (without rows).
+# The drivers with a bar for the longest single DPC or ISR of each, the longest first. Data: Rows (the report's) and
+# None (what it says without rows).
 function Update-DpcDriversChart {
     param($On, [double]$Width, $Data)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $step = 28.0
-    $rows = @(Select-DpcDisplayDriverRows -Rows $Data.Rows | Select-Object -First ([int][math]::Max(1.0, [math]::Floor(($On.Height + 8.0) / $step))))
+    $rows = @(Select-DpcDisplayDriverRows -Rows $Data.Rows -LongestFirst | Select-Object -First ([int][math]::Max(1.0, [math]::Floor(($On.Height + 8.0) / $step))))
     if ($rows.Count -eq 0) { [void](Add-ChartText -On $On -Text $Data.None -X 0.0 -Y 2.0 -Room $Width -Color "#B4B4C2" -Size 12 -Wrap); return }
     # What a driver is for, where there is room for it
     $wide = ($Width -ge 620.0)
@@ -88452,8 +92073,7 @@ function Update-DpcDriversChart {
     $y = 0.0
     foreach ($r in $rows) {
         $us = [double]$r.MaxUs
-        $calm = ($Data.Smooth -and (Test-DpcSpikeCleared -Driver $r.Driver -Us $us))
-        $color = if ($calm -and $us -ge 250.0) { "#38BDF8" } elseif ($us -ge 1000.0) { "#F87171" } elseif ($us -ge 250.0) { "#FBBF24" } elseif ($us -ge $Data.Guide) { "#38BDF8" } else { "#4ADE80" }
+        $color = Get-DpcSpikeColor -Us $us
         [void](Add-ChartText -On $On -Text $r.Driver -X 0.0 -Y $y -Room $(if ($wide) { 146.0 } else { $left - 8.0 }) -Color "#E4E4E7" -Size 12 -Bold)
         if ($wide) { [void](Add-ChartText -On $On -Text ([string](Get-DpcDriverHint -DriverName $r.Driver).Label) -X 152.0 -Y ($y + 0.5) -Room 204.0 -Color "#B4B4C2" -Size 11.5) }
         [void](Add-ChartBox -On $On -X $left -Y ($y + 4.0) -Width $bw -Height 10.0 -Fill "#17171F" -Radius 4.0)
@@ -88469,6 +92089,8 @@ function Update-DpcTableChart {
     param($On, [double]$Width, $Data)
     $rows = @($Data.Rows); $sum = 0.0
     foreach ($s in $Data.Wide) { $sum += $s }
+    # Colors: one for each row, for its last column or for the one that ColorAt names
+    $paint = if ($null -ne $Data.ColorAt) { [int]$Data.ColorAt } else { $Data.Wide.Count - 1 }
     $step = [math]::Max(17.0, [math]::Min(23.0, $On.Height / [math]::Max(1, $rows.Count)))
     $y = 0.0
     for ($i = 0; $i -lt $rows.Count; $i++) {
@@ -88479,7 +92101,7 @@ function Update-DpcTableChart {
             $cw = $Width * $Data.Wide[$c] / $sum
             $last = ($c -eq $Data.Wide.Count - 1)
             if ($c -lt $cells.Count -and $cells[$c]) {
-                $color = if ($i -eq 0) { "#8E8E9C" } elseif ($last -and $Data.Colors -and $Data.Colors[$i]) { $Data.Colors[$i] } elseif ($c -eq 0) { "#E4E4E7" } else { "#D4D4D8" }
+                $color = if ($i -eq 0) { "#8E8E9C" } elseif ($c -eq $paint -and $Data.Colors -and $Data.Colors[$i]) { $Data.Colors[$i] } elseif ($c -eq 0) { "#E4E4E7" } else { "#D4D4D8" }
                 $side = if ($c -eq 0 -or ($last -and $Data.LastLeft)) { "Left" } else { "Right" }
                 [void](Add-ChartText -On $On -Text ([string]$cells[$c]) -X $(if ($side -eq "Left" -and $c -gt 0) { $x + 10.0 } else { $x }) -Y $y -Room ($cw - $(if ($last -and $side -eq "Right") { 0.0 } else { 8.0 })) -Align $side -Color $color -Size $(if ($i -eq 0) { 11 } else { 12 }) -Bold:($i -gt 0 -and $c -eq 0))
             }
@@ -88491,9 +92113,9 @@ function Update-DpcTableChart {
 }
 
 # The page. Runs and Index: the recorded frames and the run whose graph it shows (New-DpcFrameRun). Earlier: the frames
-# of the past check it is compared with. Parts: with the PC's parts.
+# of the past check it is compared with. Parts: with the PC's parts. Mods: with what the game had loaded.
 function New-DpcSharePage {
-    param($Model, $Runs = $null, [int]$Index = 0, $Earlier = $null, $Cards = $null, [switch]$Parts)
+    param($Model, $Runs = $null, [int]$Index = 0, $Earlier = $null, $Cards = $null, [switch]$Parts, [switch]$Mods)
     $say = Get-DpcShareTexts -Model $Model -Cards $Cards
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $w = 1680.0; $h = 945.0; $m = 26.0; $in = $w - 2.0 * $m; $gap = 12.0; $pad = 18.0
@@ -88549,6 +92171,12 @@ function New-DpcSharePage {
     [void](Add-ChartBox -On $cv -X ($m + $pad) -Y ($y + $high) -Width ($in - 2.0 * $pad) -Height 1.0 -Fill "#1B1B24")
     $when = (Add-ChartText -On $cv -Text ($say.Sub -replace '  \|  ', $dot) -X ($w - $m - $pad) -Y ($y + $high + 9.0) -Align Right -Color "#A1A1AE" -Size 13)
     [void](Add-ChartText -On $cv -Text $(if ($Parts -and $say.Parts) { $say.Parts -replace '  \|  ', $dot } else { "" }) -X ($m + $pad) -Y ($y + $high + 9.0) -Room ([math]::Max(200.0, $in - 2.0 * $pad - $when.DesiredSize.Width - 24.0)) -Color "#A1A1AE" -Size 13)
+    # What the game had loaded: below the PC's parts, or in their place
+    if ($Mods -and $say.Mods) {
+        $room = $in - 2.0 * $pad
+        if ($Parts -and $say.Parts) { $high += 20.0 } else { $room = [math]::Max(200.0, $room - $when.DesiredSize.Width - 24.0) }
+        [void](Add-ChartText -On $cv -Text ($say.Mods -replace '  \|  ', $dot) -X ($m + $pad) -Y ($y + $high + 9.0) -Room $room -Color "#A1A1AE" -Size 13)
+    }
     $box.Height = $high + 37.0
     $y += $box.Height + $gap
 
@@ -88577,8 +92205,8 @@ function New-DpcSharePage {
     $mid = $h - $foot - $low - $gap - $y
     $bl = $Model.Baseline
     $none = if ($Model.NoTraceText) { "Windows' kernel trace wasn't available, so there are no driver times." } else { "None during the check." }
-    $dpc = [PSCustomObject]@{ Rows = @($Model.DpcDrivers); Guide = 100.0; Smooth = [bool]$Model.GameSmooth; None = $none }
-    $isr = [PSCustomObject]@{ Rows = @($Model.IsrDrivers); Guide = 25.0; Smooth = [bool]$Model.GameSmooth; None = $none }
+    $dpc = [PSCustomObject]@{ Rows = @($Model.DpcDrivers); None = $none }
+    $isr = [PSCustomObject]@{ Rows = @($Model.IsrDrivers); None = $none }
     $list = @($Runs | Where-Object { $_ -and $_.Graph })
     $view = $null
     $names = if ($bl -and $bl.PastChecks) { @("Before", "After") } else { @("Baseline", "Now") }
@@ -88607,14 +92235,14 @@ function New-DpcSharePage {
         $view.Range = [System.Windows.Controls.TextBlock]::new()
     } else {
         $half = 0.5 * ($in - $gap)
-        & $card $m $y $half $mid "Top drivers by DPC time" "In the order of their total time. The bar is the longest single one, Microsoft's guideline is 100 us."
+        & $card $m $y $half $mid "Longest DPC of each driver" "DPCs are the work that follows an interrupt. Microsoft's guideline is 100 us."
         & $put (New-ChartCanvas -Height ($mid - 66.0) -Data $dpc -Draw "Update-DpcDriversChart") ($m + $pad) ($y + 56.0) ($half - 2.0 * $pad)
         $x = $m + $half + $gap
         if ($bl) {
             & $card $x $y $half $mid $(if ($bl.PastChecks) { "Before and after" } else { "Against the baseline" }) "$($names[0]): $($say.Earlier)"
             & $put (New-ChartCanvas -Height ($mid - 66.0) -Data (& $table 30) -Draw "Update-DpcTableChart") ($x + $pad) ($y + 56.0) ($half - 2.0 * $pad)
         } else {
-            & $card $x $y $half $mid "Top drivers by ISR time" "ISRs are the interrupts themselves. The bar is the longest single one, the guideline is 25 us."
+            & $card $x $y $half $mid "Longest ISR of each driver" "ISRs are the interrupts themselves. Microsoft's guideline is 25 us."
             & $put (New-ChartCanvas -Height ($mid - 66.0) -Data $isr -Draw "Update-DpcDriversChart") ($x + $pad) ($y + 56.0) ($half - 2.0 * $pad)
         }
     }
@@ -88637,7 +92265,7 @@ function New-DpcSharePage {
     if ($causes.Count -gt 0) { & $add 1.0 "What was behind the stutters" "Time lost, by what happened in them" $causes "Update-DpcCausesChart" }
     $fpsShare = if ($list.Count -gt 0 -and $Model.Frames) { Get-DpcChartFpsRows -Frames $Model.Frames -Runs $list } else { $null }
     if ($fpsShare) { & $add 1.1 "FPS breakdown" $(if ($fpsShare.HasFrameGen) { "On-screen FPS, lows and rendered FPS" } else { "Average FPS vs. 1% and 0.1% lows" }) $fpsShare "Update-DpcChartFps" }
-    if ($list.Count -gt 0) { & $add 1.05 "Top drivers by DPC time" "The longest single one of each" $dpc "Update-DpcDriversChart" }
+    if ($list.Count -gt 0) { & $add 1.05 "Longest DPC of each driver" "Microsoft's guideline is 100 us" $dpc "Update-DpcDriversChart" }
     $isFrameTbl = [bool]($Model.Frames -and $Model.Frames.Recorded)
     $runLines = @(if ($isFrameTbl) { $Model.Frames.TableLines } else { $Model.RunsTableLines })
     $cells = [System.Collections.Generic.List[object]]::new()
@@ -88665,7 +92293,7 @@ function New-DpcSharePage {
     }
     if ($list.Count -eq 0) {
         $spikes = @(foreach ($s in @($Model.Spikes | Select-Object -First 8)) { , @([string]$s.Driver, [string]$s.Kind, ([string]::Format($inv, "{0:0.0} us", [object[]]@([double]$s.Us))), "CPU $($s.Cpu)", ([string]$s.When -replace '\bat ', '')) })
-        if ($spikes.Count -gt 0) { & $add 1.3 "Longest single spikes" "The longest DPCs and ISRs of the check" ([PSCustomObject]@{ Rows = @((, @("Driver", "Kind", "Length", "CPU", "At")) + $spikes); Wide = @(1.7, 0.6, 1.0, 0.8, 1.4); Colors = $null; LastLeft = $false }) "Update-DpcTableChart" }
+        if ($spikes.Count -gt 0) { & $add 1.3 "Longest single spikes" "The longest DPCs and ISRs of the check" ([PSCustomObject]@{ Rows = @((, @("Driver", "Kind", "Length", "CPU", "At")) + $spikes); Wide = @(1.7, 0.6, 1.0, 0.8, 1.4); ColorAt = 2; Colors = (@("") + @(foreach ($s in @($Model.Spikes | Select-Object -First 8)) { Get-DpcSpikeColor -Us ([double]$s.Us) })); LastLeft = $false }) "Update-DpcTableChart" }
     }
     if ($Model.CpuRows.Count -gt 0) { & $add 1.2 "Drivers' work on each CPU" "Share of its time in DPCs and interrupts" ([PSCustomObject]@{ Rows = $Model.CpuRows.ToArray(); Pinned = $Model.PinnedCpus.ToArray() }) "Update-DpcCpuChart" }
     $rates = @(if ($list.Count -gt 0) { Get-DpcRateBins -Runs $list })
@@ -88682,7 +92310,7 @@ function New-DpcSharePage {
             $x += $cw + $gap
         }
     }
-    [void](Add-ChartText -On $cv -Text "$(if ($list.Count -gt 0) { "Frame times: Intel's PresentMon$(if ([string]$Model.Frames.Meta -match 'PresentMon ([0-9][0-9.]*[0-9])') { " $($Matches[1])" })$dot" })$(if ([string]$Model.DurationLine -match 'Trace: unavailable') { "No kernel trace, so no driver times" } else { "Drivers: Windows' kernel trace$(if ([string]$Model.DurationLine -match 'Trace: ((?:logman|wpr)(?:, (?:logman|wpr))*)') { " ($($Matches[1] -replace 'wpr', 'WPR'))" })" })" -X $m -Y ($h - 21.0) -Color "#8E8E9C" -Size 11.5)
+    [void](Add-ChartText -On $cv -Text "$(if ($list.Count -gt 0) { "Frame times: Intel's PresentMon$(if ([string]$Model.Frames.Meta -match 'PresentMon ([0-9][0-9.]*[0-9])') { " $($Matches[1])" })$dot" })$(if ($Model.NoTraceText -or [string]$Model.DurationLine -match 'Trace: unavailable') { "No kernel trace, so no driver times" } else { "Drivers: Windows' kernel trace$(if ([string]$Model.DurationLine -match 'Trace: ((?:logman|wpr)(?:, (?:logman|wpr))*)') { " ($($Matches[1] -replace 'wpr', 'WPR'))" })" })" -X $m -Y ($h - 21.0) -Color "#8E8E9C" -Size 11.5)
     [void](Add-ChartText -On $cv -Text "github.com/GS-ZeroHook/ZeroHook" -X ($w - $m) -Y ($h - 21.0) -Align Right -Color "#8E8E9C" -Size 11.5)
 
     # The graph asks its canvas for its size
@@ -88694,8 +92322,8 @@ function New-DpcSharePage {
 
 # The page as a picture of 2560x1440. Share: see Show-DpcShareWindow.
 function New-DpcSharePicture {
-    param($Share, [bool]$Parts)
-    $page = New-DpcSharePage -Model $Share.Model -Runs $Share.Runs -Index $Share.Index -Earlier $Share.Earlier -Cards $Share.Cards -Parts:$Parts
+    param($Share, [bool]$Parts, [bool]$Mods = $false)
+    $page = New-DpcSharePage -Model $Share.Model -Runs $Share.Runs -Index $Share.Index -Earlier $Share.Earlier -Cards $Share.Cards -Parts:$Parts -Mods:$Mods
     $dpi = 96.0 * 2560.0 / $page.Width
     $bmp = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(2560, 1440, $dpi, $dpi, [System.Windows.Media.PixelFormats]::Pbgra32)
     $bmp.Render($page)
@@ -88749,7 +92377,7 @@ function Save-DpcPicture {
 function Update-DpcShareWindow {
     param($Share, [switch]$CopyOnly)
     if (-not $CopyOnly) {
-        $Share.Picture = New-DpcSharePicture -Share $Share -Parts ([bool]$Share.Check.IsChecked)
+        $Share.Picture = New-DpcSharePicture -Share $Share -Parts ([bool]$Share.Check.IsChecked) -Mods ([bool]($Share.HasMods -and $Share.Mods.IsChecked))
         $Share.Image.Source = $Share.Picture
     }
     try {
@@ -88766,10 +92394,13 @@ function Update-DpcShareWindow {
 # The picture of the report on the tab. It is on the clipboard by the time the window opens.
 function Show-DpcShareWindow {
     $ctx = $Script:DpcCtx
-    if (-not $ctx -or $ctx.Running -or -not $ctx.ReportText) { return }
+    if (-not $ctx -or $ctx.Running -or -not $ctx.ReportText -or $ctx.PastCheck -ceq "file") { return }
     $model = ConvertFrom-DpcReportText -Text $ctx.ReportText
     if ($model.Mode -ne "Report") { return }
     $notes = if ($ctx.Versus -and ($ctx.Versus.Note -or $ctx.Versus.NowNote)) { " Your notes on the two checks are on it too." } else { "" }
+    # Only a check that knows what the game had loaded has the second tick box
+    $hasMods = (@(if ($model.Frames) { $model.Frames.Lines | Where-Object { [string]$_ -clike "In the game: *" } }).Count -gt 0)
+    $names = if ($hasMods) { "It names the game, the drivers and, if you want, your PC's parts and the mods and overlays in the game.$notes It never names your Windows account, your PC or any other program." } else { "It names the game, the drivers and, if you want, your PC's parts.$notes It never names your Windows account, your PC or other programs." }
     [xml]$shareXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -88792,7 +92423,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 <TextBlock x:Name="TxtShareStatus" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Padding="0,0,0,2" VerticalAlignment="Bottom" Margin="14,0,0,1"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             </DockPanel>
-            <TextBlock Text="The whole check on one page, 2560x1440. It names the game, the drivers and, if you want, your PC's parts.$notes It never names your Windows account, your PC or other programs."
+            <TextBlock Text="The whole check on one page, 2560x1440. $names"
                        Style="{StaticResource WinLine}"/>
         </StackPanel>
         <Border Grid.Row="1" Style="{StaticResource CardBox}" Padding="6" Margin="0,0,0,2">
@@ -88801,6 +92432,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="False">
             <CheckBox x:Name="ChkShareParts" Content="Show my PC's parts" VerticalAlignment="Center" Margin="-6,0,12,0"
                       ToolTip="The line with your CPU, graphics card, memory, Windows version and power plan (one that isn't Windows' or ZeroHook's only as 'custom'). ZeroHook remembers your choice."/>
+            <CheckBox x:Name="ChkShareMods" Content="Show mods and upscalers" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"
+                      ToolTip="The line with the mods and overlays that were loaded in the game, and its versions of DLSS, FSR and XeSS. ZeroHook remembers your choice."/>
             <Button x:Name="BtnShareClose" DockPanel.Dock="Right" Content="Close" Style="{StaticResource PlainButton}" Margin="8,0,0,0" IsCancel="True"/>
             <Button x:Name="BtnShareSave" DockPanel.Dock="Right" Content="Save as PNG" Style="{StaticResource PlainButton}" Margin="8,0,0,0"/>
             <Button x:Name="BtnShareCopy" DockPanel.Dock="Right" Content="Copy picture" Style="{StaticResource MainButton}"/>
@@ -88819,9 +92452,19 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $share = [PSCustomObject]@{
         Model = $model; Runs = $ctx.FrameRuns; Index = $(if ($graph) { [int]$graph.Index } else { 0 }); Earlier = $(if ($graph) { $graph.Earlier }); Cards = (Get-DpcCardState)
         Window = $win; Image = $win.FindName("ImgShare"); Status = $win.FindName("TxtShareStatus"); Check = $win.FindName("ChkShareParts"); Picture = $null
+        Mods = $win.FindName("ChkShareMods"); HasMods = $hasMods
     }
     $saved = Read-ZeroHookSettings
     $share.Check.IsChecked = -not ($saved -and $saved.PSObject.Properties['DpcShareParts'] -and $saved.DpcShareParts -eq $false)
+    # Not on it until the user says so: the picture is on the clipboard as soon as the window opens
+    if ($hasMods) { $share.Mods.Visibility = "Visible" }
+    $share.Mods.IsChecked = [bool]($saved -and $saved.PSObject.Properties['DpcShareMods'] -and $saved.DpcShareMods -eq $true)
+    $share.Mods.Tag = $share
+    $share.Mods.Add_Click({
+        param($s, $e)
+        try { Save-ZeroHookSetting -Name "DpcShareMods" -Value ([bool]$s.IsChecked); Update-DpcShareWindow -Share $s.Tag }
+        catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Picture of a check" -Target "DpcLatency" -ErrorRecord $_) }
+    })
     $win.Tag = $share
     foreach ($n in @("BtnShareSave", "BtnShareCopy", "ChkShareParts")) { $win.FindName($n).Tag = $share }
     $share.Check.Add_Click({
@@ -88857,7 +92500,8 @@ function Update-DpcOverviewDisplay {
         }
         $versus = $Script:DpcCtx.Versus
         Render-DpcOverviewPanel -Panel $PnlDpcOverview -Model $model -MetaTextBlock $TxtDpcMetaLine -SummaryPanel $PnlDpcSummary -FrameRuns $Script:DpcCtx.FrameRuns -EarlierRuns $(if ($versus) { $versus.FrameRuns })
-        if ($Script:DpcCtx.PastCheck -and $model.Mode -eq "Report") { $TxtDpcMetaLine.Text = "$(if ($versus) { 'The later one of two past checks' } else { 'Past check' })  $([string][char]0xB7)  $($TxtDpcMetaLine.Text)" }
+        if ($Script:DpcCtx.PastCheck -ceq "file" -and $model.Mode -eq "Report") { $TxtDpcMetaLine.Text = $Script:DpcCtx.Opened -replace '\s+\|\s+', "  $([string][char]0xB7)  " }
+        elseif ($Script:DpcCtx.PastCheck -and $model.Mode -eq "Report") { $TxtDpcMetaLine.Text = "$(if ($versus) { 'The later one of two past checks' } else { 'Past check' })  $([string][char]0xB7)  $($TxtDpcMetaLine.Text)" }
         if (Get-Command -Name 'Update-DpcPageLayout' -ErrorAction SilentlyContinue) { Update-DpcPageLayout }
         if ($ScrDpcOverview) { $ScrDpcOverview.ScrollToTop() }
     } catch { }
@@ -88882,6 +92526,8 @@ function Update-DpcReportDisplay {
         }
         # The PC slept or stood still during this check: its figures aren't compared, nor kept for the cost window
         if ([double]$ctx.LastSnapshot.SleptSec -ge 1.0) { $base = $null }
+        # Somebody else's recording is compared only when the user chooses a check for it
+        if ($ctx.PastCheck -ceq "file") { $base = $null }
         if ($base -and $ctx.LastSnapshot -and "$($base.Timestamp)" -ne "$($ctx.LastSnapshot.Timestamp)") {
             $cmp = Format-DpcBaselineComparison -Baseline $base -Current $ctx.LastSnapshot -Changes $(if ($ChangeJournalFile) { Get-DpcChangesLineFor -From $base.Timestamp -To $ctx.LastSnapshot.Timestamp })
             if ($inGame -and -not $ctx.PastCheck) { Save-DpcGameLatest -Baseline $base -Current $ctx.LastSnapshot }
@@ -88945,13 +92591,17 @@ function New-DpcHistoryParts {
     $colour = { param($B) if ($B -is [string]) { $B } elseif ($B) { [string]$B.Color } else { "" } }
     $frameRuns = @(foreach ($r in $list) { [PSCustomObject]@{ Run = [int]$r.Run; Stamp = [string]$r.Stamp; Game = [string]$r.Game; Program = [string]$r.Program; Stutters = $(if ($r.Graph) { (Get-DpcGraphStutterTotal -Graph $r.Graph).All } else { 0 }) } })
     $cardData = [PSCustomObject]@{
+        # By the limits since 1.5.0 (Get-DpcHistoryCards)
+        Limits = 2
         Timer  = [string]$Cards.Timer;  TimerColor  = (& $colour $Cards.TimerBrush)
         Driver = [string]$Cards.Driver; DriverColor = (& $colour $Cards.DriverBrush)
         Cpu    = [string]$Cards.Cpu;    CpuColor    = (& $colour $Cards.CpuBrush)
         CpuBy  = $(if ([string]$Cards.CpuBy -eq "Interrupts") { "Interrupts" } else { "Time" })
     }
     $runCount = if ($Snapshot.PSObject.Properties['Runs'] -and [int]$Snapshot.Runs -gt 1) { [int]$Snapshot.Runs } else { 1 }
-    $figures = if ($f) { [PSCustomObject]@{ Game = $f.Game; AvgFps = $f.AvgFps; Low1Fps = $f.Low1Fps; Low01Fps = $f.Low01Fps; Stutters = $f.Stutters; PcLatencyMs = $f.PcLatencyMs } } else { $null }
+    $figures = if ($f) { [PSCustomObject]@{ Game = $f.Game; AvgFps = $f.AvgFps; Low1Fps = $f.Low1Fps; Low01Fps = $f.Low01Fps; Stutters = $f.Stutters; PcLatencyMs = $f.PcLatencyMs; StuttersPerMin = $f.StuttersPerMin; FrameGen = (Get-DpcFrameGenFactor $f) } } else { $null }
+    # What the game had loaded, for the marks of that chart. Only in a check that knows it.
+    if ($f -and $null -ne $f.InGame) { $brief = Get-DpcInGameShort $f; $figures | Add-Member -NotePropertyMembers @{ Loaded = $brief.Loaded; Dlss = $brief.Dlss } }
     $sum = [PSCustomObject]@{ Name = "summary.json"; Json = [PSCustomObject]@{
         Format = 1; ZeroHook = [string]$Snapshot.ZeroHookVersion; Time = [string]$Snapshot.Timestamp; Seconds = [int]$Snapshot.Seconds; Runs = $runCount
         Driver = [string]$Snapshot.ShortDriver; GamesOpen = [string[]]@(Get-DpcSnapshotGames $Snapshot); Cards = $cardData; Frames = $figures; FrameRuns = $frameRuns
@@ -89097,12 +92747,31 @@ function Get-DpcHistoryText {
 
 # The cards' texts and colours from a history file, as Set-DpcCardState takes them
 function Get-DpcHistoryCards {
-    param($Cards)
+    param($Cards, [bool]$InGame = $false, $Snapshot = $null)
     $colour = { param($V) if ([string]$V -match '^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$') { [string]$V } else { "#FFFFFF" } }
+    $driver = Get-DpcHistoryText $Cards.Driver; $driverColour = & $colour $Cards.DriverColor
+    $timer = Get-DpcHistoryText $Cards.Timer; $timerColour = & $colour $Cards.TimerColor
+    $cpu = Get-DpcHistoryText $Cards.Cpu; $cpuColour = & $colour $Cards.CpuColor
+    # Saved before the limits of 1.5.0: by what the cards say
+    if ($Cards -and [int]$Cards.Limits -lt 2) {
+        $num = { param([string]$T) [double]::Parse($T, [System.Globalization.CultureInfo]::InvariantCulture) }
+        if ($driver -match '\((\d+) us\b') { $driverColour = Get-DpcSpikeColor -Us (& $num $Matches[1]) }
+        if ($timer -match '^(\d+) us / (\d+\.\d\d) ms') {
+            $worstUs = 1000.0 * (& $num $Matches[2])
+            $timerColour = (Get-DpcTimerSeverity -TimerResult ([PSCustomObject]@{ Count = 1; P99ExtraUs = (& $num $Matches[1]); WorstExtraUs = $worstUs })).Brush
+            # Several delays like the longest one would be worth a look, and the card alone doesn't say how many there were: no colour
+            if ($timerColour -eq "#38BDF8" -and $worstUs -ge $(if ($InGame) { 1000.0 } else { 2000.0 })) { $timerColour = "#FFFFFF" }
+        }
+        if ($Snapshot -and [int]$Snapshot.Timer.Count -gt 0) {
+            $was = $Snapshot.Timer.PSObject.Copy(); $was | Add-Member -NotePropertyName Seconds -NotePropertyValue ([double]$Snapshot.Seconds) -Force
+            $timerColour = (Get-DpcTimerSeverity -TimerResult $was -GameOpen:$InGame).Brush
+        }
+        if ([string]$Cards.CpuBy -eq "Time" -and $cpu -match '^CPU \d+ \(([0-9.]+)%\)') { $cpuColour = Get-DpcCpuTimeColor -Pct (& $num $Matches[1]) -Usual:($InGame -or $cpu -like "* pinned") }
+    }
     return [PSCustomObject]@{
-        Timer  = (Get-DpcHistoryText $Cards.Timer);  TimerBrush  = (& $colour $Cards.TimerColor)
-        Driver = (Get-DpcHistoryText $Cards.Driver); DriverBrush = (& $colour $Cards.DriverColor)
-        Cpu    = (Get-DpcHistoryText $Cards.Cpu);    CpuBrush    = (& $colour $Cards.CpuColor)
+        Timer  = $timer; TimerBrush = $timerColour
+        Driver = $driver; DriverBrush = $driverColour
+        Cpu    = $cpu; CpuBrush = $cpuColour
         # A check saved before the card measured time has no CpuBy: its figure is a share of the interrupts
         CpuBy  = $(if ($Cards -and [string]$Cards.Cpu -and [string]$Cards.CpuBy -ne "Time") { "Interrupts" } else { "Time" })
     }
@@ -89174,7 +92843,7 @@ function ConvertTo-DpcHistoryRow {
         $row.Time = Get-DpcHistoryText $j.Time 20; $row.Seconds = [int]$j.Seconds; $row.Runs = [math]::Max(1, [int]$j.Runs)
         $row.ZeroHook = Get-DpcHistoryText $j.ZeroHook 30; $row.Driver = Get-DpcHistoryText $j.Driver 30
         $row.GamesOpen = @(@($j.GamesOpen) | Where-Object { $_ } | Select-Object -First 10 | ForEach-Object { Get-DpcHistoryText $_ })
-        $row.Cards = Get-DpcHistoryCards $j.Cards
+        $row.Cards = Get-DpcHistoryCards $j.Cards ($row.GamesOpen.Count -gt 0)
         $row.SleptSec = [double]$j.SleptSec
         # Not known of a check from before 1.4.8
         if ($j.OnBattery -is [bool]) { $row.OnBattery = $j.OnBattery }
@@ -89182,6 +92851,14 @@ function ConvertTo-DpcHistoryRow {
             $row.Frames = [PSCustomObject]@{
                 Game = (Get-DpcHistoryText $j.Frames.Game); AvgFps = [double]$j.Frames.AvgFps; Low1Fps = [double]$j.Frames.Low1Fps; Low01Fps = [double]$j.Frames.Low01Fps
                 Stutters = [int]$j.Frames.Stutters; PcLatencyMs = [double]$j.Frames.PcLatencyMs
+                # Older checks don't have these two: -1 and 0
+                StuttersPerMin = $(if ($null -ne $j.Frames.StuttersPerMin) { [double]$j.Frames.StuttersPerMin } else { -1.0 }); FrameGen = [int]$j.Frames.FrameGen
+            }
+            if ($null -ne $j.Frames.Loaded) {
+                $row.Frames | Add-Member -NotePropertyMembers @{
+                    Loaded = [string[]]@($j.Frames.Loaded | Select-Object -First 60 | ForEach-Object { Get-DpcHistoryText $_ 40 } | Where-Object { $_ })
+                    Dlss = $(if ([string]$j.Frames.Dlss -match '^\d+(\.\d+){1,2}$') { [string]$j.Frames.Dlss } else { "" })
+                }
             }
             $row.FrameRuns = @(Get-DpcHistoryFrameRuns -File $row.File -List $j.FrameRuns)
         }
@@ -89246,13 +92923,211 @@ function Read-DpcHistoryCheck {
     param([string]$File)
     # Read a moment ago, with its frames (Start-DpcHistoryOpen)
     if ($Script:DpcHistoryReady -and $Script:DpcHistoryReady[$File]) { return $Script:DpcHistoryReady[$File] }
+    # Somebody else's recording is only in memory
+    if ($Script:DpcOpenedFiles.Count -and $Script:DpcOpenedFiles.Contains($File)) { return $Script:DpcOpenedFiles[$File] }
     if (-not [System.IO.File]::Exists($File)) { throw "Its file isn't there any more." }
     $r = @(& $Script:DpcHistoryRead -Files @($File) -Names '^(check\.json|run\d\d?\.graph)$' -MaxChars 2000000)[0]
     if ($r.Problem) { throw $r.Problem }
     $c = ConvertFrom-Json -InputObject ([string]$r.Texts["check.json"]) -ErrorAction Stop
     if (-not $c -or -not $c.Snapshot -or -not $c.Snapshot.Timestamp -or -not ([string]$c.Report).StartsWith("ZeroHook v")) { throw "It isn't one of ZeroHook's checks." }
     Ensure-DpcBenchNative
-    return [PSCustomObject]@{ Report = [string]$c.Report; Cards = (Get-DpcHistoryCards $c.Cards); Snapshot = $c.Snapshot; FrameRuns = @(Get-DpcHistoryFrameRuns -File $File -List $c.FrameRuns -Graphs $r.Texts) }
+    return [PSCustomObject]@{ Report = [string]$c.Report; Cards = (Get-DpcHistoryCards $c.Cards (@(Get-DpcSnapshotGames $c.Snapshot).Count -gt 0) $c.Snapshot); Snapshot = $c.Snapshot; FrameRuns = @(Get-DpcHistoryFrameRuns -File $File -List $c.FrameRuns -Graphs $r.Texts) }
+}
+
+# --- FPS & LATENCY CHECK: SOMEBODY ELSE'S RECORDINGS ---
+# An export from ZeroHook, a capture from CapFrameX or a CSV file from PresentMon or FrameView, shown like a past check. Only in
+# memory: it goes when ZeroHook closes. Nothing in such a file is trusted (ZhRecordingFile), and no text from it is used as a path
+# or logged. The keys begin with "file:", so none is taken for a past check's path. While one is on the tab, $Script:DpcCtx has the
+# PastCheck "file" and in Opened the line about it.
+$Script:DpcOpenedFiles = [ordered]@{}
+$Script:DpcOpenedCount = 0
+$Script:DpcOpenFolder = ""
+
+# The words for the two sides of a comparison with an opened file. Of: "Yours" (one of the user's checks beside it) or "First"
+# (another file). B and C name the sides as in the report's table, Grey the one that is the grey line and the grey bars.
+function Get-DpcFileWords {
+    param([string]$Of)
+    if ($Of -eq "First") {
+        return [PSCustomObject]@{ Title = "7. COMPARISON OF TWO FILES"; B = "First file"; C = "Second file"; Was = "in the first file"; Now = "in the second file"; Card = "The two files"; Pill = "Two files"
+            Bars = "The second file in blue, the first one in grey"; Grey = "the first file"; KeyB = "first"; KeyC = "second"; Say = "The files can be from other PCs or other scenes" }
+    }
+    return [PSCustomObject]@{ Title = "7. COMPARISON OF YOUR CHECK AND A FILE"; B = "Yours"; C = "File"; Was = "in your check"; Now = "in the file"; Card = "Your check and the file"; Pill = "Opened file"
+        Bars = "The file in blue, your check in grey"; Grey = "your check"; KeyB = "yours"; KeyC = "file"; Say = "The file can be from another PC or another scene" }
+}
+
+# An opened file (ZhOpenedFile) in the shape of Read-DpcHistoryCheck, with its line for the list (Row) and for the page (Opened)
+function New-DpcOpenedCheck {
+    param($File, [string]$Key)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $when = [string]$File.Recorded
+    $recs = [System.Collections.Generic.List[object]]::new(); $frameRuns = [System.Collections.Generic.List[object]]::new()
+    $named = @([PSCustomObject]@{ File = [string]$File.Program; Game = $(if ($File.Game -and $File.Game -ine $File.Program) { [string]$File.Game } else { "" }) })
+    foreach ($r in $File.Results) {
+        $rec = New-DpcFrameRecord -Result $r -Tool "from a file" -Programs $named
+        # Which window was in front isn't in a file
+        $rec.InFront = $true
+        # NoTearing, NoScreen: the file doesn't say whether tearing was allowed, or when generated frames reached the screen
+        $rec | Add-Member -NotePropertyMembers @{ FromFile = $true; NoTearing = (-not $File.KnowsTearing); NoScreen = ([bool]$r.FrameGen -and $r.Graph -and -not $r.Graph.OnScreen) }
+        foreach ($s in @($rec.StutterRows)) { if ($s) { $s.Work.Text = "not in the file" } }
+        # CapFrameX doesn't keep when the graphics card had finished a frame, so a frame's way to the screen isn't known
+        if ([double]$rec.WayGpuMs -le 0.0) { $rec.WayGameMs = 0.0; $rec.WayScreenMs = 0.0 }
+        [void]$recs.Add($rec)
+        $run = New-DpcFrameRun -Result $r -Record $rec -Stamp $when
+        $run.Run = $recs.Count
+        $run | Add-Member -NotePropertyName FromFile -NotePropertyValue $true
+        [void]$frameRuns.Add($run)
+    }
+    $m = if ($recs.Count -gt 1) { Merge-DpcFrameRecords $recs.ToArray() } else { $recs[0] }
+    if (-not $m.PSObject.Properties['FromFile']) { $m | Add-Member -NotePropertyMembers @{ FromFile = $true; NoTearing = (-not $File.KnowsTearing); NoScreen = (@($recs | Where-Object { $_.NoScreen }).Count -gt 0) } }
+    $secs = @($recs | ForEach-Object { [int][math]::Round([double]$_.Seconds) } | Sort-Object)
+    $long = if ($recs.Count -eq 1) { "$($secs[0]) s" } else { "$($recs.Count) runs of $(if ($secs[0] -ne $secs[$secs.Count - 1]) { "$($secs[0]) to " })$($secs[$secs.Count - 1]) s" }
+    $gpu = if ($File.Gpu) { "$($File.Gpu)$(if ($File.Driver) { " (driver $($File.Driver))" })" } else { "not in the file" }
+    $out = [System.Collections.Generic.List[string]]::new()
+    [void]$out.Add("ZeroHook v$AppDisplayVersion - Opened file$(if ($when) { " ($when)" })")
+    [void]$out.Add("File: $($File.Name), recorded with $($File.By)")
+    # Without colons: "Wi-Fi: " and "Ethernet: " are ZeroHook's own words in this line
+    if ($File.Processor) { [void]$out.Add("System: $(([string]$File.Processor).Replace(':', ' '))") }
+    [void]$out.Add("GPU: $gpu")
+    [void]$out.Add("Duration: $long")
+    [void]$out.Add("")
+    foreach ($l in @(Format-DpcFrameLines $m)) { [void]$out.Add($l) }
+    [void]$out.Add("")
+    [void]$out.Add("6. PLAIN-ENGLISH SUMMARY")
+    # Without the game's name: a link to one of ZeroHook's tools goes by what stands in a note
+    $game = $m.Game; $m.Game = "The game"
+    foreach ($l in @(Get-DpcFrameNotes $m)) { [void]$out.Add("   $l") }
+    $m.Game = $game
+    if ([int]$File.Programs -gt 1) { [void]$out.Add([string]::Format($inv, "   Note (Several programs): the file has the frames of {0} programs. This is the one with the most of them.", [object[]]@([int]$File.Programs))) }
+    if ([int]$File.Starts -gt 1) { [void]$out.Add([string]::Format($inv, "   Note (Several starts): the game was started {0} times in this file. This is the longest one.", [object[]]@([int]$File.Starts))) }
+    if ([int]$File.LeftOut -gt 0) { [void]$out.Add([string]::Format($inv, "   Note (Left out): {0} of the {1} runs in the file couldn't be judged.", [object[]]@([int]$File.LeftOut, ([int]$File.LeftOut + $recs.Count)))) }
+    $f = Get-DpcFrameSnapshot $m
+    $snap = [PSCustomObject]@{
+        Schema = 1; ZeroHookVersion = ""; Timestamp = $when; Seconds = $secs[0]; Runs = $recs.Count; TraceTool = "none"; GpuSummary = $gpu; ShortDriver = "unknown"; Gpus = @(); Timer = $null; BusiestCpu = $null
+        WorstSpike = $null; DriversDpc = @(); DriversIsr = @(); RunningGames = [string[]]@([string]$m.Game); Frames = $f; LongText = $long
+    }
+    $line = @([string]$File.Name, ($when -replace '(\d\d:\d\d):\d\d$', '$1'), $long, [string]$File.Gpu, [string]$File.By | Where-Object { $_ }) -join "  |  "
+    $row = [PSCustomObject]@{
+        File = $Key; Opened = $true; FileName = [string]$File.Name; Meta = $line; Long = $long; Bytes = [long]0; Problem = ""; Note = ""; Time = $when; Seconds = $secs[0]; SleptSec = 0.0; OnBattery = $null; Runs = $recs.Count
+        ZeroHook = ""; Driver = ""; GamesOpen = @(); Cards = $null; FrameRuns = @(); Side = ""; SearchBlob = "$($f.Game) $line $($File.Driver)".ToLowerInvariant()
+        Frames = [PSCustomObject]@{ Game = $f.Game; AvgFps = $f.AvgFps; Low1Fps = $f.Low1Fps; Low01Fps = $f.Low01Fps; Stutters = $f.Stutters; PcLatencyMs = $f.PcLatencyMs }
+    }
+    return [PSCustomObject]@{
+        Report = ($out -join "`r`n"); Snapshot = $snap; FrameRuns = $frameRuns.ToArray(); Opened = $line; Row = $row
+        Cards = [PSCustomObject]@{ Timer = "-"; Driver = "-"; Cpu = "-"; TimerBrush = "#E4E4E7"; DriverBrush = "#E4E4E7"; CpuBrush = "#E4E4E7"; CpuBy = "Time" }
+    }
+}
+
+# One of the user's checks against an opened file, or two opened files (Of: see Get-DpcFileWords), as the report's section 7. Only how
+# far apart the two are: they can be from two PCs, so no difference is called better or worse. Throws when they can't be compared.
+function Format-DpcFileComparison {
+    param($Baseline, $Current, [string]$Of, [string]$Note = "")
+    $w = Get-DpcFileWords $Of
+    if (-not (Get-DpcSnapshotFrames $Baseline)) { throw "Your check has no frame times." }
+    $cmp = Get-DpcFrameComparison -Baseline $Baseline -Current $Current -Was $w.Was -Now $w.Now
+    if (-not $cmp.Same) { throw "They are from different games." }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $out = [System.Collections.Generic.List[string]]::new()
+    [void]$out.Add($w.Title)
+    $wide = $w.C.Length + 2
+    foreach ($side in @(@($w.B, $Baseline, $Note), @($w.C, $Current, ""))) {
+        $s = $side[1]
+        # A file's runs needn't be equally long
+        $len = if ($s.LongText) { [string]$s.LongText } elseif ([int]$s.Runs -gt 1) { "$([int]$s.Runs) x $($s.Seconds) s" } else { "$($s.Seconds) s" }
+        [void]$out.Add("   $("$($side[0]):".PadRight([math]::Max($wide, $w.B.Length + 2)))$(@([string]$s.Timestamp, $len, "GPU: $($s.GpuSummary)", [string]$side[2] | Where-Object { $_ }) -join '  |  ')")
+    }
+    foreach ($n in @($cmp.Notes)) { if ($n) { [void]$out.Add("   $($n -creplace '\bin both checks\b', 'in both' -creplace '\bsuch short checks\b', 'such short recordings')") } }
+    [void]$out.Add(("   {0,-28} {1,12} {2,12}  {3}" -f "Metric", $w.B, $w.C, "Difference"))
+    foreach ($r in $cmp.Rows) {
+        [void]$out.Add([string]::Format($inv, "   {0,-28} {1,12:0.0} {2,12:0.0}  {3}", [object[]]@($r.Label, [double]$r.B, [double]$r.C, (Format-DpcFrameChange -Row $r -NotAlike).Text)))
+    }
+    [void]$out.Add("   Note: compares the game's frame times only. $($w.Say), so this")
+    [void]$out.Add("         says how far apart the two are, not which one is better.")
+    return ($out -join "`r`n")
+}
+
+# "Opened file" beside a name in the list of past checks (the page's headline has its own)
+function New-DpcFilePill {
+    $b = [System.Windows.Controls.Border]::new()
+    $b.Background = Get-CachedBrush "#0D1722"; $b.BorderBrush = Get-CachedBrush "#1E4361"; $b.BorderThickness = [System.Windows.Thickness]::new(1); $b.CornerRadius = [System.Windows.CornerRadius]::new(6)
+    $b.Margin = [System.Windows.Thickness]::new(12, 0, 0, 4); $b.Padding = [System.Windows.Thickness]::new(7, 1, 7, 2); $b.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    $t = [System.Windows.Controls.TextBlock]::new(); $t.Text = "Opened file"; $t.FontSize = 11.5; $t.FontWeight = [System.Windows.FontWeights]::SemiBold; $t.Foreground = Get-CachedBrush "#BAE6FD"
+    $b.Child = $t
+    return $b
+}
+
+# Asks for a recording: in the folder of the last one that was opened, at first in the Downloads folder of the account that is signed
+# in. "" when the user cancels.
+function Select-DpcRecordingFile {
+    param($Owner = $null)
+    $folder = $Script:DpcOpenFolder
+    if (-not $folder) {
+        $acc = $Script:SignedInAccount
+        $who = if ($acc -and $acc.Differs) { @([string]$acc.Sid, [string]$acc.ProfilePath) } else { @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, $env:USERPROFILE) }
+        $folder = Get-AccountShellFolder -Sid $who[0] -ProfilePath $who[1] -Name "{374DE290-123F-4565-9164-39C4925E467B}" -Default "Downloads" -NoLinks
+    }
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = "Open somebody else's recording"
+    $dlg.Filter = "Recordings (*.csv, *.json)|*.csv;*.json"
+    $dlg.CheckFileExists = $true
+    # A shortcut can lead anywhere, also to another PC
+    $dlg.DereferenceLinks = $false
+    try { if ($folder -and (Test-Path -LiteralPath $folder -PathType Container)) { $dlg.InitialDirectory = $folder } } catch { }
+    if ($(if ($Owner) { $dlg.ShowDialog($Owner) } else { $dlg.ShowDialog() })) { return [string]$dlg.FileName }
+    return ""
+}
+
+# "Open somebody else's recording" in the list of past checks: the file is read in the background and then stands above them
+function Start-DpcRecordingOpen {
+    param($View, $Link)
+    try {
+        $path = Select-DpcRecordingFile -Owner $View.Window
+        if (-not $path) { return }
+        Ensure-DpcBenchNative; Ensure-SecNative
+    } catch {
+        Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "FPS & Latency Check: no file could be chosen: $($_.Exception.GetBaseException().Message)"
+        Set-DpcHistoryStatus -View $View -Text "The file can't be opened." -Failed
+        return
+    }
+    $Link.IsEnabled = $false
+    $View.Status.Foreground = Get-CachedBrush "#38BDF8"; $View.Status.Text = "Opening the file..."
+    Start-UiAsyncJob -Slot "DpcHistoryFile" -TimeoutMs 120000 -ArgumentList @($path) -State ([PSCustomObject]@{ View = $View; Link = $Link; Path = $path }) -Work {
+        param([string]$Path)
+        [ZeroHook.DpcBench.ZhRecordingFile]::Open($Path, [Func[string, bool]]{ param($p) [ZeroHook.SecNative]::HasUnsafeReparsePointInChain($p) })
+    } -OnComplete {
+        param($out, $st)
+        if ($st.View.Window.IsLoaded) { $st.Link.IsEnabled = $true; Add-DpcOpenedFile -View $st.View -File (@($out) | Select-Object -First 1) -Path $st.Path }
+    } -OnError {
+        param($err, $st)
+        if ($st.View.Window.IsLoaded) { $st.Link.IsEnabled = $true; Add-DpcOpenedFile -View $st.View -File $null -Path $st.Path }
+    }
+}
+
+# Puts a file that was read (ZhOpenedFile, $null when that failed) into the list, or says why it can't be opened. One that is opened
+# again takes its old place. Path: only to know it again.
+function Add-DpcOpenedFile {
+    param($View, $File, [string]$Path)
+    $name = if ($File -and $File.Name) { [string]$File.Name } else { "The file" }
+    $why = if ($File) { [string]$File.Error } else { "Reading it took too long." }
+    $check = $null
+    if (-not $why) {
+        $key = @($Script:DpcOpenedFiles.Keys | Where-Object { $Script:DpcOpenedFiles[$_].Path -ieq $Path }) | Select-Object -First 1
+        if (-not $key) { $Script:DpcOpenedCount++; $key = "file:$($Script:DpcOpenedCount)" }
+        # The error's own text could have words of the file
+        try { $check = New-DpcOpenedCheck -File $File -Key $key } catch { $why = "ZeroHook couldn't work out its figures."; Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "FPS & Latency Check: the figures of an opened recording failed: $($_.Exception.GetType().Name)" }
+    }
+    if ($why) {
+        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: a recording wasn't opened: $why"
+        Set-DpcHistoryStatus -View $View -Text "$name can't be opened. $why" -Failed
+        return
+    }
+    $check | Add-Member -NotePropertyName Path -NotePropertyValue $Path
+    $Script:DpcOpenedFiles[$key] = $check
+    $Script:DpcOpenFolder = [System.IO.Path]::GetDirectoryName($Path)
+    Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: a recording was opened: kind=$($File.Kind) | runs=$($File.Results.Length) | frames=$($File.Frames)"
+    # The cards draw themselves again when a filter is cleared
+    if ($View.Search -and $View.Search.Text) { $View.Search.Text = "" } else { Update-DpcHistoryCards -View $View }
+    if ($View.Panel.Parent -is [System.Windows.Controls.ScrollViewer]) { $View.Panel.Parent.ScrollToTop() }
+    Set-DpcHistoryStatus -View $View -Text "$name is open. It stays in this list until ZeroHook closes."
 }
 
 # Opens a past check, or two of them, from a click. The single frames of all runs are read in the background first: for five
@@ -89294,7 +93169,7 @@ function Start-DpcHistoryOpen {
     if ($st.Runs.Count -eq 0) { & $st.Open $st; return }
     if ($TxtDpcStatus -and -not $Script:DpcCtx.Running) {
         $st.Was = $Script:DpcHistoryWas = [PSCustomObject]@{ Text = [string]$TxtDpcStatus.Text; Color = $TxtDpcStatus.Foreground }
-        $TxtDpcStatus.Text = if ($With) { "Opening the two past checks..." } else { "Opening the past check..." }
+        $TxtDpcStatus.Text = if ($With -and "$File|$With" -notmatch '(?:^|\|)file:') { "Opening the two past checks..." } else { "Opening the past check..." }
         $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
     }
     Start-UiAsyncJob -Slot "DpcHistoryOpen" -TimeoutMs 30000 -ArgumentList @([string[]]@($st.Runs | ForEach-Object { $_.File }), [string[]]@($st.Runs | ForEach-Object { $_.Entry }), [double[]]@($st.Runs | ForEach-Object { $_.Graph.Seconds })) -State $st -Work $Script:DpcHistoryFramesRead -OnComplete {
@@ -89317,17 +93192,23 @@ function Open-DpcHistoryCheck {
     $versus = $null
     if ($With) {
         $was = Read-DpcHistoryCheck -File $With
-        if ([string]::CompareOrdinal((Get-DpcCheckOrder -File $With -Time $was.Snapshot.Timestamp), (Get-DpcCheckOrder -File $File -Time $c.Snapshot.Timestamp)) -gt 0) { $c, $was = $was, $c; $File, $With = $With, $File }
+        # An opened file is shown beside the user's check. Of two files it is the later one, or the second one that was clicked when
+        # a file doesn't say when it was recorded.
+        $fileSide = if ($c.Opened -and $was.Opened) { "First" } elseif ($c.Opened -or $was.Opened) { "Yours" } else { "" }
+        $turn = if ($fileSide -eq "Yours") { [bool]$was.Opened } else { [string]::CompareOrdinal((Get-DpcCheckOrder -File $With -Time $was.Snapshot.Timestamp), (Get-DpcCheckOrder -File $File -Time $c.Snapshot.Timestamp)) -gt 0 -and (-not $fileSide -or $c.Snapshot.Timestamp) }
+        if ($turn) { $c, $was = $was, $c; $File, $With = $With, $File }
         # Its line goes into the graph only when both are of one game (Get-DpcFrameComparison: one program or one name)
         $mine = if ($c.FrameRuns.Count -gt 0) { $c.FrameRuns[0] } else { $null }
         $versus = [PSCustomObject]@{
             Snapshot = $was.Snapshot; Stamp = (Get-DpcHistoryText $was.Snapshot.Timestamp 20); FrameRuns = @($was.FrameRuns | Where-Object { $mine -and (($mine.Program -and $_.Program -ieq $mine.Program) -or ($mine.Game -and $_.Game -ieq $mine.Game)) })
             Note = (Get-DpcHistoryNote -File $With); NowNote = (Get-DpcHistoryNote -File $File); Cards = $c.Cards
         }
+        if ($fileSide) { $versus | Add-Member -NotePropertyMembers @{ OfFile = $fileSide; Names = @([string]$was.Row.FileName, [string]$c.Row.FileName) } }
         # Two that can't be compared throw here, before the tab changes
         [void](Format-DpcBaselineComparison -Baseline $was.Snapshot -Current $c.Snapshot -Versus $versus)
         if ($OnlyTry) { return }
-        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: two past checks compared: $([System.IO.Path]::GetFileName($With)) and $([System.IO.Path]::GetFileName($File))"
+        if ($fileSide) { Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: an opened recording compared with $(if ($fileSide -eq 'First') { 'another one' } else { 'a past check' })" }
+        else { Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check: two past checks compared: $([System.IO.Path]::GetFileName($With)) and $([System.IO.Path]::GetFileName($File))" }
     }
     # The check on the tab would be gone for good when it isn't kept
     if ($ctx.NotKept -and $ctx.BaseReportText -and -not $ctx.PastCheck -and -not (Show-ZeroHookMessage -Title "Past checks" -Kind Question -Heading "Close the check on this tab?" -Text "It isn't kept under 'Past checks', so you can't open it again later. To keep its results, use 'Copy report' or 'Save report' first." -OkText "Close it" -CancelText "Stay here" -DefaultCancel)) { return }
@@ -89336,13 +93217,14 @@ function Open-DpcHistoryCheck {
     $ctx.LastSnapshot = $c.Snapshot
     $ctx.FrameRuns = $c.FrameRuns
     $ctx.PastCheck = Get-DpcHistoryText $c.Snapshot.Timestamp 20
+    if ($c.Opened) { $ctx.PastCheck = "file"; $ctx | Add-Member -NotePropertyName Opened -NotePropertyValue ([string]$c.Opened) -Force }
     Set-DpcCardState -State $c.Cards
     $base = Get-SavedDpcBaseline; $gameBase = Get-SavedDpcBaseline -InGame
     Update-DpcReportDisplay -Baseline $base -GameBaseline $gameBase
     Update-DpcBaselineUi -Baseline $base -GameBaseline $gameBase
     foreach ($b in @($BtnDpcCopy, $BtnDpcSave, $BtnDpcClear, $BtnDpcSaveBaseline)) { if ($b) { $b.IsEnabled = $true } }
     if ($BtnDpcSaveBaseline -and [double]$c.Snapshot.SleptSec -ge 1.0) { $BtnDpcSaveBaseline.IsEnabled = $false }
-    $TxtDpcStatus.Text = if ($versus) { "Two past checks side by side. 'Start check' runs a new one." } else { "Past check from $($ctx.PastCheck). 'Start check' runs a new one." }
+    $TxtDpcStatus.Text = if ($c.Opened) { "$(if ($versus.OfFile -eq 'First') { 'Two files, not checks' } else { 'A file, not a check' }) of this PC. 'Start check' runs a new one." } elseif ($versus) { "Two past checks side by side. 'Start check' runs a new one." } else { "Past check from $($ctx.PastCheck). 'Start check' runs a new one." }
     $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
 }
 
@@ -89476,7 +93358,7 @@ function Add-DpcHistoryCard {
     [void]$dock.Children.Add($rightSide)
     # What it was of: the game's own icon (Update-DpcHistoryCards loads it), a gamepad until then and for a game that isn't in the
     # list of detected games, a screen for an idle check
-    $ofGame = if ($Row.Problem) { "" } elseif ($Row.Frames) { [string]$Row.Frames.Game } elseif ($Row.GamesOpen.Count -eq 1) { [string]$Row.GamesOpen[0] } else { "" }
+    $ofGame = if ($Row.Problem -or $Row.Opened) { "" } elseif ($Row.Frames) { [string]$Row.Frames.Game } elseif ($Row.GamesOpen.Count -eq 1) { [string]$Row.GamesOpen[0] } else { "" }
     $place = New-IconTile -Code $(if ($Row.Problem) { "E7BA" } elseif ($Row.Frames -or $Row.GamesOpen.Count -gt 0) { "E7FC" } else { "E7F4" }) -Warn:([bool]$Row.Problem) -Margin "0,0,12,0" `
         -Folder $(if ($ofGame -and $View.PSObject.Properties['Folders']) { [string]$View.Folders[$ofGame] } else { "" })
     [System.Windows.Controls.DockPanel]::SetDock($place, [System.Windows.Controls.Dock]::Left)
@@ -89490,9 +93372,15 @@ function Add-DpcHistoryCard {
     $title.FontWeight = [System.Windows.FontWeights]::SemiBold
     $title.Text = if ($Row.Problem) { "A check that can't be read" } else { Get-DpcHistoryTitle -Row $Row }
     [void]$sp.Children.Add($title)
+    if ($Row.Opened) {
+        # Its mark stands beside the name
+        $sp.Children.Clear(); $title.MaxWidth = 380
+        $head = [System.Windows.Controls.StackPanel]::new(); $head.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        [void]$head.Children.Add($title); [void]$head.Children.Add((New-DpcFilePill)); [void]$sp.Children.Add($head)
+    }
     $meta = & $mkText "#A1A1AE" 12 "0,0,0,0"
     $meta.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $meta.Text = if ($Row.Problem) { $Row.Time } else {
+    $meta.Text = if ($Row.Problem) { $Row.Time } elseif ($Row.Opened) { $Row.Meta } else {
         @($Row.Time, $(if ($Row.Runs -gt 1) { "$($Row.Runs) runs of $($Row.Seconds) s" } else { "$($Row.Seconds) s" }), $(if ($Row.Driver -and $Row.Driver -ne "unknown") { "driver $($Row.Driver)" }), $(if ($Row.ZeroHook) { "ZeroHook $($Row.ZeroHook)" }) | Where-Object { $_ }) -join "  |  "
     }
     [void]$sp.Children.Add($meta)
@@ -89517,6 +93405,8 @@ function Add-DpcHistoryCard {
             if ($f.PcLatencyMs -gt 0.0) { & $addRun $fps ([string]::Format($inv, "  |  PC latency {0:0.0} ms", [object[]]@($f.PcLatencyMs))) }
             [void]$sp.Children.Add($fps)
         }
+        # A file has no driver's times, and no note is kept for it
+        if (-not $Row.Opened) {
         $lat = & $mkText "#A1A1AE" 12 $(if ($f) { "0,2,0,0" } else { "0,6,0,0" })
         $lat.TextWrapping = [System.Windows.TextWrapping]::Wrap
         & $addRun $lat "Worst driver: "
@@ -89543,12 +93433,17 @@ function Add-DpcHistoryCard {
         [void]$box.Children.Add($edit); [void]$box.Children.Add($hint)
         [void]$sp.Children.Add($box)
         [void]$View.NoteBoxes.Add($edit)
+        }
 
         $open = & $mkButton "Open" "Show this check's whole report again" "Open"
         $open.Background = Get-CachedBrush "#0D1722"; $open.BorderBrush = Get-CachedBrush "#1E4361"; $open.Foreground = Get-CachedBrush "#BAE6FD"
         [void]$buttons.Children.Add($open)
         $pair = & $mkButton "Compare" "Click this on two checks: the tab then shows the later one against the earlier one" "Compare"
         [void]$buttons.Children.Add($pair); [void]$View.PairButtons.Add($pair)
+        if ($Row.Opened) {
+            $open.ToolTip = "Show this recording like a check"
+            $pair.ToolTip = "Click this here and on one of your checks of the same game: the tab then shows the file, with your check beside it. Two files work too."
+        }
         if ($Row.FrameRuns.Count -gt 0) {
             [void]$buttons.Children.Add((& $mkLink (& $mkButton "Export" "Save the frame times as a CSV file that CapFrameX opens$(if ($Row.FrameRuns.Count -gt 1) { ', one file per run' })" "Export")))
             $sides = [System.Windows.Controls.StackPanel]::new()
@@ -89565,6 +93460,7 @@ function Add-DpcHistoryCard {
     }
     $del = & $mkLink (& $mkButton "Delete" "Delete this check from the list" "Delete")
     $del.Foreground = Get-CachedBrush "#F87171"
+    if ($Row.Opened) { $del = & $mkLink (& $mkButton "Remove" "Take it off this list. The file itself stays where it is." "RemoveFile") }
     [void]$buttons.Children.Add($del)
     $card.Child = $dock
     [void]$View.Panel.Children.Add($card)
@@ -89602,6 +93498,7 @@ function Update-DpcHistoryCards {
         if ($r -and $r.File) { [void]$rowFileSet.Add([string]$r.File) }
         if ($r) { $bytes += [long]$r.Bytes }
     }
+    if ($Script:DpcOpenedFiles.Count) { foreach ($k in $Script:DpcOpenedFiles.Keys) { [void]$rowFileSet.Add($k) } }
     foreach ($b in $View.NoteBoxes.ToArray()) { if ($b.Tag.Row.File -and $rowFileSet.Contains([string]$b.Tag.Row.File)) { Save-DpcHistoryNoteBox -Box $b } }
     $View.NoteBoxes.Clear()
     $View.SideButtons.Clear(); $View.SidePanels.Clear(); $View.PairButtons.Clear()
@@ -89624,6 +93521,8 @@ function Update-DpcHistoryCards {
     } else {
         foreach ($r in @($View.Rows)) { [void]$shownList.Add($r) }
     }
+    # Somebody else's recordings stand above the user's checks
+    if ($Script:DpcOpenedFiles.Count) { foreach ($o in $Script:DpcOpenedFiles.Values) { if (-not $qLow -or $o.Row.SearchBlob.Contains($qLow)) { Add-DpcHistoryCard -View $View -Row $o.Row } } }
     $sn = $shownList.Count
     $mbStr = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.0}', [object[]]@([math]::Max(0.1, $bytes / 1MB)))
     $View.Count.Text = if ($n -eq 0) { "" } elseif ($q) { "$sn of $n $(if ($n -eq 1) { 'check' } else { 'checks' }), $mbStr MB" } else { "$n $(if ($n -eq 1) { 'check' } else { 'checks' }), $mbStr MB" }
@@ -89691,7 +93590,7 @@ function Set-DpcHistoryPair {
         try { Open-DpcHistoryCheck -File $Row.File -With $View.Pair.File -OnlyTry } catch {
             $why = $_.Exception.GetBaseException().Message
             Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "Two past FPS & Latency Checks couldn't be compared: $why"
-            Set-DpcHistoryStatus -View $View -Text "These two checks can't be compared: $why" -Failed
+            Set-DpcHistoryStatus -View $View -Text "These two$(if (-not ($Row.Opened -or $View.Pair.Opened)) { ' checks' }) can't be compared: $why" -Failed
             return
         }
         $View.Open = $Row.File; $View.With = $View.Pair.File
@@ -89754,6 +93653,13 @@ function Merge-DpcCompareRuns {
     $gens = @($all | ForEach-Object { [bool]$_.FrameGen } | Select-Object -Unique)
     # Tri-state VRAM fullness: any confirmed full run wins; all known non-full -> false; otherwise unknown ($null)
     $vramKnown = @($all | Where-Object { $_.PSObject.Properties['VramFull'] -and $_.VramFull -is [bool] })
+    # The average when every run knows it, else -1: checks from before ZeroHook kept it don't
+    $ofAll = { param([string]$Name, [double]$Least) $v = @($all | Where-Object { $_.PSObject.Properties[$Name] -and [double]$_.$Name -ge $Least } | ForEach-Object { [double]$_.$Name }); if ($v.Count -eq $all.Count) { ($v | Measure-Object -Average).Average } else { -1.0 } }
+    $wide = @($all | ForEach-Object { [string]$_.ScreenSize } | Select-Object -Unique)
+    $sorts = @($all | ForEach-Object { [string]$_.ChipKind } | Select-Object -Unique)
+    # What the game had loaded, only when every run knows it
+    $loaded = $null
+    if (@($all | Where-Object { $null -eq $_.InGame }).Count -eq 0) { $loaded = [object[]]@(Merge-DpcInGame -Frames $all) }
     return [PSCustomObject]@{
         Game = [string]$all[0].Game; Program = [string]$all[0].Program; Seconds = $secs
         VramFull = $(if (@($vramKnown | Where-Object { $_.VramFull }).Count -gt 0) { $true } elseif ($vramKnown.Count -eq $all.Count -and $all.Count -gt 0) { $false } else { $null })
@@ -89768,6 +93674,9 @@ function Merge-DpcCompareRuns {
         RenderedFps = (& $avg "RenderedFps" 0.001); CapFps2 = $cap2Out
         CapFps = $capOut
         CapPartial = ($cappedCount -gt 0 -and $cappedCount -lt $all.Count)
+        OthersPct = (& $ofAll "OthersPct" 0.0); GpuOthersPct = (& $ofAll "GpuOthersPct" 0.0); CpuFastestPct = (& $ofAll "CpuFastestPct" 0.1)
+        ScreenSize = $(if ($wide.Count -eq 1) { $wide[0] } else { "" }); ChipKind = $(if ($sorts.Count -eq 1) { $sorts[0] } else { "" })
+        InGame = $loaded
         ScreenHz = $(if ($hz[0] -gt 0 -and ($hz[$hz.Count - 1] - $hz[0]) -le 1) { $hz[$hz.Count - 1] } else { 0 }); SyncInterval = $(if ($syncs.Count -eq 1) { $syncs[0] } else { -1 })
     }
 }
@@ -89903,6 +93812,7 @@ function Update-DpcHistorySides {
     $View.CompareGo.Visibility = & $seen $View.Many
     $View.CompareMany.Visibility = & $seen ($View.Pair -and $View.Pair.FrameRuns.Count -gt 0)
     $View.CompareGo.IsEnabled = $false
+    if ($View.Pair.Opened) { $View.CompareText.Text = "$(Get-DpcHistoryTitle -Row $View.Pair), $($View.Pair.FileName). Now click 'Compare' on one of your checks, or on another file."; return }
     if ($View.Pair) { $View.CompareText.Text = "$(Get-DpcHistoryTitle -Row $View.Pair), $($View.Pair.Time). Now click 'Compare' on a second check."; return }
     if (-not $any) { $View.CompareText.Text = "Put checks of one game on 'Before' and on 'After'."; return }
     $game = [string]@($before + $after)[0].Frames.Game
@@ -90087,10 +93997,12 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Margin="0,0,0,12">
-            <StackPanel Orientation="Horizontal">
+            <DockPanel LastChildFill="False">
                 <TextBlock Text="Past checks" Style="{StaticResource WinTitle}"/>
                 <TextBlock x:Name="TxtHistCount" FontSize="12.5" Foreground="#A1A1AE" VerticalAlignment="Bottom" Margin="12,0,0,3"/>
-            </StackPanel>
+                <Button x:Name="BtnHistOpenFile" DockPanel.Dock="Right" Content="Open somebody else's recording" Style="{StaticResource LinkButton}" VerticalAlignment="Center"
+                        ToolTip="An export from ZeroHook, a capture from CapFrameX, or a CSV file from PresentMon or NVIDIA FrameView. It is shown like a check, and you can compare it with one of yours."/>
+            </DockPanel>
             <TextBlock Text="The FPS &amp; Latency Checks you finished, kept on this PC only. 'Open' shows a check's whole report again, compared with your baseline. Click 'Compare' on two of them to see the later one against the earlier one."
                        Style="{StaticResource WinLine}"/>
         </StackPanel>
@@ -90196,6 +94108,12 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     Set-DpcHistoryStatus -View $v -Text "Deleted the check from $($r.Time)."
                 } else { Set-DpcHistoryStatus -View $v -Text "The check couldn't be deleted." -Failed }
             }
+            "RemoveFile" {
+                $e.Handled = $true
+                $Script:DpcOpenedFiles.Remove($r.File)
+                Update-DpcHistoryCards -View $v
+                Set-DpcHistoryStatus -View $v -Text "$($r.FileName) is off this list. The file itself is still there."
+            }
             "ShowMore" {
                 $e.Handled = $true
                 $v.Limit += 30
@@ -90225,7 +94143,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             if ($v.SearchHint)  { $v.SearchHint.Visibility  = if ($emp) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
             if ($v.SearchClear) { $v.SearchClear.Visibility = if ($emp) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
             if ($v.SearchTimer) { $v.SearchTimer.Stop() }
-            if ($v.Rows.Count -gt 0 -or -not $emp) {
+            if ($v.Rows.Count -gt 0 -or $Script:DpcOpenedFiles.Count -gt 0 -or -not $emp) {
                 if ($v.Rows.Count -le 20 -or $emp) {
                     $v.Limit = 30
                     Update-DpcHistoryCards -View $v
@@ -90278,6 +94196,9 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         if (-not [System.IO.Directory]::Exists($DpcHistoryDir)) { Set-DpcHistoryStatus -View $s.Tag -Text "There is no folder yet: it comes with the first check." -Failed; return }
         if (-not (Open-InExplorer -Path $DpcHistoryDir)) { Set-DpcHistoryStatus -View $s.Tag -Text "File Explorer couldn't open the folder." -Failed }
     })
+    $openFile = $win.FindName("BtnHistOpenFile")
+    $openFile.Tag = $view
+    $openFile.Add_Click({ param($s, $e) Start-DpcRecordingOpen -View $s.Tag -Link $s })
     $view.Clear.Tag = $view
     $view.Clear.Add_Click({
         param($s, $e)
@@ -90354,6 +94275,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     Cancel-UiAsyncSlot -Slot "DpcHistoryList"
     Cancel-UiAsyncSlot -Slot "DpcHistoryIcons"
     Cancel-UiAsyncSlot -Slot "DpcHistoryCompare"
+    Cancel-UiAsyncSlot -Slot "DpcHistoryFile"
     Update-DpcHistoryButton
     if (-not $view.Open) { return }
     Start-DpcHistoryOpen -File $view.Open -With $view.With
@@ -90390,9 +94312,11 @@ function Stop-ActiveDpcTrace {
         if (-not $ctx.TraceTool -and $ctx.StartSync.TraceTool) { $ctx.TraceTool = [string]$ctx.StartSync.TraceTool }
         if (-not $ctx.TraceTool -and $ctx.StartSync.Attempting) { $attemptingTool = [string]$ctx.StartSync.Attempting }
     }
-    if (-not $SaveEtl -and -not $ctx.TraceTool -and -not $attemptingTool -and $ctx.Phase -in @("Starting", "Measuring", "Analyzing") -and $ctx.EtlPath) {
+    if (-not $SaveEtl -and -not $ctx.TraceTool -and -not $attemptingTool -and $ctx.Phase -in @("Starting", "Calm", "Measuring", "Analyzing") -and $ctx.EtlPath) {
         $attemptingTool = "logman"
     }
+    # The check's background step has ended the trace already: one that runs by that name now belongs to another program
+    if ($ctx['TraceSignal'] -and $ctx['TraceSignal'].TraceEnded) { $ctx.TraceTool = ""; $attemptingTool = "" }
     if ($ctx.Running -and -not $SaveEtl) {
         try {
             if ('ZeroHook.DpcBench.ZhDpcTimer' -as [type]) {
@@ -90488,6 +94412,10 @@ function Set-DpcTraceStoppedUi {
     try { Update-DpcStartButton } catch { }
     # The games open as the measurement ends, with the ones open when it started (see Get-DpcRunningGames)
     $State.GamesAtEnd = @(Get-DpcRunningGames)
+    # Nothing is recorded any more: in which of the games the check may look at what is loaded
+    if ($State.Frames -and @($State.Frames.Programs | Where-Object { $_.Path }).Count -gt 0) {
+        try { Start-DpcInGameLook -State $State } catch { $State.TraceSignal.LookIn = @(); [void](Write-DiagnosticError -Source "DIAG" -Context "FPS & Latency Check: what the game has loaded" -Target "DpcLatency" -ErrorRecord $_) }
+    }
 }
 
 $Script:DpcCachedDg = $null
@@ -90527,7 +94455,8 @@ function Complete-DpcLatencyCapture {
     $energyXml = if ($etlFile) { ($etlFile -replace '(?i)\.etl\z', '') + "-energy.xml" } else { "" }
 
     # Set by the background step as soon as the kernel trace has stopped
-    $traceSignal = [hashtable]::Synchronized(@{ Stopped = $false })
+    $traceSignal = [hashtable]::Synchronized(@{ Stopped = $false; TraceEnded = $false })
+    $ctx['TraceSignal'] = $traceSignal
     $dpcState = [PSCustomObject]@{
         GamesAtStart = @($ctx.GamesAtStart)
         # The games open as the measurement ends (Set-DpcTraceStoppedUi)
@@ -90539,11 +94468,14 @@ function Complete-DpcLatencyCapture {
         Seconds   = $ctx.Seconds
         GuidedCb  = $guidedCb
         KernelLoggerBusy = [bool]$ctx.KernelLoggerBusy
+        Refusal = [string]$ctx['Refusal']
         TraceSignal = $traceSignal
         StoppedUiDone = $false
         StopWatch = $null
         # The game's frame times, when this check records them (Start-DpcLatencyMeasurement)
         Frames = $ctx.Frames
+        # What the game had loaded (Set-DpcInGameNames), and whether that is over
+        InGame = $null; InGameDone = $false
     }
     $framesJob = $null
     if ($dpcState.Frames -and $dpcState.Frames.Tool) {
@@ -90556,6 +94488,7 @@ function Complete-DpcLatencyCapture {
     if ($ctx['LookAround']) { $jobMore.LookAround = $true; $jobMore.UseA = $ctx['UseA']; $jobMore.StartUtc = $ctx.StartUtc }
     $ctx['UseA'] = $null
     $jobMore.Usage = $ctx.Usage; $jobMore.UsbWatch = $ctx.UsbWatch
+    if ($framesJob -and $Script:DpcInGameWork -and @($dpcState.Frames.Programs | Where-Object { $_.Path }).Count -gt 0) { $jobMore.InGame = $Script:DpcInGameWork.Ast }
 
     # Watches for the trace to stop (every 50 ms at Normal priority so high-polling input cannot starve it)
     $stopWatch = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Normal)
@@ -90623,21 +94556,26 @@ function Complete-DpcLatencyCapture {
         $found = @{}
         # Stops the kernel trace ZeroHook started, once. Discard: the recording isn't needed any more (something
         # failed before the stop), so WPR drops it without writing the file.
+        # -1: Windows' tool didn't answer in time. The clean-up below then tries once more, and after a timeout the window does.
+        # TraceEnded: nobody else has to end it, and a session of that name belongs to another program from now on.
         $traceState = @{ Stopped = $false }
         $stopTrace = {
             param([bool]$Discard)
             if ($traceState.Stopped) { return }
-            $traceState.Stopped = $true
+            $endRc = 0
             if ($TraceUsed -eq "logman") {
-                [void](& $runTool (Join-Path $SysDir "logman.exe") 'stop "NT Kernel Logger" -ets' 15000)
+                $endRc = & $runTool (Join-Path $SysDir "logman.exe") 'stop "NT Kernel Logger" -ets' 15000
             } elseif ($TraceUsed -eq "wpr") {
                 $wprExe = Join-Path $SysDir "wpr.exe"
                 $wprRc = -1
                 if (-not $Discard -and $EtlFile) { $wprRc = & $runTool $wprExe "-stop `"$EtlFile`" -skipPdbGen -instancename ZeroHookDpc" 45000 }
                 if ($wprRc -ne 0) {
-                    [void](& $runTool $wprExe "-cancel -instancename ZeroHookDpc" 15000)
+                    $endRc = & $runTool $wprExe "-cancel -instancename ZeroHookDpc" 15000
                 }
             }
+            if ($endRc -eq -1) { return }
+            $traceState.Stopped = $true
+            if ($TraceSignal -and $endRc -eq 0) { $TraceSignal.TraceEnded = $true }
         }
         try {
             [ZeroHook.DpcBench.ZhDpcTimer]::Join()
@@ -90689,10 +94627,10 @@ function Complete-DpcLatencyCapture {
                     $gameScreen = @{}
                     try { foreach ($pf in @($Frames.Files)) { $gameScreen[[string]$pf] = [string][ZeroHook.DpcBench.ZhFrameCapture]::GetScreen([string]$pf) } } catch { }
                     # The refresh rate of the game's screen, while the game is still in front: a cap at it can be VSync
-                    $screenHz = @{}
+                    $screenHz = @{}; $sizes = @{}
                     try {
                         $rates = @{}
-                        foreach ($d in @([ZeroHook.DisplayRefreshNative]::GetDisplays())) { $rates[[string]$d.DeviceName] = [int]$d.CurrentHz }
+                        foreach ($d in @([ZeroHook.DisplayRefreshNative]::GetDisplays())) { $rates[[string]$d.DeviceName] = [int]$d.CurrentHz; $sizes[[string]$d.DeviceName] = "$([int]$d.Width)x$([int]$d.Height)" }
                         foreach ($pf in @($Frames.Files)) { $screenHz[[string]$pf] = [int]$rates[[string][ZeroHook.DpcBench.ZhFrameCapture]::GetScreen([string]$pf)] }
                     } catch { }
                     $said = [string][ZeroHook.DpcBench.ZhFrameCapture]::Stop((Join-Path $SysDir "logman.exe"))
@@ -90706,6 +94644,8 @@ function Complete-DpcLatencyCapture {
                     $frameRes = [ZeroHook.DpcBench.ZhFrameAnalyzer]::Analyze([string]$Frames.CsvPath, [string[]]$Frames.Files, [ZeroHook.DpcBench.ZhDpcTimer]::WindowStartQpc, [ZeroHook.DpcBench.ZhDpcTimer]::WindowEndQpc, [ZeroHook.DpcBench.ZhFrameCapture]::FocusTimes(), [ZeroHook.DpcBench.ZhFrameCapture]::FocusPrograms(), $hags)
                     if ($frameRes.Ok) { $stutters = $frameRes.Stutters; $frameRes.ScreenHz = [int]$screenHz[[string]$frameRes.App] }
                     else { $frameProblem = "$($frameRes.Error)$(if ($said) { " PresentMon said: $said" })" }
+                    # The resolution of the game's screen: another one alone changes the FPS (Get-DpcFrameComparison)
+                    if ($frameRes.Ok) { try { $found.ScreenSize = [string]$sizes[[string]$gameScreen[[string]$frameRes.App]] } catch { } }
                     # Only known for the main screen, and only with G-SYNC or FreeSync on
                     if ($frameRes.Ok) {
                         try {
@@ -90713,6 +94653,8 @@ function Complete-DpcLatencyCapture {
                             if ($vrrNow.MinHz -gt 0 -and -not ($vrrNow.PSObject.Properties['StateUnknown'] -and $vrrNow.StateUnknown) -and $vrrNow.DeviceName -and $vrrNow.DeviceName -eq $gameScreen[[string]$frameRes.App]) { $found.VrrMinHz = [int]$vrrNow.MinHz }
                         } catch { }
                     }
+                    # What the game has loaded. Its last frame is recorded, the trace has stopped, and no other run has begun.
+                    if ($frameRes.Ok -and $Extra.InGame) { try { $lookIn = $Extra.InGame.GetScriptBlock(); $TraceSignal.InGame = & $lookIn $TraceSignal ([int]$frameRes.Pid) ([string]$frameRes.App) } catch { } }
                 } catch { $frameProblem = $_.Exception.Message }
             }
 
@@ -91066,6 +95008,12 @@ function Complete-DpcLatencyCapture {
             if ($more.NoServices) { Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "FPS & Latency Check: Windows didn't list its services, so the report can say only svchost.exe for some ($($more.NoServices))" }
             $runMore = @{ CpuFacts = [System.Collections.Generic.List[string]]::new() }
             if ($slept) { $runMore.SleptNote = "Note (PC slept): $sleptSay If it didn't go to sleep, the whole PC froze for that long: look at the Windows Errors tab." }
+            # What the game had loaded: named while the trace was read (Start-DpcInGameLook), or else now
+            if ($st.TraceSignal.InGame) { Set-DpcInGameNames -State $st }
+            $st.InGameDone = $true
+            if ($null -ne $st.InGame) { $more.InGame = $st.InGame }
+            # PresentMon was refused, but so slowly that the check's start didn't see it: not its advice about administrator rights
+            if ([string]$res.FrameProblem -match 'failed to start trace session: access denied') { $lateNo = Get-RecordingRefusedText; $res.FrameProblem = "PresentMon couldn't record: $($lateNo.Short). $($lateNo.More)" }
             # The game's frame times: only in the user's own check with a game open (Start-DpcLatencyMeasurement)
             $frameRec = $null
             $frameNotes = @()
@@ -91111,6 +95059,7 @@ function Complete-DpcLatencyCapture {
                 $TxtDpcCardTimer.Foreground = (Get-CachedBrush (Get-DpcTimerSeverity -TimerResult $tRes -GameOpen:($gamesOpen.Count -gt 0)).Brush)
                 [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1.25 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
                 $resPart = if ($tRes.TimerResMs -gt 0) { [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "  |  System timer res: {0:0.000} ms", [object[]]@($tRes.TimerResMs)) } else { "" }
+                if ([double]$tRes.TimerResMs -gt 1.05 -and [double]$tRes.ClockMs -gt 0.0 -and [double]$tRes.ClockMs -le 1.05) { $resPart += " (1 ms during the check)" }
                 if ($timerTweak -and $timerTweak.GlobalOverride) { $resPart += "  |  GlobalTimerResolutionRequests: 1" }
                 if ($timerTweak -and $timerTweak.HpetLikely) { $resPart += ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "  |  QPC: {0:0.000} MHz (HPET?)", [object[]]@($timerTweak.QpcMhz))) }
                 [void]$lines.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   Samples: {0}{1}  |  Baseline median: {2:0.0} us", [object[]]@($tRes.Count, $resPart, $tRes.MedianUs))))
@@ -91151,16 +95100,17 @@ function Complete-DpcLatencyCapture {
                 $restartFirst = ($isLopsided -and $pinsLater.Any)
                 if ($restartFirst) { $isLopsided = $false }
                 $TxtDpcCardCpu.Text = "CPU $($busiest.Cpu) ($(Format-DpcCpuTimePct $busiest.TimePct))$(if ($pinInfo) { $pinInfo.Card })"
-                $TxtDpcCardCpu.Foreground = (Get-CachedBrush $(if ($isLopsided) { "#FBBF24" } else { "#4ADE80" }))
+                $busyColor = Get-DpcCpuTimeColor -Pct ([double]$busiest.TimePct) -Usual:($gamesOpen.Count -gt 0 -or ($pinInfo -and $pinInfo.Card))
+                $TxtDpcCardCpu.Foreground = (Get-CachedBrush $busyColor)
                 [void]$lines.Add("2. PER-CPU INTERRUPT & DPC LOAD")
                 [void]$lines.Add(("   {0,-6} {1,7} {2,11} {3,12} {4,10} {5,11}" -f "CPU", "DPC %", "Interrupt %", "Int/s", "DPC/s", "Switches/s"))
                 foreach ($cr in $cpuRows) {
                     [void]$lines.Add(([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "   {0,-6} {1,6:0.00}% {2,10:0.00}% {3,12:0} {4,10:0} {5,11:0}", [object[]]@(("CPU " + $cr.Cpu), $cr.DpcPct, $cr.IrqPct, $cr.IrqPerSec, $cr.DpcPerSec, $cr.SwitchesPerSec))))
                 }
                 if ($isLopsided -or $restartFirst) {
-                    [void]$lines.Add((Format-DpcBusiestCpuNote $busiest -Rows @(if ($etlRes -and $etlRes.Ok) { $etlRes.TopDpc; $etlRes.TopIsr }) -Waits:$restartFirst))
+                    [void]$lines.Add((Format-DpcBusiestCpuNote $busiest -Rows @(if ($etlRes -and $etlRes.Ok) { $etlRes.TopDpc; $etlRes.TopIsr }) -Waits:$restartFirst -High:($busyColor -ne "#4ADE80")))
                 }
-                if ($pinInfo) { [void]$lines.Add($pinInfo.Line) }
+                if ($pinInfo) { [void]$lines.Add($pinInfo.Line); $runMore.BusyIsPinned = [bool]$pinInfo.Card }
                 if ($pinLaterLine) { [void]$lines.Add($pinLaterLine) }
                 foreach ($rl in $rssLines) { [void]$lines.Add([string]$rl) }
                 foreach ($cf in $runMore.CpuFacts) { [void]$lines.Add("   $cf") }
@@ -91172,27 +95122,13 @@ function Complete-DpcLatencyCapture {
 
             if ($etlRes -and $etlRes.Ok) {
                 if ($etlRes.WorstSpikes.Length -gt 0) {
-                    # A DPC that another driver's interrupt held up counts as that interrupt, so the next one in the list can be longer
-                    $wDrv = ""; $wUs = -1.0; $wKind = ""
-                    foreach ($w in $etlRes.WorstSpikes) {
-                        $spDrv = [string]$w.Driver
-                        $spUs = [double]$w.Us
-                        $spKind = [string]$w.Kind
-                        if ($spKind -eq "DPC" -and $w.PSObject.Properties['PreemptedIsrUs']) {
-                            $wPre = [double]$w.PreemptedIsrUs
-                            $wEx = if ($w.PSObject.Properties['ExclusiveUs']) { [double]$w.ExclusiveUs } else { [math]::Max(0.0, $spUs - $wPre) }
-                            $wBy = if ($w.PSObject.Properties['PreemptedByDriver']) { [string]$w.PreemptedByDriver } else { "" }
-                            if ($spUs -gt 0.0 -and $wPre -ge ($spUs * 0.50) -and $wEx -lt 250.0 -and -not [string]::IsNullOrWhiteSpace($wBy) -and $wBy -ine "unknown") {
-                                $spDrv = $wBy; $spUs = $wPre; $spKind = "ISR"
-                            }
-                        }
-                        if ($spUs -gt $wUs) { $wDrv = $spDrv; $wUs = $spUs; $wKind = $spKind }
-                    }
-                    # The list has DPCs only from 100 us on, ISRs from 25 us on: a DPC in between can be the longest (New-DpcSnapshotObject)
-                    $wTop = if ($etlRes.PSObject.Properties['HighestEvent']) { $etlRes.HighestEvent } else { $null }
-                    if ($wTop -and [double]$wTop.Us -gt [double]$etlRes.WorstSpikes[0].Us) { $wDrv = [string]$wTop.Driver; $wUs = [double]$wTop.Us; $wKind = [string]$wTop.Kind }
+                    # The longest one as it was, also when an interrupt ran inside it: the note Nested ISR says whose time that was. The
+                    # list has DPCs only from 100 us on, ISRs from 25 us on: a DPC in between can be the longest (New-DpcSnapshotObject)
+                    $w = $etlRes.WorstSpikes[0]
+                    if ($etlRes.PSObject.Properties['HighestEvent'] -and $etlRes.HighestEvent -and [double]$etlRes.HighestEvent.Us -gt [double]$w.Us) { $w = $etlRes.HighestEvent }
+                    $wDrv = [string]$w.Driver; $wUs = [double]$w.Us; $wKind = [string]$w.Kind
                     $TxtDpcCardDriver.Text = ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0} ({1:0} us {2})", [object[]]@($wDrv, $wUs, $wKind)))
-                    $TxtDpcCardDriver.Foreground = (Get-CachedBrush $(if ($wUs -ge 250 -and $gameSmooth -and (Test-DpcSpikeCleared -Driver $wDrv -Us $wUs)) { "#38BDF8" } elseif ($wUs -ge 1000) { "#F87171" } elseif ($wUs -ge 250) { "#FBBF24" } elseif ($wUs -ge $(if ($wKind -eq "ISR") { 25 } else { 100 })) { "#38BDF8" } else { "#4ADE80" }))
+                    $TxtDpcCardDriver.Foreground = (Get-CachedBrush (Get-DpcSpikeColor -Us $wUs))
                 } else {
                     $TxtDpcCardDriver.Text = "Clean (< 100 us)"
                     $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#4ADE80")
@@ -91224,13 +95160,13 @@ function Complete-DpcLatencyCapture {
                 $TxtDpcCardDriver.Text = "No kernel trace"
                 $TxtDpcCardDriver.Foreground = (Get-CachedBrush "#FBBF24")
                 [void]$lines.Add("3. PER-DRIVER DPC/ISR TRACE")
-                [void]$lines.Add((Format-DpcNoTraceMessage -EtlResult $etlRes -HadTrace $hadTrace -TraceUsed $traceUsed))
+                [void]$lines.Add((Format-DpcNoTraceMessage -EtlResult $etlRes -HadTrace $hadTrace -TraceUsed $traceUsed -Refusal ([string]$st.Refusal)))
             }
 
             # Another session held the NT Kernel Logger when the check started: when Windows' own boot-time kernel
             # logger is switched on, the summary says that this is why, and names the tweak that switches it off
             $klNote = ""
-            if ($st.KernelLoggerBusy) {
+            if ($st.KernelLoggerBusy -and -not $st.Refusal) {
                 try {
                     if ((Get-BootKernelLoggerState).On) {
                         $klNote = Format-DpcKernelLoggerNote -HadTrace $hadTrace -TweakTicked ([bool](Get-OptionalCategoryEnabled "TWEAK_BOOTKERNELLOGGER"))
@@ -91301,7 +95237,7 @@ function Complete-DpcLatencyCapture {
             # This run's results: a series of runs keeps them for its report (Step-DpcLatencySeries)
             $ctx.LastRunData = [PSCustomObject]@{
                 Stamp = $runStamp; Seconds = [int]$st.Seconds; TimerResult = $tRes; CpuRows = $cpuRows; EtlResult = $etlRes
-                HadTrace = $hadTrace; TraceUsed = $traceUsed; Games = @($gamesOpen); KernelLoggerNote = $klNote; DriverNote = $drvNote; PinLostNote = $pinLostNote
+                HadTrace = $hadTrace; Refusal = [string]$st.Refusal; TraceUsed = $traceUsed; Games = @($gamesOpen); KernelLoggerNote = $klNote; DriverNote = $drvNote; PinLostNote = $pinLostNote
                 PowerStatus = $pwrStatus; VbsInfo = $vbsInfo; OsLineFull = $osLineFull; PinLaterLine = $pinLaterLine; PinsWait = [bool]$pinsLater.Any
                 GpuInfo = $gpuInfo; SysInfo = $sysInfo; BaseReportText = $ctx.BaseReportText; Snapshot = $ctx.LastSnapshot; Cards = (Get-DpcCardState); NetRssLines = @($rssLines)
                 Frames = $frameRec; FrameRun = $frameRun; Pins = $pins; TimerHolders = $timerHolders; Cost = $runCost; More = $runMore
@@ -91361,10 +95297,11 @@ function Complete-DpcLatencyCapture {
         if ($ctx.Usage -or $ctx.UsbWatch) { Stop-DpcWatches }
         } catch { [void](Write-DiagnosticError -Source "DIAG" -Context "Stop the check's extra measurements" -Target "DpcLatency" -ErrorRecord $_) }
         # The background step stops the trace itself, also when it fails. After a timeout it may not have got that
-        # far, and the lines below make ZeroHook forget the trace: stop ZeroHook's own trace here as well (stopping
-        # one that is already stopped does nothing).
+        # far, and the lines below make ZeroHook forget the trace: stop ZeroHook's own trace here as well. Not when it
+        # has ended (TraceEnded): another program can have started one since.
         try {
-            if ($st.TraceUsed -eq "logman") {
+            if ($st.TraceSignal -and $st.TraceSignal.TraceEnded) { }
+            elseif ($st.TraceUsed -eq "logman") {
                 [void](Invoke-HiddenProcess -FilePath (Join-Path ([Environment]::SystemDirectory) "logman.exe") -Arguments 'stop "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 15000)
             } elseif ($st.TraceUsed -eq "wpr") {
                 [void](Invoke-HiddenProcess -FilePath (Join-Path ([Environment]::SystemDirectory) "wpr.exe") -Arguments "-cancel -instancename ZeroHookDpc" -CaptureOutput -TimeoutMs 15000)
@@ -91439,7 +95376,8 @@ function Start-DpcLatencyMeasurement {
         Stop-ActiveDpcTrace -SaveEtl $false
         if ($dpcCtx) { $dpcCtx.Running = $false }
         if ($dpcCtx -and [int]$dpcCtx.SeriesRuns -le 1) { $Script:DpcHotkeyFallbackTarget = $null }
-        Invoke-DpcCue -Cue End
+        # The low sound, because nothing was measured. Runs that have finished still get their report and the falling one
+        if ($dpcCtx -and $dpcCtx.EndCue -and @($dpcCtx.SeriesRecords | Where-Object { $_ }).Count -eq 0) { $dpcCtx.StartCue = $false; $dpcCtx.EndCue = $false; Invoke-DpcCue -Cue No -Now } else { Invoke-DpcCue -Cue End }
         if (-not $Script:WindowClosed) {
             if ($dpcCtx -and $dpcCtx.CardsBefore) { Set-DpcCardState -State $dpcCtx.CardsBefore; $dpcCtx.CardsBefore = $null }
             $TxtDpcStatus.Text = "Could not start: $ErrText"
@@ -91462,10 +95400,8 @@ function Start-DpcLatencyMeasurement {
         }
     }
     try {
+        # The countdown goes on meanwhile (Step-DpcCountdown)
         $ctx.Phase = "Starting"
-        $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
-        $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Starting kernel trace - $($ctx.RunNote)..."
-        $PrgDpc.IsIndeterminate = $true
         if ($Script:WindowClosed -or -not $ctx.Running) { return }
 
         $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss", [System.Globalization.CultureInfo]::InvariantCulture)
@@ -91476,6 +95412,7 @@ function Start-DpcLatencyMeasurement {
         $ctx.EtlPath = $etlPath
         $ctx.WprpPath = $wprpPath
         $ctx.TraceTool = ""
+        $ctx['TraceSignal'] = $null
         $ctx.KernelLoggerBusy = $false
         $startSync = [hashtable]::Synchronized(@{ TraceTool = ""; Attempting = ""; Cancelled = $false; KernelLoggerBusy = $false })
         if ($ctx.PSObject.Properties['StartSync']) { $ctx.StartSync = $startSync }
@@ -91623,15 +95560,25 @@ function Start-DpcLatencyMeasurement {
                         $Sync.FramesProblem = "ZeroHook didn't run PresentMon $($pm.Version) ($($pm.Source)): $why."
                         continue
                     }
+                    # The shaders that the game compiles meanwhile, from Windows' Direct3D 12 events, and the video memory. Before PresentMon, whose
+                    # start also brings how full that memory is (ZhVramTrace.Attach). Only an extra: without it, the report just doesn't have them.
+                    try { [void][ZeroHook.DpcBench.ZhFrameCapture]::StartShaders($logmanExe, [string]$Frames.ShaderPath) } catch { }
                     # PresentMon notes a game's PC latency since 2.4.0
                     $said = [string][ZeroHook.DpcBench.ZhFrameCapture]::Start([string]$pm.Path, [string]$Frames.CsvPath, [int]$Frames.MaxSeconds, [string[]]$Frames.Files, ($pm.Version -ge [version]'2.4.0'))
-                    if ($said) { $Sync.FramesProblem = "PresentMon $($pm.Version) didn't start: $($said.TrimEnd('.'))." }
-                    else { $Sync.FramesTool = "PresentMon $($pm.Version)"; $Sync.FramesProblem = "" }
+                    if ($said) { $Sync.FramesProblem = "PresentMon $($pm.Version) didn't start: $($said.TrimEnd('.'))."; try { [void][ZeroHook.DpcBench.ZhFrameCapture]::Stop($logmanExe); [System.IO.File]::Delete([string]$Frames.ShaderPath) } catch { } }
+                    else {
+                        $Sync.FramesTool = "PresentMon $($pm.Version)"; $Sync.FramesProblem = ""
+                        # Its session first: all that holds the game up at the start is over before the check measures. For 10 s at most: a virus
+                        # scanner can look at a file that is new to it before it lets it start
+                        for ($sw = 0; $sw -lt 200 -and -not $Sync.Cancelled -and [ZeroHook.DpcBench.ZhFrameCapture]::IsRunning; $sw++) { if ([ZeroHook.DpcBench.ZhFrameCapture]::WaitForSession(50)) { break } }
+                    }
                     break
                 }
             }
             try {
             if ($Frames -and $Sync.Cancelled) { return "" }
+            # Windows refused the kernel trace: 0x80070005, access denied, the same number in every language
+            $denied = $false
             # The larger trace needs room on the drive (NoRoom: the drive that has too little, for the report)
             $wide = $false
             if ($Frames -and $Sync.FramesTool) {
@@ -91663,6 +95610,7 @@ function Start-DpcLatencyMeasurement {
                     $events = "(dpc,isr,img)"; $maxMb = 1024
                     if ($wide) { $events = "(dpc,isr,img,process,thread,cswitch,hf,disk)"; $maxMb = 2048 }
                     $stRes = & $runToolOut $logmanExe "start `"NT Kernel Logger`" -p `"Windows Kernel Trace`" `"$events`" -ct perf -bs 1024 -nb 64 512 -max $maxMb -o `"$EtlPath`" -ets" 10000
+                    if ($stRes -and $stRes.ExitCode -eq -2147024891) { $denied = $true }
                     if ($stRes -and $stRes.ExitCode -eq 0) {
                         $traceTool = "logman"
                         if ($Sync) { $Sync.TraceTool = "logman" }
@@ -91707,6 +95655,7 @@ function Start-DpcLatencyMeasurement {
                     if ($Sync -and $Sync.Cancelled) { return "" }
                     if ($Sync) { $Sync.Attempting = "wpr" }
                     $wst = & $runToolOut $wprExe "-start `"$WprpPath!ZeroHookDpc`" -filemode -instancename ZeroHookDpc" 10000
+                    if ($wst -and $wst.ExitCode -eq -2147024891) { $denied = $true }
                     if ($wst -and $wst.ExitCode -eq 0) {
                         $traceTool = "wpr"
                         if ($Sync) { $Sync.TraceTool = "wpr" }
@@ -91714,9 +95663,21 @@ function Start-DpcLatencyMeasurement {
                     if ($Sync) { $Sync.Attempting = "" }
                 } catch { if ($Sync) { $Sync.Attempting = "" } }
             }
-            # The shaders that the game compiles meanwhile, from Windows' Direct3D 12 events. Only an extra: without it, the
-            # report just doesn't have them.
-            if ($Frames -and $Sync.FramesTool -and -not $Sync.Cancelled) { try { [void][ZeroHook.DpcBench.ZhFrameCapture]::StartShaders($logmanExe, [string]$Frames.ShaderPath) } catch { } }
+            # Then Windows usually refuses PresentMon as well, which ends by itself within a moment
+            if ($traceTool) { $denied = $false }
+            if ($Sync -and $denied) { $Sync.TraceDenied = $true }
+            if ($Frames -and $Sync.FramesTool) {
+                for ($dw = 0; $denied -and $dw -lt 40 -and -not $Sync.Cancelled -and [ZeroHook.DpcBench.ZhFrameCapture]::IsRunning; $dw++) {
+                    # Its trace session is there: it wasn't refused and records, so the check doesn't wait for it
+                    if ($dw % 10 -eq 4) { $own = & $runToolOut $logmanExe "query `"$([ZeroHook.DpcBench.ZhFrameCapture]::SessionName)`" -ets" 3000; if ($own -and $own.ExitCode -eq 0) { break } }
+                    [System.Threading.Thread]::Sleep(50)
+                }
+                if ([ZeroHook.DpcBench.ZhFrameCapture]::Refused) {
+                    [void][ZeroHook.DpcBench.ZhFrameCapture]::Stop($logmanExe)
+                    $Sync.FramesTool = ""; $Sync.FramesDenied = $true
+                    try { [System.IO.File]::Delete([string]$Frames.ShaderPath) } catch { }
+                }
+            }
             # The performance counters and the USB notifications (Start-DpcLatencyMeasurement). Only an extra too: without
             # them, the report just doesn't have what they see.
             if ($Sync -and $Sync.Usage -and $Sync.UsbWatch -and -not $Sync.Cancelled) {
@@ -91726,8 +95687,7 @@ function Start-DpcLatencyMeasurement {
                 $Sync.WatchProblem = $lacks -join ", "
             }
             # Starting a trace makes a short burst of its own, and the analysis leaves out the trace's first 0.25 s
-            # (ZhEtlDpcParser.Parse): the measurement starts after that, so all the seconds it measures are counted
-            if ($traceTool -or ($Frames -and $Sync.FramesTool)) { Start-Sleep -Milliseconds 300 }
+            # (ZhEtlDpcParser.Parse): the measurement starts later than that (DpcCalmSec), so all the seconds it measures are counted
             if ($Sync -and $Sync.Cancelled -and $traceTool) {
                 if ($traceTool -eq "logman") { [void](& $runToolOut $logmanExe 'stop "NT Kernel Logger" -ets' 15000 -IgnoreCancel) }
                 elseif ($traceTool -eq "wpr") { [void](& $runToolOut $wprExe "-cancel -instancename ZeroHookDpc" 15000 -IgnoreCancel) }
@@ -91744,6 +95704,8 @@ function Start-DpcLatencyMeasurement {
             param($out, $st)
             $ctx = $Script:DpcCtx
             $traceTool = if ($out -and $out.Count -gt 0) { [string]$out[0] } else { "" }
+            # Stop was clicked just now and draws the window before it goes on: it ends all of this itself (Stop-DpcLatencyCheckByUser), and the page with it
+            if (-not $Script:WindowClosed -and $ctx -and $ctx.Running -and $ctx.SeriesStop -and $st.StartSync -and $st.StartSync.Cancelled) { return }
             if ($Script:WindowClosed -or -not $ctx -or -not $ctx.Running -or ($st.StartSync -and $st.StartSync.Cancelled)) {
                 if ($st.StartSync -and $st.StartSync.FramesTool) { Stop-DpcFrameCapture -CsvPath $st.CsvPath }
                 if ($traceTool) {
@@ -91761,6 +95723,15 @@ function Start-DpcLatencyMeasurement {
             try {
                 $ctx.TraceTool = $traceTool
                 $ctx.KernelLoggerBusy = [bool]($st.StartSync -and $st.StartSync.KernelLoggerBusy)
+                # Refused by Windows itself: the report and the status line say why (Get-RecordingRefusedText)
+                $refusal = if ($st.StartSync -and ($st.StartSync.TraceDenied -or $st.StartSync.FramesDenied)) { Get-RecordingRefusedText } else { $null }
+                $ctx['Refusal'] = if ($refusal -and $st.StartSync.TraceDenied) { "$($refusal.Short). $($refusal.More)" } else { "" }
+                if ($refusal) {
+                    Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "FPS & Latency Check: access denied for the $(@($(if ($st.StartSync.TraceDenied) { 'kernel trace' }; if ($st.StartSync.FramesDenied) { 'frame times' })) -join ' and the '). $($refusal.Short)."
+                    if ($st.StartSync.FramesDenied) { $st.StartSync.FramesProblem = "PresentMon couldn't record: $($refusal.Short). $($refusal.More)" }
+                    # Without PresentMon on this PC the report advises to get it. That wouldn't help while nothing can record
+                    elseif ($refusal.Every -and $st.StartSync.TraceDenied -and $ctx.Frames -and $ctx.Frames.Missing) { $ctx.Frames.Missing = $false; $st.StartSync.FramesProblem = "$($refusal.Short). $($refusal.More)" }
+                }
                 if ($ctx.Frames -and -not $ctx.Frames.Missing) {
                     $ctx.Frames.Tool = [string]$st.StartSync.FramesTool
                     $ctx.Frames.Problem = [string]$st.StartSync.FramesProblem
@@ -91774,33 +95745,23 @@ function Start-DpcLatencyMeasurement {
                     }
                     if ($ctx.Frames.Problem) { Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "The game's frame times can't be recorded: $($ctx.Frames.Problem)" }
                 }
-                $ctx.Phase = "Measuring"
-                $ctx.LastDisplaySec = [int]$st.Seconds
-                $PrgDpc.IsIndeterminate = $false
-                $PrgDpc.Value = (Get-DpcSeriesProgress -RunPercent 0)
-                $sLeft = $st.Seconds
-                $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Measuring... ${sLeft}s left - $($ctx.RunNote)$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool)$(if ($ctx.FramesOn) { ' + PresentMon' }))" })"
-                Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check started: duration=${sLeft}s | trace=$(if ($ctx.TraceTool) { $ctx.TraceTool } else { 'none' })$(if ($ctx.FramesOn) { " | frames=$($ctx.Frames.Tool)" })$(if (@($ctx.GamesAtStart).Count -gt 0) { " | games open=$(@($ctx.GamesAtStart).Count)" })$(if ([int]$ctx.SeriesRuns -gt 1) { " | run $([int]$ctx.SeriesIndex) of $([int]$ctx.SeriesRuns)" })"
-                # Flush the indeterminate progress-bar teardown and status repaint before SnapA and timer sampling begin
-                try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Render) } catch { }
-                if ($ctx['LookAround'] -and ('ZeroHook.ProgramUseSnap' -as [type])) { try { $ctx['UseA'] = New-Object ZeroHook.ProgramUseSnap } catch { } }
-                $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
-                $ctx.SnapA.Take()
-                $ctx.StartUtc = [DateTime]::UtcNow
-                # For the report's line about what the check itself cost
-                $ctx['CpuStartMs'] = Get-OwnCpuMs
-                # The performance counters' first sample. Should nobody stop them, they end a minute after the check would have.
-                if ($ctx.Usage) {
-                    try { [void]$ctx.Usage.Start(5, [int]$sLeft + 60) } catch { }
-                    if ($st.StartSync -and $st.StartSync.WatchProblem) { Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "FPS & Latency Check without $($st.StartSync.WatchProblem)" }
+                # With neither frame times nor driver times, nothing is left that somebody who plays wants to know: it ends here.
+                # The low beep, as always when nothing was measured; runs that have finished still get their report and its sound.
+                if ($refusal -and $st.StartSync.TraceDenied -and $st.StartSync.FramesDenied) {
+                    $ctx['RefusedAll'] = $true
+                    if (@($ctx.SeriesRecords | Where-Object { $_ }).Count -eq 0) { $ctx.StartCue = $false; $ctx.EndCue = $false; Invoke-DpcCue -Cue No -Now }
+                    & $st.FailStart $refusal.Short
+                    if ($TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = [PSCustomObject]@{ For = [string]$TxtDpcStatus.Text; More = [string]$refusal.More } }
+                    return
                 }
-                $ctx['MeasureSw'] = [System.Diagnostics.Stopwatch]::StartNew()
-                [ZeroHook.DpcBench.ZhDpcTimer]::Start($sLeft)
-                # Poll stopwatch at 250 ms so countdown seconds never skip, while only repainting WPF/DWM once per second
-                if ($Script:DpcPollTimer -and $Script:DpcPollTimer.PSObject.Properties['Interval']) {
-                    $Script:DpcPollTimer.Interval = [TimeSpan]::FromMilliseconds(250)
-                }
-                $Script:DpcPollTimer.Start()
+                # Everything is switched on, and nothing more happens until the countdown is over, a second at least: what the start of a recording does to
+                # a game (ZhVramTrace.Attach) stays out of what is measured, and so does the burst of the trace's own start
+                $ctx['FailStart'] = $st.FailStart
+                $ctx.Phase = "Calm"
+                if ($ctx['CountdownSw']) {
+                    $ctx['MeasureAt'] = [math]::Max([double]$ctx.CountdownSec, $ctx['CountdownSw'].Elapsed.TotalSeconds + $Script:DpcCalmSec)
+                    $Script:DpcPollTimer.Start()
+                } else { Start-DpcMeasuring }
             } catch {
                 [void](Write-DiagnosticError -Source "DIAG" -Context "Start FPS & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
                 & $st.FailStart $_.Exception.Message
@@ -91808,11 +95769,56 @@ function Start-DpcLatencyMeasurement {
         } -OnError {
             param($err, $st)
             Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "Async DPC trace start failed: $err"
+            # Stop is at work and ends all of this itself, as above
+            $ctx = $Script:DpcCtx
+            if (-not $Script:WindowClosed -and $ctx -and $ctx.Running -and $ctx.SeriesStop -and $st.StartSync -and $st.StartSync.Cancelled) { return }
             & $st.FailStart "$err"
         }
     } catch {
         [void](Write-DiagnosticError -Source "DIAG" -Context "Start FPS & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
         & $failStart $_.Exception.Message
+    }
+}
+
+# The recording runs, and the countdown is over: from here on it counts
+function Start-DpcMeasuring {
+    $ctx = $Script:DpcCtx
+    try {
+        $ctx['MeasureSw'] = $null
+        $ctx.Phase = "Measuring"
+        $ctx.LastDisplaySec = [int]$ctx.Seconds
+        $PrgDpc.IsIndeterminate = $false
+        $PrgDpc.Value = (Get-DpcSeriesProgress -RunPercent 0)
+        $sLeft = $ctx.Seconds
+        $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
+        $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Measuring... ${sLeft}s left - $($ctx.RunNote)$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool)$(if ($ctx.FramesOn) { ' + PresentMon' }))" })"
+        Write-DiagnosticLog -Level "INFO" -Source "DIAG" -Message "FPS & Latency Check started: duration=${sLeft}s | trace=$(if ($ctx.TraceTool) { $ctx.TraceTool } else { 'none' })$(if ($ctx.FramesOn) { " | frames=$($ctx.Frames.Tool)" })$(if (@($ctx.GamesAtStart).Count -gt 0) { " | games open=$(@($ctx.GamesAtStart).Count)" })$(if ([int]$ctx.SeriesRuns -gt 1) { " | run $([int]$ctx.SeriesIndex) of $([int]$ctx.SeriesRuns)" })"
+        # Flush the indeterminate progress-bar teardown and status repaint before SnapA and timer sampling begin
+        try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Render) } catch { }
+        # Stopped meanwhile, or ZeroHook was closed
+        if ($Script:WindowClosed -or -not $ctx.Running -or $ctx.SeriesStop -or $ctx.Phase -ne "Measuring") { return }
+        if ($ctx['LookAround'] -and ('ZeroHook.ProgramUseSnap' -as [type])) { try { $ctx['UseA'] = New-Object ZeroHook.ProgramUseSnap } catch { } }
+        $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
+        $ctx.SnapA.Take()
+        $ctx.StartUtc = [DateTime]::UtcNow
+        # For the report's line about what the check itself cost
+        $ctx['CpuStartMs'] = Get-OwnCpuMs
+        # The performance counters' first sample. Should nobody stop them, they end a minute after the check would have.
+        if ($ctx.Usage) {
+            try { [void]$ctx.Usage.Start(5, [int]$sLeft + 60) } catch { }
+            if ($ctx.StartSync -and $ctx.StartSync.WatchProblem) { Write-DiagnosticLog -Level "WARN" -Source "DIAG" -Message "FPS & Latency Check without $($ctx.StartSync.WatchProblem)" }
+        }
+        $ctx['MeasureSw'] = [System.Diagnostics.Stopwatch]::StartNew()
+        # Without a game the check asks for the 1 ms clock that games use, so its figures don't depend on which programs are open
+        [ZeroHook.DpcBench.ZhDpcTimer]::Start($sLeft, (-not $ctx.Playing -and @($ctx.GamesAtStart | Where-Object { $_ }).Count -eq 0))
+        # Poll stopwatch at 250 ms so countdown seconds never skip, while only repainting WPF/DWM once per second
+        if ($Script:DpcPollTimer -and $Script:DpcPollTimer.PSObject.Properties['Interval']) {
+            $Script:DpcPollTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+        }
+        $Script:DpcPollTimer.Start()
+    } catch {
+        [void](Write-DiagnosticError -Source "DIAG" -Context "Start FPS & Latency Check" -Target "DpcLatency" -ErrorRecord $_)
+        & $ctx['FailStart'] $_.Exception.Message
     }
 }
 
@@ -91937,7 +95943,7 @@ function Set-DpcCpuCardMeasure {
     $texts = if ($Script:DpcCpuCardBy -eq "Interrupts") {
         @("Busiest CPU (share of interrupts)", "The CPU that got the most hardware interrupts during the check, and its share of all of them. A higher share on a pinned GPU or mouse CPU is normal; heavy crowding on CPU 0 alongside stutters can feel like micro-stutter. How much of its time each CPU spent in DPCs and interrupts is under Per-CPU Interrupt & DPC Load in the Overview.")
     } else {
-        @("Busiest CPU (DPC + interrupt time)", "The CPU that spent the most of its time in DPCs and interrupts (drivers' work) during the check, and how much of its time that was. A higher share on a pinned GPU or mouse CPU is expected; heavy load on an unpinned core (especially CPU 0) alongside stutters can feel like micro-stutter or sluggish input. Every CPU's figures are under Per-CPU Interrupt & DPC Load in the Overview.")
+        @("Busiest CPU (DPC + interrupt time)", "The CPU that spent the most of its time in DPCs and interrupts (drivers' work) during the check, and how much of its time that was. In a game, the graphics card alone usually takes 5 to 16% of one CPU. Amber: 30% and more in a game or on a CPU you pinned a device to, 10% and more without a game. Red: 50% and more. Every CPU's figures are under Per-CPU Interrupt & DPC Load in the Overview.")
     }
     if ($TxtDpcCardCpuTitle) { $TxtDpcCardCpuTitle.Text = $texts[0] }
     if ($BrdDpcCardCpu) { $BrdDpcCardCpu.ToolTip = $texts[1] }
@@ -92076,7 +96082,9 @@ function Update-DpcHeadCount {
     $ctx = $Script:DpcCtx
     if (-not $TxtDpcHeadNumber -or -not $ctx -or -not $ctx.Running) { return }
     $sec = [int]$ctx.LastDisplaySec
-    $said = switch ([string]$ctx.Phase) {
+    $phase = [string]$ctx.Phase
+    if ($phase -in @("Starting", "Calm") -and $sec -gt 0) { $phase = "Countdown" }   # the countdown goes on
+    $said = switch ($phase) {
         "Countdown" { @("$sec", "until start") }
         "Measuring" { @("$sec", $(if ($sec -eq 1) { "second left" } else { "seconds left" })) }
         "Analyzing" { @("...", "analyzing") }
@@ -92131,7 +96139,7 @@ function Update-DpcPageLayout {
         }
         # Without frame times the headline is the summary's verdict
         $title = if ($f -and $f.Game) { [string]$f.Game } else {
-            switch ([string]$m.VerdictBadge) { "Clean" { "Clean check" } "Game open" { "Checked with a game open" } "Elevated jitter" { "Elevated timer jitter" } "High spikes" { "High driver spikes" } default { $_ } }
+            switch ([string]$m.VerdictBadge) { "Clean" { "Clean check" } "Game open" { "Checked with a game open" } "Elevated jitter" { "Elevated timer jitter" } "Timer delays" { "Long timer delays" } "High spikes" { "High driver spikes" } default { $_ } }
         }
         $iconColor = switch ([string]$m.VerdictLevel) { "Good" { "#22C55E" } "Warn" { "#FBBF24" } "Bad" { "#EF4444" } default { "#38BDF8" } }
     } elseif ($mode -eq "Error") { $title = "The check failed"; $iconColor = "#EF4444" }
@@ -92150,13 +96158,17 @@ function Update-DpcPageLayout {
     $BtnDpcShare.Visibility = if ($runs -or $result) { $show } else { $hide }
     $BrdDpcViewSwitch.Visibility = if ($start) { $hide } else { $show }
     foreach ($el in @($BtnDpcSaveBaseline, $BtnDpcCopy, $BtnDpcSave)) { $el.Visibility = if ($runs -or $result) { $show } else { $hide } }
+    # Somebody else's recording: no picture to share and no baseline
+    $ofFile = ($result -and $ctx.PastCheck -ceq "file")
+    if ($BrdDpcHeadFile) { $BrdDpcHeadFile.Visibility = if ($ofFile) { $show } else { $hide } }
+    if ($ofFile) { $BtnDpcShare.Visibility = $hide; $BtnDpcSaveBaseline.Visibility = $hide }
     foreach ($el in @($BtnDpcClear, $BrdDpcLinksLine)) { $el.Visibility = if ($start) { $hide } else { $show } }
     # On the start page the last link ends where the cards' texts end, on a result at the cards' edge
     $PnlDpcRow.Margin = [System.Windows.Thickness]::new(0, 0, $(if ($start) { 17 } else { 2 }), 12)
     Update-DpcHotkeyButton
 
     # The strip, and the view that was chosen
-    $BrdDpcStrip.Visibility = if ($runs -or $result) { $show } else { $hide }
+    $BrdDpcStrip.Visibility = if (($runs -or $result) -and -not $ofFile) { $show } else { $hide }
     Set-DpcCardLook
     Set-DpcViewMode -Mode $Script:DpcViewMode
 }
@@ -92247,6 +96259,7 @@ function Start-DpcLatencySeries {
     if (-not $Hotkey) { $Script:DpcHotkeyFallbackTarget = $null }
     $ctx.ByHotkey = [bool]$Hotkey
     $ctx.CardsBefore = Get-DpcCardState
+    $ctx['FailedBefore'] = $(if ([string]$TxtDpcOutput.Text -like "FPS & Latency Check failed:*") { [string]$TxtDpcOutput.Text } else { "" })
     if ($Runs -eq 1) {
         [void](Start-DpcLatencyCheckRun -Seconds $Seconds -UserStarted)
         return
@@ -92304,7 +96317,9 @@ function Stop-DpcLatencyCheckByUser {
     $ctx = $Script:DpcCtx
     if (-not $ctx -or -not $ctx.Running -or -not $ctx.UserStarted -or $ctx.SeriesStop) { return }
     if ($ctx.Phase -eq "Preparing") { return }
-    if ($ctx.Phase -eq "Analyzing") {
+    # Measured to the end counts too: the tick that goes on with the analysis comes up to 0.25 s later
+    $over = ($ctx.Phase -eq "Measuring" -and $ctx['MeasureSw'] -and $ctx['MeasureSw'].Elapsed.TotalSeconds -ge [double]$ctx.Seconds)
+    if ($ctx.Phase -eq "Analyzing" -or $over) {
         if ([int]$ctx.SeriesRuns -gt 1 -and [int]$ctx.SeriesIndex -lt [int]$ctx.SeriesRuns) {
             $ctx.SeriesStop = $true
             $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Analyzing drivers... Stopping after this run."
@@ -92437,7 +96452,8 @@ function Complete-DpcLatencySeries {
                 Set-DpcCardState -State $ctx.CardsBefore
             }
             if ([string]$TxtDpcOutput.Text -notlike "FPS & Latency Check failed:*") {
-                $TxtDpcOutput.Text = if ($ctx.ReportText) { [string]$ctx.ReportText } else { [string]$Script:DpcDefaultOutputText }
+                # The check before this one failed: its message again, and not a report from before it
+                $TxtDpcOutput.Text = if ($ctx['FailedBefore']) { [string]$ctx['FailedBefore'] } elseif ($ctx.ReportText) { [string]$ctx.ReportText } else { [string]$Script:DpcDefaultOutputText }
                 if (Get-Command -Name 'Update-DpcOverviewDisplay' -ErrorAction SilentlyContinue) { Update-DpcOverviewDisplay -Text $TxtDpcOutput.Text }
             }
             if (-not $Problem) {
@@ -92462,7 +96478,7 @@ function Complete-DpcLatencySeries {
     } finally {
         $Script:DpcHotkeyFallbackTarget = $null
         $ctx.SeriesRuns = 1; $ctx.SeriesIndex = 1; $ctx.SeriesRecords = $null; $ctx.SeriesStop = $false
-        $ctx.CardsBefore = $null; $ctx.LastRunData = $null
+        $ctx.CardsBefore = $null; $ctx['FailedBefore'] = ""; $ctx.LastRunData = $null
         $testPart = [string]$ctx.SeriesFor; $ctx.SeriesFor = ""
         if (-not $Script:WindowClosed) {
             try { Update-DpcStartButton } catch { }
@@ -92548,12 +96564,12 @@ function Get-DpcHotkeyText {
     return $(if ($hk) { $hk.Text } else { $Script:DpcHotkeyDefault })
 }
 
-# Seconds to wait after the hotkey before recording starts: 0 (instant, default) or 3 (time to return hands to mouse/keyboard)
+# Seconds between the hotkey and what counts: 3, or 0 when somebody chose Instant in the hotkey window. The default is 3 since 1.5.0: an instant
+# check counts from about two seconds later as well, because its recording is switched on first (Step-DpcCountdown)
 function Get-DpcHotkeyDelaySeconds {
     $s = Read-ZeroHookSettings
-    if (-not $s -or -not $s.PSObject.Properties['DpcHotkeyDelaySec']) { return 0 }
-    try { if ([int]$s.DpcHotkeyDelaySec -eq 3) { return 3 } } catch { }
-    return 0
+    if ($s -and $s.PSObject.Properties['DpcHotkeyDelaySec'] -and "$($s.DpcHotkeyDelaySec)" -ceq "0") { return 0 }
+    return 3
 }
 
 # The hotkey for the tab's texts: "" when it is switched off or doesn't work. Word joiners (U+2060) around each "+" keep
@@ -92670,7 +96686,9 @@ function Stop-DpcCheckByHotkey {
     # A check that Auto-Optimize or Verify Now started always runs to its end
     if (-not $ctx.UserStarted) { Invoke-DpcCue -Cue No -Now; return }
     $finished = if ($null -ne $ctx.SeriesRecords) { $ctx.SeriesRecords.Count } else { 0 }
-    if ($ctx.Phase -eq "Analyzing") {
+    # Or its time is up already (see Stop-DpcLatencyCheckByUser)
+    $over = ($ctx.Phase -eq "Measuring" -and $ctx['MeasureSw'] -and $ctx['MeasureSw'].Elapsed.TotalSeconds -ge [double]$ctx.Seconds)
+    if ($ctx.Phase -eq "Analyzing" -or $over) {
         if ([int]$ctx.SeriesIndex -lt [int]$ctx.SeriesRuns) {
             # Between two runs: the series ends with the one just measured
             Invoke-DpcCue -Cue End -Now
@@ -92683,8 +96701,6 @@ function Stop-DpcCheckByHotkey {
     }
     if ($ctx.Phase -eq "Measuring" -and $ctx['MeasureSw']) {
         $measured = [int][math]::Floor($ctx['MeasureSw'].Elapsed.TotalSeconds)
-        # Its time is up already
-        if ($measured -ge [int]$ctx.Seconds) { return }
         if ($finished -eq 0 -and $measured -ge $Script:DpcHotkeyMinSeconds) {
             # The timer loop ends now, and the rest goes on as at the end of the chosen time (Complete-DpcLatencyCapture)
             $ctx.EndedByKey = $true
@@ -92773,10 +96789,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                     <TextBlock Text="Start delay" Style="{StaticResource CardTitle}"/>
                     <TextBlock Text="3 seconds gives you time to put your hands back on your mouse and keyboard before recording begins." Style="{StaticResource CardText}" Margin="0,2,0,0"/>
                     <StackPanel Orientation="Horizontal" Margin="-4,8,0,0">
-                        <RadioButton x:Name="RadHotkeyDelay0" GroupName="DpcHotkeyDelay" Content="Instant (default)" VerticalAlignment="Center"
-                                     ToolTip="Starts recording right away when you press the hotkey - best when hunting a live stutter."/>
-                        <RadioButton x:Name="RadHotkeyDelay3" GroupName="DpcHotkeyDelay" Content="3 seconds" Margin="20,0,0,0" VerticalAlignment="Center"
-                                     ToolTip="Plays a short tick right away, waits 3 seconds so your hands can return to your mouse and keyboard, then plays the rising beep as recording begins."/>
+                        <RadioButton x:Name="RadHotkeyDelay3" GroupName="DpcHotkeyDelay" Content="3 seconds (default)" VerticalAlignment="Center"
+                                     ToolTip="Plays a short tick right away and gives you 3 seconds to put your hands back on your mouse and keyboard. The rising beep comes a second before it counts."/>
+                        <RadioButton x:Name="RadHotkeyDelay0" GroupName="DpcHotkeyDelay" Content="Instant" Margin="20,0,0,0" VerticalAlignment="Center"
+                                     ToolTip="Starts right away when you press the hotkey, and counts from about two seconds later - best when hunting a live stutter."/>
                     </StackPanel>
                 </StackPanel>
             </DockPanel>
@@ -92797,7 +96813,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                         <TextBlock Grid.Row="0" Text="A short tick" Style="{StaticResource CardText}" FontWeight="SemiBold" Foreground="#ECECF1" Margin="0,0,14,4"/>
                         <TextBlock Grid.Row="0" Grid.Column="1" Text="With the 3-second delay: the hotkey was heard, recording starts in 3 seconds." Style="{StaticResource CardText}" Margin="0,0,0,4"/>
                         <TextBlock Grid.Row="1" Text="A rising beep" Style="{StaticResource CardText}" FontWeight="SemiBold" Foreground="#ECECF1" Margin="0,0,14,4"/>
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="The check starts to record." Style="{StaticResource CardText}" Margin="0,0,0,4"/>
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="The check starts. It counts a second or two later." Style="{StaticResource CardText}" Margin="0,0,0,4"/>
                         <TextBlock Grid.Row="2" Text="A falling beep" Style="{StaticResource CardText}" FontWeight="SemiBold" Foreground="#ECECF1" Margin="0,0,14,4"/>
                         <TextBlock Grid.Row="2" Grid.Column="1" Text="It has ended, and its report is on its way." Style="{StaticResource CardText}" Margin="0,0,0,4"/>
                         <TextBlock Grid.Row="3" Text="A low beep" Style="{StaticResource CardText}" FontWeight="SemiBold" Foreground="#ECECF1" Margin="0,0,14,0"/>
@@ -92811,7 +96827,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 <Button x:Name="BtnHotkeySave" Content="Save" Style="{StaticResource MainButton}" MinWidth="88" IsDefault="True"/>
                 <Button x:Name="BtnHotkeyCancel" Content="Cancel" Style="{StaticResource PlainButton}" Margin="8,0,0,0" IsCancel="True"/>
             </StackPanel>
-            <Button x:Name="BtnHotkeyDefault" DockPanel.Dock="Left" Content="Default" Style="{StaticResource PlainButton}" ToolTip="Back to $Script:DpcHotkeyDefault (instant start)"/>
+            <Button x:Name="BtnHotkeyDefault" DockPanel.Dock="Left" Content="Default" Style="{StaticResource PlainButton}" ToolTip="Back to $Script:DpcHotkeyDefault with the 3-second delay"/>
             <Button x:Name="BtnHotkeyOff" DockPanel.Dock="Left" Content="Switch off" Style="{StaticResource PlainButton}" Margin="8,0,0,0" ToolTip="No hotkey"/>
         </DockPanel>
     </StackPanel>
@@ -92847,7 +96863,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $s.Tag.Window.Close()
     })
     foreach ($bn in @("BtnHotkeyDefault", "BtnHotkeyOff")) { $win.FindName($bn).Tag = $view }
-    $win.FindName("BtnHotkeyDefault").Add_Click({ param($s, $e) Set-DpcHotkeyChoice -View $s.Tag -Hotkey (ConvertTo-DpcHotkey $Script:DpcHotkeyDefault); if ($s.Tag.Delay0) { $s.Tag.Delay0.IsChecked = $true } })
+    $win.FindName("BtnHotkeyDefault").Add_Click({ param($s, $e) Set-DpcHotkeyChoice -View $s.Tag -Hotkey (ConvertTo-DpcHotkey $Script:DpcHotkeyDefault); if ($s.Tag.Delay3) { $s.Tag.Delay3.IsChecked = $true } })
     $win.FindName("BtnHotkeyOff").Add_Click({ param($s, $e) Set-DpcHotkeyChoice -View $s.Tag })
     $win.Add_PreviewKeyDown({
         param($s, $e)
@@ -92936,21 +96952,21 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     # ---- In short
     $c = New-ExplainCard $short "E9D9" "Two kinds of check" "Which one runs depends on whether a game is open: one from your store libraries or Windows' Game Mode list, or the window in front when you press the hotkey. Both only read." "info"
     Add-ExplainRow $c "Idle desktop check" "Take your hands off the mouse and keyboard. It checks Windows' timer jitter, the interrupt load of each CPU, and the spikes of kernel drivers (Microsoft's guidelines: DPC < 100 us, ISR < 25 us)."
-    Add-ExplainRow $c "In-game check" "Open a game, then click Start check or press your hotkey inside the game (default $Script:DpcHotkeyDefault; Change, next to its name on the tab, sets other keys or a 3-second start delay).`nIt measures FPS, lows, stutters, likely stutter causes, PC latency and driver spikes together."
-    Add-ExplainRow $c "Before and after" "Save a baseline (idle and in-game baselines are stored separately), or pick two checks under Past checks > Compare. You see the differences side by side, with both frame-time graphs on top of each other.`nThe comparison also says what you changed in ZeroHook in between."
+    Add-ExplainRow $c "In-game check" "Open a game, then click Start check or press your hotkey inside the game (default $Script:DpcHotkeyDefault; Change, next to its name on the tab, sets other keys, or starts it at once instead of after 3 seconds).`nIt measures FPS, lows, stutters, likely stutter causes, PC latency and driver spikes together."
+    Add-ExplainRow $c "Before and after" "Save a baseline (idle and in-game baselines are stored separately), or pick two checks under Past checks > Compare. You see the differences side by side, with both frame-time graphs on top of each other.`nThe comparison also says what you changed in ZeroHook in between. For checks from different days (up to 30 days back), a link there shows what else changed on this PC."
 
     $c = New-ExplainCard $short "E7FC" "What each number looks and feels like in games" "Point at any card of a check for a reminder." "info"
-    Add-ExplainRow $c "Timer jitter" "How late Windows wakes a 1.25 ms timer. A normal one is invisible. Repeated spikes over 1 ms mean a driver or background task is stalling a CPU, which can feel like brief hitches or uneven camera movement." -Good "Normal: 99% under 0.25 ms"
-    Add-ExplainRow $c "Driver DPC / ISR" "How long a hardware driver pauses a CPU core to finish work (ISR = immediate interrupt, DPC = queued follow-up). Spikes over 1,000 us (1 ms) can cause audio crackle or a noticeable frame hitch." -Good "DPC: under 100 us`nISR: under 25 us"
-    Add-ExplainRow $c "Busiest CPU" "Which core handled the most driver work. A higher percentage on a pinned GPU or mouse core is expected and healthy. Only heavy crowding on an unpinned core (especially CPU 0) together with stutters points to micro-stutter or sluggish input."
+    Add-ExplainRow $c "Timer jitter" "How late Windows wakes a 1.25 ms timer. Under 1 ms you can't notice it. Laptops often show more than desktop PCs, because their CPU sleeps more deeply. One delay of 5 ms, or several of more than 2 ms, mean that a driver or a program holds up a CPU, which can feel like brief hitches or uneven camera movement." -Good "Green: 99% under 0.25 ms`nand all under 1 ms"
+    Add-ExplainRow $c "Driver DPC / ISR" "How long a hardware driver pauses a CPU core to finish work (ISR = immediate interrupt, DPC = queued follow-up). Under 1 ms you can't notice it. From 1 ms on sound can crackle, and over 3 ms a game can hitch." -Good "Green: under 0.25 ms"
+    Add-ExplainRow $c "Busiest CPU" "Which core handled the most driver work. In a game, the graphics card alone takes 5 to 16% of one CPU, and a core you pinned the GPU or the mouse to shows more on purpose. It's worth a look from 30% on in a game or on such a core, and otherwise from 10% on. From 50% on it is red." -Good "Green: under 30% in a game`nor when pinned, else 10%"
     Add-ExplainRow $c "1% and 0.1% lows, stutters" "The 1% low is how smooth the game feels overall. The 0.1% low and Stutters catch sharp hitches (shader compiles, asset loads or driver stalls)."
     Add-ExplainRow $c "PC latency" "How long your input takes to show on the screen, in games with NVIDIA Reflex. Lower feels snappier, higher feels heavier."
 
     $c = New-ExplainCard $short "E72E" "Light, safe and private" "Made to measure without adding stutter or changing your 1% lows." "ok"
     Add-ExplainRow $c "Measured FPS cost" "Measured in a CPU-bound workload that used every core: 0.4% on average, which is within the 0.6% that chance explains, and no statistically significant change of the 1% or 0.1% lows.`nEvery report prints its own CPU time and the size of its temporary trace (at most 1 GB idle or 2.3 GB in a game, deleted right after the analysis)." -Good "At most 1% average FPS"
     Add-ExplainRow $c "Zero hardware sensor polling" "ZeroHook reads no hardware sensors while a check records, and asks PresentMon for none. CapFrameX's default setup polls temperatures, clocks, power and fans of the GPU and CPU in the background unless you turn that off.`nThe CPU's speed and other programs' share of the graphics card come from Windows' performance counters, one sample every 5 seconds."
-    Add-ExplainRow $c "Nothing in your game" "No DLL is injected, nothing hooks DirectX or Vulkan inside your game, and no third-party kernel driver is installed. Anti-cheats stay untouched."
-    Add-ExplainRow $c "Stays on your PC" "Past checks and baselines stay on your PC. Share pictures leave out your Windows account name, your PC's name and the names of other running programs."
+    Add-ExplainRow $c "Nothing in your game" "No DLL is injected, nothing hooks DirectX or Vulkan inside your game, and no third-party kernel driver is installed. Anti-cheats stay untouched.`nAfter the recording, ZeroHook looks once at which DLLs the game has loaded. It leaves out games that have an anti-cheat, as far as the game's folder and the running services show it."
+    Add-ExplainRow $c "Stays on your PC" "Past checks and baselines stay on your PC. Share pictures leave out your Windows account name, your PC's name and the names of other running programs. The mods and overlays in the game are only on them if you tick that."
     Add-ExplainRow $c "PresentMon is verified" "When ZeroHook downloads PresentMon, it checks the file's SHA-256 hash and Intel's Authenticode signature before it runs."
 
     # ---- The details
@@ -92959,7 +96975,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     Add-ExplainRow $c "Frame Generation off" "Average FPS, 1% and 0.1% lows, percentiles (P95, P1, P0.1) and the frame-time graph use present times (MsBetweenPresents). That matches CapFrameX's default, so results compare directly."
     Add-ExplainRow $c "Frame Generation on" "FPS, lows, percentiles and the headline chart switch to display times (MsBetweenDisplayChange), so generated frames count with their true pacing on the screen.`nZeroHook detects it by itself from alternating present gaps under 2 ms. Tested with NVIDIA's; AMD FSR 3 and Intel XeSS frame generation are untested and may count as normal FPS.`nThe Frame Time tab shows both Present (blue) and Display (green). All tracks and the Share picture show the green Display time (ms on screen) beside the Rendered FPS summary."
     Add-ExplainRow $c "NVIDIA Hardware Flip Metering" "PresentMon 2.4.1 and newer reads the flip-metering data of NVIDIA's driver and adds it to each frame's display time, the same mechanism CapFrameX and NVIDIA FrameView use.`nThat is why ZeroHook needs 2.4.1 or newer: older versions can misreport the pacing on the screen with DLSS Multi Frame Generation on RTX 50 cards."
-    Add-ExplainRow $c "PC latency" "With NVIDIA Reflex: the average of PresentMon's MsPCLatency when at least 40% of the frames report Reflex markers (as in CapFrameX), split into the game's, the GPU's and the display pipeline's part (MsRenderPresentLatency / MsUntilDisplayed).`nOther games show the frame latency instead (not with an FPS cap, VSync or frame generation): MsCPUBusy plus MsUntilDisplayed, from the start of a frame until the screen gets it, without your input's part.`nThe graph filters out the random phase noise of the test clicks with MsBetweenSimulationStart."
+    Add-ExplainRow $c "PC latency" "With NVIDIA Reflex: the average of PresentMon's MsPCLatency when at least 40% of the frames report Reflex markers (as in CapFrameX), split into the game's, the GPU's and the display pipeline's part (MsRenderPresentLatency / MsUntilDisplayed). PresentMon gives a frame without a marker of its own the last one, however old it is. Once that one is over 80 ms old, the frames that borrowed it are left out.`nOther games show the frame latency instead (not with an FPS cap, VSync or frame generation): MsCPUBusy plus MsUntilDisplayed, from the start of a frame until the screen gets it, without your input's part.`nThe graph filters out the random phase noise of the test clicks with MsBetweenSimulationStart."
 
     $c = New-ExplainCard $details "E8EF" "Lows, percentiles and stutters" "The exact definitions behind the FPS breakdown chart and the summary."
     Add-ExplainRow $c "1% and 0.1% low averages" "1000 / mean(slowest 1% or 0.1% of frames), with MathNet R-8 quantile cutoffs: the same as CapFrameX's 1% Low Average and 0.1% Low Average. Under 1,667 frames, the 0.1% low is just the longest frame."
@@ -92969,7 +96985,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
 
     $c = New-ExplainCard $details "E9F5" "Stutter causes: the kernel trace and the timer" "How Windows' built-in ETW events tie driver spikes and background work to stutters."
     Add-ExplainRow $c "Windows' own trace" "Recorded with logman, or with wpr when the NT Kernel Logger is taken (by GlobalLogger, for example): dpc,isr,img when idle, plus process,thread,cswitch,hf,disk in a game.`nBeside it run an ETW trace of Direct3D 12 shader compiles (ZhShaderTrace) and one of the video memory that Windows gives the game (ZhVramTrace).`nAll of them use the same hardware clock (QPC, Stopwatch.Frequency) and are cut to exactly the measured time."
-    Add-ExplainRow $c "The timer probe" "A time-critical high-resolution timer of 1.25 ms, which a custom 0.500 ms timer can't distort. It opts out of Windows 11's EcoQoS background throttling, warms up for 5 ticks and uses .NET's SustainedLowLatency GC mode. A pause by ZeroHook's own GC is left out of the reported jitter."
+    Add-ExplainRow $c "When Windows refuses it" "While EA's anti-cheat runs, Windows answers every new recording with access denied (0x80070005), also for administrators. With a game open, the check then ends right at its start and says so."
+    Add-ExplainRow $c "The timer probe" "A time-critical high-resolution timer of 1.25 ms, which a custom 0.500 ms timer can't distort. It opts out of Windows 11's EcoQoS background throttling, warms up for 5 ticks and uses .NET's SustainedLowLatency GC mode. Without a game it asks Windows for the 1 ms clock that games use, so the result doesn't depend on which programs are open. A pause by ZeroHook's own GC is left out of the reported jitter."
     Add-ExplainRow $c "Which driver is to blame" "When a hardware ISR interrupts a long DPC on the same CPU, ZeroHook separates inclusive and exclusive driver time, so the interrupted driver isn't wrongly blamed."
     Add-ExplainRow $c "What each stutter is compared with" "DX12 shader compiles (Windows doesn't show DX11 and Vulkan compiles to ETW), full video memory, disk reads and hard page faults, other programs that preempt the game, an antivirus program that checks a file while the game waits, driver DPC/ISR spikes, and GPU time."
     Add-ExplainRow $c "When a cause counts" "As a rule, it explains 30% or more of the frame's extra time, and 2x or more of its usual share outside stutters. Video memory: at least 90% of the budget is used, and at least 16 MB moved around the frame, at 4x the usual rate or more. The strongest match wins."
@@ -93083,6 +97100,7 @@ function Start-DpcLatencyCheckRun {
     if (-not $SeriesRun) { $ctx.SeriesRuns = 1; $ctx.SeriesIndex = 1; $ctx.SeriesRecords = $null; $ctx.SeriesStop = $false }
     $ctx.LastRunData = $null
     $ctx.EndedByKey = $false
+    $ctx['Refusal'] = ""; $ctx['RefusedAll'] = $false
     $byKey = [bool]($UserStarted -and $ctx.ByHotkey)
     if (-not $byKey) { $Script:DpcHotkeyFallbackTarget = $null }
     if ($TxtDpcStatus -and $TxtDpcStatus.PSObject.Properties['Tag']) { $TxtDpcStatus.Tag = $null }
@@ -93142,7 +97160,7 @@ function Start-DpcLatencyCheckRun {
         }
         $ctx.Phase = "Countdown"
         # 3 seconds, or 10 before the first run with a game open: time to switch to the game. The hotkey is pressed in the
-        # game already: instant (0.8 s for the sound) by default, or 3 s when configured so hands can return to mouse/keyboard.
+        # game already: 3 s as well, so that hands can return to mouse and keyboard, or instant (0.8 s for the sound) when that was chosen.
         $hkDelay = if ($byKey) { Get-DpcHotkeyDelaySeconds } else { 0 }
         $cdSec = if ([int]$ctx.SeriesIndex -gt 1) { 3 } elseif ($byKey) { if ($hkDelay -gt 0) { [double]$hkDelay } else { 0.8 } } elseif ($ctx.Playing) { 10 } else { 3 }
         if ($byKey -and [int]$ctx.SeriesIndex -le 1 -and $hkDelay -gt 0) { Invoke-DpcCue -Cue Key -Now }
@@ -93197,6 +97215,45 @@ function Test-TextBlockTextFits {
     $ft = New-Object System.Windows.Media.FormattedText($txt, [System.Globalization.CultureInfo]::CurrentUICulture, $TextBlock.FlowDirection, $face, $TextBlock.FontSize, $TextBlock.Foreground, [System.Windows.Media.VisualTreeHelper]::GetDpi($TextBlock).PixelsPerDip)
     # A text that has just the room it needs: WPF rounds its width to whole pixels
     return ($ft.Width -le $TextBlock.ActualWidth + 1.0)
+}
+
+# How a check starts (the poll timer's turns until it measures). The recording is switched on while it still counts down, because that holds a game
+# up for about a frame (PresentMon's start, see ZhVramTrace.Attach). Countdown: nothing runs yet. Starting: the recording is being switched on,
+# in the background. Calm: all of it runs and nothing more happens. Then it measures.
+$Script:DpcReadySec = 3.0   # switched on when so much of the countdown is left: at once with the short ones
+$Script:DpcCalmSec = 1.0    # and then calm for this long at least
+function Step-DpcCountdown {
+    $ctx = $Script:DpcCtx
+    $calm = ($ctx.Phase -eq "Calm")
+    $cdSec = if ($ctx.CountdownSec) { [double]$ctx.CountdownSec } else { 3.0 }
+    $left = if (-not $ctx['CountdownSw']) { ($ctx.CountdownEndUtc - [DateTime]::UtcNow).TotalSeconds } else { $(if ($calm) { [double]$ctx['MeasureAt'] } else { $cdSec }) - $ctx['CountdownSw'].Elapsed.TotalSeconds }
+    $secLeft = if ($left -gt 0.05) { [int][math]::Ceiling($left) } else { 0 }
+    # A recording that takes longer than the countdown says so; its last second of calm doesn't count down again
+    if ($secLeft -ne $ctx['LastDisplaySec'] -and -not ($calm -and [int]$ctx['LastDisplaySec'] -lt $secLeft) -and ($secLeft -gt 0 -or $ctx.Phase -eq "Starting")) {
+        $ctx['LastDisplaySec'] = $secLeft
+        if ($secLeft -eq 0) {
+            $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
+            $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Starting kernel trace - $($ctx.RunNote)..."
+            $PrgDpc.IsIndeterminate = $true
+        }
+        elseif ($ctx.Playing) { $TxtDpcStatus.Text = Get-DpcPlayCountdownText -SecLeft $secLeft }
+        else { $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Hands off mouse & keyboard... starting in ${secLeft}s$(if (@($ctx.GamesAtStart).Count -gt 0) { " - $($ctx.RunNote)" })" }
+    }
+    if ($calm) {
+        # A second early: nothing of the sound is left in the figures. If this turn comes late (the window was busy), the measuring waits for that
+        if ($left -le 1.05 -and $ctx.StartCue) {
+            Invoke-DpcCue -Cue Start
+            $ctx.StartCue = $false   # once, whatever the sound did: the measuring may not wait a second time
+            if ($left -lt 0.6) { $ctx['MeasureAt'] = $ctx['CountdownSw'].Elapsed.TotalSeconds + 0.6; return }
+        }
+        if ($left -gt 0.05) { return }
+        $Script:DpcPollTimer.Stop()
+        Start-DpcMeasuring
+    } elseif ($ctx.Phase -eq "Countdown" -and $left -le $Script:DpcReadySec) {
+        # The hotkey without a countdown is answered at once, by the same sound
+        if ($cdSec -lt 2.0) { Invoke-DpcCue -Cue Start }
+        Start-DpcLatencyMeasurement
+    }
 }
 
 function Initialize-DpcLatencyTab {
@@ -93265,26 +97322,7 @@ function Initialize-DpcLatencyTab {
     $Script:DpcPollTimer.Add_Tick({ try {
         $ctx = $Script:DpcCtx
         if (-not $ctx.Running) { $Script:DpcPollTimer.Stop(); return }
-        if ($ctx.Phase -eq "Countdown") {
-            $cdSec = if ($ctx.CountdownSec) { [double]$ctx.CountdownSec } else { 3.0 }
-            $left = if ($ctx['CountdownSw']) { $cdSec - $ctx['CountdownSw'].Elapsed.TotalSeconds } else { ($ctx.CountdownEndUtc - [DateTime]::UtcNow).TotalSeconds }
-            if ($left -gt 0.05) {
-                $secLeft = [math]::Max(1, [math]::Ceiling($left))
-                if ($ctx['LastDisplaySec'] -ne $secLeft) {
-                    $ctx['LastDisplaySec'] = $secLeft
-                    $TxtDpcStatus.Text = "$(Get-DpcRunLabel)Hands off mouse & keyboard... starting in ${secLeft}s$(if (@($ctx.GamesAtStart).Count -gt 0) { " - $($ctx.RunNote)" })"
-                    if ($ctx.Playing) { $TxtDpcStatus.Text = Get-DpcPlayCountdownText -SecLeft $secLeft }
-                }
-                # Half a second early, so that it is over before the trace starts
-                if ($left -le 0.6) { Invoke-DpcCue -Cue Start }
-                return
-            }
-            $Script:DpcPollTimer.Stop()
-            Invoke-DpcCue -Cue Start
-            Start-DpcLatencyMeasurement
-            return
-        }
-        if ($ctx.Phase -eq "Starting") { return }
+        if ($ctx.Phase -in @("Countdown", "Starting", "Calm")) { Step-DpcCountdown; return }
         $elapsed = if ($ctx['MeasureSw']) { $ctx['MeasureSw'].Elapsed.TotalSeconds } else { ([DateTime]::UtcNow - $ctx.StartUtc).TotalSeconds }
         $pct = [math]::Min(100, [math]::Max(0, ($elapsed / [math]::Max(1, $ctx.Seconds)) * 100.0))
         $newBar = (Get-DpcSeriesProgress -RunPercent $pct)
@@ -93369,7 +97407,7 @@ function Initialize-DpcLatencyTab {
     if ($BtnDpcSaveBaseline) {
         $BtnDpcSaveBaseline.Add_Click({
             $ctx = $Script:DpcCtx
-            if ($ctx.Running -or -not $ctx.LastSnapshot) { return }
+            if ($ctx.Running -or -not $ctx.LastSnapshot -or $ctx.PastCheck -ceq "file") { return }
             # A check with a game's frame times becomes the in-game baseline, next to the normal one
             $inGame = [bool]($ctx.LastSnapshot.PSObject.Properties['Frames'] -and $ctx.LastSnapshot.Frames)
             if (Save-DpcBaseline -Snapshot $ctx.LastSnapshot -InGame:$inGame) {
@@ -93418,7 +97456,7 @@ function Initialize-DpcLatencyTab {
             # They are off when a check failed since then
             foreach ($b in @($BtnDpcCopy, $BtnDpcSave, $BtnDpcClear, $BtnDpcSaveBaseline)) { if ($b) { $b.IsEnabled = $true } }
             if ($BtnDpcSaveBaseline -and [double]$ctx.LastSnapshot.SleptSec -ge 1.0) { $BtnDpcSaveBaseline.IsEnabled = $false }
-            $TxtDpcStatus.Text = "Past check from $($ctx.PastCheck). 'Start check' runs a new one."
+            $TxtDpcStatus.Text = if ($ctx.PastCheck -ceq "file") { "A file, not a check of this PC. 'Start check' runs a new one." } else { "Past check from $($ctx.PastCheck). 'Start check' runs a new one." }
             $TxtDpcStatus.Foreground = Get-CachedBrush "#38BDF8"
         })
     }
@@ -93445,7 +97483,7 @@ function Initialize-DpcLatencyTab {
         $startIn = Get-UserFilesFolder
         if (-not $startIn -and $Script:SignedInAccount) { $startIn = [string]$Script:SignedInAccount.ProfilePath }
         $path = Select-SaveFilePath -Title "Save FPS & Latency Report" -Filter "Text files (*.txt)|*.txt" -InitialFolder $startIn `
-            -FileName "ZeroHook-DpcLatency-$(if ($ctx.PastCheck) { $ctx.PastCheck -replace '[^\d ]', '' -replace ' ', '-' } else { [DateTime]::Now.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture) }).txt"
+            -FileName "ZeroHook-DpcLatency-$(if ($ctx.PastCheck -and $ctx.PastCheck -cne "file") { $ctx.PastCheck -replace '[^\d ]', '' -replace ' ', '-' } else { [DateTime]::Now.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture) }).txt"
         if ($path) {
             try {
                 if (Test-PathHasReparsePoint -Path $path) {
@@ -96857,16 +100895,18 @@ function Format-InterruptVerifyVerdict {
             [void]$lines.Add(("Game open:              {0} -> {1}" -f (Join-DpcGameNames -Names $gamesBefore), (Join-DpcGameNames -Names $gamesAfter)))
         }
         if ($Before.Timer -and $After.Timer) {
-            $compared++
+            $slowClock = (@(@($Before.Timer, $After.Timer) + @(@($Before.RunSnapshots) + @($After.RunSnapshots) | ForEach-Object { if ($_) { $_.Timer } }) | Where-Object { Test-DpcTimerCoarse $_ }).Count -gt 0)
+            if (-not $slowClock) { $compared++ }
             $b99 = [double]$Before.Timer.P99ExtraUs; $a99 = [double]$After.Timer.P99ExtraUs
             $bW  = [double]$Before.Timer.WorstExtraUs; $aW  = [double]$After.Timer.WorstExtraUs
             $d99 = [math]::Round($a99 - $b99, 1)
             $dW  = [math]::Round($aW - $bW, 1)
             $s99 = [string]::Format($inv, "{0:+0.0;-0.0;0.0}", $d99)
             $sW  = [string]::Format($inv, "{0:+0.0;-0.0;0.0}", $dW)
-            [void]$lines.Add([string]::Format($inv, "Timer 99% extra delay:  {0:0.0} us -> {1:0.0} us ({2} us)", [object[]]@($b99, $a99, $s99)))
-            [void]$lines.Add([string]::Format($inv, "Timer worst delay:      {0:0.0} us -> {1:0.0} us ({2} us)", [object[]]@($bW, $aW, $sW)))
-            if ($d99 -ge 50 -or ($aW -ge 500 -and $dW -ge 200)) { $regressions++ }
+            [void]$lines.Add([string]::Format($inv, "Timer 99% extra delay:  {0:0.0} us -> {1:0.0} us ({2})", [object[]]@($b99, $a99, $(if ($slowClock) { "not compared" } else { "$s99 us" }))))
+            [void]$lines.Add([string]::Format($inv, "Timer worst delay:      {0:0.0} us -> {1:0.0} us ({2})", [object[]]@($bW, $aW, $(if ($slowClock) { "not compared" } else { "$sW us" }))))
+            if ($slowClock) { [void]$lines.Add("                        With Windows' slow clock, the timer can be 0.5 ms late on a healthy PC too.") }
+            elseif ($d99 -ge 50 -or ($aW -ge 500 -and $dW -ge 200)) { $regressions++ }
             elseif ($d99 -le -20 -or ($bW -ge 300 -and $dW -le -100)) { $improvements++ }
         }
         $bBusy = $Before.BusiestCpu; $aBusy = $After.BusiestCpu
@@ -97490,7 +101530,7 @@ function ConvertTo-InterruptGameTestPart {
         if ([double]$f.Seconds -gt 0.0 -and [double]$f.Seconds -lt $half) { $short++; continue }
         $f = $f.PSObject.Copy()
         # Windows' timer belongs to the run, the comparison takes every figure from its frame times
-        $f | Add-Member -NotePropertyName TimerUs -NotePropertyValue $(if ($r.Timer) { [double]$r.Timer.P99ExtraUs } else { -1.0 }) -Force
+        $f | Add-Member -NotePropertyName TimerUs -NotePropertyValue $(if ($r.Timer -and -not (Test-DpcTimerCoarse $r.Timer)) { [double]$r.Timer.P99ExtraUs } else { -1.0 }) -Force
         [PSCustomObject]@{ Timestamp = [string]$r.Timestamp; Frames = $f; BusiestCpu = $(if ($r.BusiestCpu) { [int]$r.BusiestCpu.Cpu } else { -1 }) } |
             ForEach-Object { if ($null -ne $r.OnBattery) { Add-Member -InputObject $_ -NotePropertyName OnBattery -NotePropertyValue $r.OnBattery }; $_ }
     })
@@ -97689,7 +101729,7 @@ function Get-InterruptGameTestVerdict {
     $v = Get-DpcDifferenceVerdict -Rows $rows -Sure ($rows.Count -gt 0)
     if ($rows.Count -eq 0) { return [PSCustomObject]@{ Level = "open"; Title = $v.Title; Text = $v.Text; Color = $v.Color } }
     $good = @($rows | Where-Object { $_.Change.Tag -eq "better" }).Count; $bad = @($rows | Where-Object { $_.Change.Tag -eq "worse" }).Count
-    $late = @($Comparison.Rows | Where-Object { $_.Name -eq "TimerUs" -and $_.Change.Tag -in @("better", "worse") })[0]
+    $late = @($Comparison.Rows | Where-Object { $_.Name -eq "TimerUs" -and $_.Chance -ge 0.0 -and $_.Change.Tag -in @("better", "worse") })[0]
     $timer = if ($late) { [string]::Format($inv, "Windows' timer is late {0} now (its slowest 1%: {1:0} us before, {2:0} us after)", [object[]]@($(if ($late.Change.Tag -eq "better") { "by less" } else { "by more" }), $late.B, $late.C)) } else { "" }
     $was = [string]@($Earlier | Where-Object { $_ -and $_ -ne "open" })[-1]
     if ($good -gt 0 -and $bad -eq 0) {
@@ -97885,6 +101925,8 @@ function Complete-InterruptGameTestPart {
     $no = if ($Part -eq "After") { "2" } else { "1" }
     $new = ConvertTo-InterruptGameTestPart -Snapshot $Snapshot
     $bad = [string]$new.Problem
+    # Only when that has ended it: with just the kernel trace refused, a part goes on, and somebody can have stopped it
+    if ($bad -and -not $Snapshot -and $Script:DpcCtx -and $Script:DpcCtx['RefusedAll']) { $bad = ([string]$Script:DpcCtx['Refusal']).TrimEnd('.') }
     $found = ""
     if (-not $bad) {
         try {
@@ -98730,7 +102772,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $c = New-ExplainCard $cores "E9D9" "What you can expect"
     Add-ExplainRow $c "Where it helps" "PCs where CPU 0 handles 65-95% of the interrupts and DPCs, and mice with a high polling rate (2000, 4000 or 8000 Hz: at 8K one packet every 125 us). With the GPU and the mouse on quiet P-cores of their own, 1% and 0.1% lows and frame pacing get smoother during fast movement."
     Add-ExplainRow $c "CPU-bound or GPU-bound" "It helps most when the CPU sets your FPS (high-FPS competitive games, low settings, 1080p): an interrupt that holds up a game thread there costs frame time, so moving it to a quiet core shows in your 1% / 0.1% lows.`nWhen the graphics card is the limit (high settings, 4K, ray tracing), the CPU waits for it anyway, so expect little or no change. An FPS & Latency Check with the game open tells you which of the two your game is."
-    Add-ExplainRow $c "What it won't do" "It doesn't raise average FPS by 10-20%, and it can't fix a faulty kernel driver with spikes over 500 us (like acpi.sys, ndis.sys or stornvme.sys: the FPS & Latency Check finds those)."
+    Add-ExplainRow $c "What it won't do" "It doesn't raise average FPS by 10-20%, and it can't fix a faulty kernel driver with long pauses (like acpi.sys, ndis.sys or stornvme.sys: the FPS & Latency Check finds those)."
     Add-ExplainRow $c "Test in your game or on the desktop" "Auto-Optimize asks which one you want.`nIn your game you stand still at one spot for about 3 minutes, before and after the restart. ZeroHook then tells you which differences in FPS, lows, stutters and PC latency are real, and which ones chance or the restart itself can explain.`nThe desktop check (60 s) shows whether the new layout makes your drivers slower. On an already-clean desktop it often looks Neutral, and it can't say whether a game gains anything."
 
     # ---- Safety and undo
@@ -104795,6 +108837,8 @@ namespace ZeroHook
         public double Hours;     // switched on
         public double Written;   // bytes in its life
         public double Read;
+        public double MediaErrors;   // how often it couldn't read data back
+        public double HotMinutes;    // of its life, above the temperature that its maker calls too hot
     }
 
     // Which programs write to the drives, from the counters Windows keeps for every process. They count what reached a
@@ -104980,6 +109024,8 @@ namespace ZeroHook
                 dataLen > (uint)(got - 8) || dataOff > (uint)(got - 8) - dataLen ||
                 dataLen > (uint)(b.Length - 8) || dataOff > (uint)(b.Length - 8) - dataLen) return null;
             int At = 8 + (int)dataOff;
+            // Nothing but ones: the drive, or what stands between it and Windows, didn't fill the page in
+            if (BitConverter.ToUInt64(b, At + 128) == ulong.MaxValue || BitConverter.ToUInt64(b, At + 48) == ulong.MaxValue) return null;
             ushort rawK = BitConverter.ToUInt16(b, At + 1);
             var log = new DriveLog
             {
@@ -104987,10 +109033,15 @@ namespace ZeroHook
                 Spare = b[At + 3],
                 Warning = b[At],
                 Used = b[At + 5],
+                MediaErrors = BitConverter.ToUInt64(b, At + 160),
+                HotMinutes = (double)BitConverter.ToUInt32(b, At + 192) + BitConverter.ToUInt32(b, At + 196),
                 Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
                 Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
                 Hours = BitConverter.ToUInt64(b, At + 128)
             };
+            // Every bit set, or hot for longer than it was ever on: a drive that doesn't fill these in
+            if (log.MediaErrors >= ulong.MaxValue) log.MediaErrors = 0;
+            if (log.HotMinutes > (log.Hours + 1) * 60) log.HotMinutes = 0;
             bool hasCriticalWarning = (log.Warning & 0xC0) == 0 && (log.Warning & 0x0D) != 0;
             return log.Hours > 0 || log.Written > 0 || hasCriticalWarning ? log : null;
         }
@@ -105234,12 +109285,12 @@ function Get-DiskDriveWork {
                         }
                         $d.Kind = if ($log -or $bus -eq 17) { "NVMe" } elseif ($bus -eq 7) { "USB" } elseif ($type -eq 4) { if ($bus -in 3, 11) { "SATA" } else { "SSD" } } elseif ($type -eq 3) { "HDD" } else { "" }
                         if ($log) {
-                            $d.Health = [PSCustomObject]@{ Warning = [int]$log.Warning; Spare = [int]$log.Spare; Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
+                            $d.Health = [PSCustomObject]@{ MediaErrors = [double]$log.MediaErrors; HotMinutes = [double]$log.HotMinutes; Warning = [int]$log.Warning; Spare = [int]$log.Spare; Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
                         } elseif ($p) {
-                            # No log of its own: what Windows has. Its Wear counts for NVMe drives only (see Drive health)
+                            # No log of its own: what Windows has. Its Wear counts for NVMe drives only, and a 0 is no figure (see Drive health)
                             $c = $null
                             try { $c = @(if ($cimSess) { Get-CimAssociatedInstance -CimSession $cimSess -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop } else { Get-CimAssociatedInstance -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop })[0] } catch { }
-                            if ($c) { $d.Health = [PSCustomObject]@{ Once = $true; Used = $(if ($bus -eq 17 -and $null -ne $c.Wear) { [int]$c.Wear } else { -1 }); Written = -1.0; Read = -1.0; Hours = $(if ($c.PowerOnHours) { [double]$c.PowerOnHours } else { 0.0 }); Celsius = $(if ($c.Temperature) { [int]$c.Temperature } else { 0 }) } }
+                            if ($c) { $d.Health = [PSCustomObject]@{ Once = $true; Used = $(if ($bus -eq 17 -and [int]$c.Wear -gt 0) { [int]$c.Wear } else { -1 }); Written = -1.0; Read = -1.0; Hours = $(if ($c.PowerOnHours) { [double]$c.PowerOnHours } else { 0.0 }); Celsius = $(if ($c.Temperature) { [int]$c.Temperature } else { 0 }) } }
                         }
                     }
                 } catch { }
@@ -105250,7 +109301,7 @@ function Get-DiskDriveWork {
                     try { $log = [ZeroHook.DiskWriteReader]::Health("\\.\PHYSICALDRIVE$n") } catch { }
                     if (-not $log) { continue }
                     $d = & $drive $n
-                    $d.Health = [PSCustomObject]@{ Warning = [int]$log.Warning; Spare = [int]$log.Spare; Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
+                    $d.Health = [PSCustomObject]@{ MediaErrors = [double]$log.MediaErrors; HotMinutes = [double]$log.HotMinutes; Warning = [int]$log.Warning; Spare = [int]$log.Spare; Used = [int]$log.Used; Written = [double]$log.Written; Read = [double]$log.Read; Hours = [double]$log.Hours; Celsius = [int]$log.Celsius }
                 }
             }
             # A drive without a size is an empty card reader or the like
@@ -105273,14 +109324,21 @@ function Get-DiskDriveCard {
         Pill = ""; PillColor = "#A1A1AA"; Life = ""; Boot = ""; Tip = ""
     }
     $hours = if ($h -and $h.Hours -gt 0) { $h.Hours.ToString("N0", $inv) + " hours switched on" } else { "" }
+    # Only when there is something to say: errors it couldn't correct, and from an hour on the time it was too hot
+    $faults = if ($h) { [double]$h.MediaErrors } else { 0.0 }
+    $faultText = if ($faults -gt 0) { "$($faults.ToString('N0', $inv)) error$(if ($faults -ne 1) { 's' }) it couldn't correct" } else { "" }
+    $hot = if ($h -and [double]$h.HotMinutes -ge 60) { Format-DiskHours ([double]$h.HotMinutes / 60) } else { "" }
+    $hotText = if ($hot) { "too hot for $hot in its life" } else { "" }
     # Once: read when the drive was found and not again, so it isn't called "now"
     $warm = if ($h -and $h.Celsius -gt 0 -and $h.Celsius -lt 120) { "$($h.Celsius) C$(if (-not $h.PSObject.Properties['Once']) { ' now' })" } else { "" }
     if ($h -and $h.Used -ge 0) {
         $left = [Math]::Max(0, 100 - $h.Used)
         $card.Pill = "$left% of its life left"
-        $card.PillColor = if ($h.Used -ge 100) { "#F87171" } elseif ($h.Used -ge 80) { "#FBBF24" } else { "#4ADE80" }
-        $card.Life = (@($(if ($h.Written -gt 0) { "$(Format-DiskBytes $h.Written) written in its life" }), $hours, $warm) | Where-Object { $_ }) -join ", "
+        $card.PillColor = if ($h.Used -ge 100) { "#F87171" } elseif ($h.Used -ge 80 -or $faults -gt 0) { "#FBBF24" } else { "#4ADE80" }
+        $card.Life = (@($(if ($h.Written -gt 0) { "$(Format-DiskBytes $h.Written) written in its life" }), $hours, $warm, $faultText, $hotText) | Where-Object { $_ }) -join ", "
         $card.Tip = "What the drive says about itself: $($h.Used)% of the life its maker rates it for is used. At 100% the maker's promise ends, not the drive, but keep a backup then."
+        if ($faultText) { $card.Tip += "`nIt has noted ${faultText}: data it couldn't read back. It doesn't say when that was. If the number grows, back up your important files: the drive may be failing." }
+        if ($hot) { $card.Tip += "`nIt was hotter than its maker wants for $hot in its life. SSDs usually slow down then: more air or a heatsink helps." }
         if ($h.Written -gt 0 -and $h.Hours -gt 0) { $card.Tip += "`nOn average it got $(Format-DiskBytes ($h.Written / $h.Hours)) for every hour it was switched on." }
     } else {
         $card.Pill = $kind
@@ -105325,7 +109383,8 @@ function Format-DiskWritesText {
     param($Model, [object[]]$Drives = @(), [double]$Covered = 0)
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add("ZeroHook v$AppDisplayVersion - Disk Writes ($([DateTime]::Now.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)))")
-    foreach ($d in @($Drives)) { if (-not $d) { continue }; $c = Get-DiskDriveCard -Drive $d -Up $Model.Up; $lines.Add("$($c.Title): $((@($c.Pill, $c.Life, $c.Boot) | Where-Object { $_ }) -join '. ')") }
+    $oddDrive = $false   # a drive whose card isn't green
+    foreach ($d in @($Drives)) { if (-not $d) { continue }; $c = Get-DiskDriveCard -Drive $d -Up $Model.Up; if ($c.PillColor -in "#FBBF24", "#F87171") { $oddDrive = $true }; $lines.Add("$($c.Title): $((@($c.Pill, $c.Life, $c.Boot) | Where-Object { $_ }) -join '. ')") }
     foreach ($live in $false, $true) {
         $rows = if ($live) { @($Model.Recent) } else { @($Model.Since) }
         $lines.Add("")
@@ -105337,7 +109396,7 @@ function Format-DiskWritesText {
         }
     }
     $lines.Add("")
-    if (@($Model.Notes).Count -eq 0) { $lines.Add("Nothing unusual.") } else { foreach ($n in $Model.Notes) { $lines.Add("! $($n.Text)") } }
+    if (@($Model.Notes).Count -eq 0) { $lines.Add("Nothing unusual$(if ($oddDrive) { " in what programs write" }).") } else { foreach ($n in $Model.Notes) { $lines.Add("! $($n.Text)") } }
     return ($lines -join "`r`n")
 }
 
@@ -105501,8 +109560,10 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     $showNotes = {
         $notes = @($dw.Model.Notes)
         $said = if ($notes.Count -gt 0) { ($notes | ForEach-Object { $_.Text }) -join "|" } elseif ($dw.Reader.Covered -ge 55) { "calm" } else { "calm so far" }
-        if ($said -ceq $dw.Said) { return }
-        $dw.Said = $said
+        # Above a drive whose card isn't green, "Nothing unusual." alone would be read as being about the drive, too
+        $about = if ($notes.Count -eq 0 -and @($dw.Drives | Where-Object { $_ -and $_ -isnot [int] -and (Get-DiskDriveCard -Drive $_).PillColor -in "#FBBF24", "#F87171" }).Count) { " in what programs write" } else { "" }
+        if ("$said$about" -ceq $dw.Said) { return }
+        $dw.Said = "$said$about"
         $pnlNotes.Children.Clear()
         if ($notes.Count -gt 0) {
             $bdNotes.Background = Get-CachedBrush "#1A150A"; $bdNotes.BorderBrush = Get-CachedBrush "#854D0E"; $icNotes.Tag = "warn"; $glNotes.Text = [string][char]0xE7BA
@@ -105510,7 +109571,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             $dw.Bugs = (@($notes | ForEach-Object { $_.Name }) -join ", ")
         } else {
             $bdNotes.Background = Get-CachedBrush "#0B1510"; $bdNotes.BorderBrush = Get-CachedBrush "#14532D"; $icNotes.Tag = "ok"; $glNotes.Text = [string][char]0xE73E
-            $calm = New-UiText -Text "Nothing unusual$(if ($said -ne "calm") { " so far" })." -Color "#FFFFFF" -Size 14
+            $calm = New-UiText -Text "Nothing unusual$(if ($said -ne "calm") { " so far" })$about." -Color "#FFFFFF" -Size 14
             $calm.FontWeight = [System.Windows.FontWeights]::SemiBold
             [void]$pnlNotes.Children.Add($calm)
             [void]$pnlNotes.Children.Add((New-UiText -Text "No program stands out, and the known bugs of NVIDIA's and AMD's drivers and the NVIDIA App don't show here." -Color "#C9C9D4" -Size 12.5))
@@ -112616,6 +116677,9 @@ function Get-WhatChangedAsk {
     foreach ($g in @($Script:DetectedStoreGames)) {
         if ($g -and $g.Store -eq "Steam" -and $g.InstallPath) { $games["$($g.InstallPath)".Trim().Replace('/', '\').TrimEnd('\')] = "$($g.Name)" }
     }
+    # The FPS & Latency Checks that were kept in these days, by the day in their files' names
+    $from = $Now.Date.AddDays(-30).ToString("yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+    $checks = [string[]]@(try { Get-DpcHistoryFiles | Where-Object { [string]::CompareOrdinal([System.IO.Path]::GetFileName($_), $from) -ge 0 } } catch { })
     # Fills $Script:JournalTweakKeys when nobody has needed it yet
     [void](Get-ChangeJournalTweak -Kind "SVC" -Text "")
     return @{
@@ -112636,15 +116700,23 @@ function Get-WhatChangedAsk {
             'Get-ChangeJournalTweak' = ${function:Get-ChangeJournalTweak}; 'Get-VersionlessKey' = ${function:Get-VersionlessKey}; 'Get-ExclusionKey' = ${function:Get-ExclusionKey}
         }
         Kinds = $Script:DpcChangeKinds; Tweaks = $WindowsTweakProfiles; TweakKeys = $Script:JournalTweakKeys
+        # What reads those checks and compares them
+        Checks = $checks; CheckReader = $Script:DpcHistoryRead
+        CheckFunctions = @{
+            'Get-WhatChangedFps' = ${function:Get-WhatChangedFps}; 'Get-DpcFrameComparison' = ${function:Get-DpcFrameComparison}; 'Get-DpcSnapshotFrames' = ${function:Get-DpcSnapshotFrames}
+            'Get-DpcFrameLimitText' = ${function:Get-DpcFrameLimitText}; 'Format-DpcFrameChange' = ${function:Format-DpcFrameChange}; 'Get-DpcRunDifference' = ${function:Get-DpcRunDifference}
+            'Get-DpcRunValues' = ${function:Get-DpcRunValues}; 'ConvertTo-DpcJournalTime' = ${function:ConvertTo-DpcJournalTime}; 'Get-DpcHistoryText' = ${function:Get-DpcHistoryText}
+        }
     }
 }
 
 # The background step: reads what was noted since a day. Rows: Kind, At, Day (it has no time), Name, Version, Maker and Usb.
-# LogSince: when Windows' log begins. Missing: what couldn't be read, in words, with the reasons in Errors.
+# LogSince: when Windows' log begins. Missing: what couldn't be read, in words, with the reasons in Errors. Fps: how the games ran in the
+# user's own checks (Get-WhatChangedFps).
 function Get-WhatChangedWork {
     return {
         param([hashtable]$Ask)
-        $out = [PSCustomObject]@{ Rows = @(); LogSince = $null; Missing = @(); Errors = @() }
+        $out = [PSCustomObject]@{ Rows = @(); LogSince = $null; Missing = @(); Errors = @(); Fps = @() }
         $rows = [System.Collections.Generic.List[object]]::new()
         $inv = [System.Globalization.CultureInfo]::InvariantCulture
         # A time that is still to come is from a clock that was wrong
@@ -112752,8 +116824,87 @@ function Get-WhatChangedWork {
                 if ($text) { & $put "ZeroHook" ([DateTime]::ParseExact($d, "yyyy-MM-dd", $inv)) $(if ($c.Blocked.Count + $c.Restored.Count -eq 0) { "changed: $text" } else { $text }) -Day }
             }
         } catch { & $fail "ZeroHook's own changes" $_ }
+
+        # The user's own FPS & Latency Checks. One that can't be read is left out: "Past checks" says what is wrong with it.
+        try {
+            if ($Ask.Checks) {
+                foreach ($n in @($Ask.CheckFunctions.Keys)) { Set-Item -LiteralPath "function:$n" -Value $Ask.CheckFunctions[$n].Ast.Body.GetScriptBlock() -ErrorAction Stop }
+                $kept = @(foreach ($file in @(& $Ask.CheckReader.Ast.GetScriptBlock() -Files $Ask.Checks -Names '^check\.json$' -MaxChars 2000000)) {
+                    if ($file.Problem) { continue }
+                    try { $check = ConvertFrom-Json -InputObject ([string]$file.Texts["check.json"]) -ErrorAction Stop; if ($check.Snapshot -and $check.Snapshot.Frames) { $check.Snapshot } } catch { }
+                })
+                $out.Fps = @(Get-WhatChangedFps -Snapshots $kept)
+            }
+        } catch { $out.Errors += "past checks: $($_.Exception.GetBaseException().Message)" }
         $out.Rows = $rows.ToArray()
         return $out
+    }
+}
+
+# How each game ran in its newest FPS & Latency Check, against its last check of an earlier day (Since) that is like for like: At, Text, Copy
+# (the same without the game's name), Slower and More (what to do about it). Facts only: another place in the game or other settings there
+# change the FPS, too. So nothing under 5% (average) or 10% (1% low) counts, which is more than a restart of the game changes by itself.
+# Snapshots: of the kept checks, in any order. Pure.
+function Get-WhatChangedFps {
+    param($Snapshots)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $checks = @(foreach ($snap in @($Snapshots)) {
+        $f = Get-DpcSnapshotFrames $snap
+        $at = ConvertTo-DpcJournalTime ([string]$snap.Timestamp)
+        # A check during which the PC slept, or the game wasn't in front, doesn't say how it ran
+        if (-not $f -or -not $at -or -not $f.Program -or -not $f.InFront -or [double]$snap.SleptSec -ge 1.0 -or -not ([double]$f.AvgFps -gt 0.0)) { continue }
+        [PSCustomObject]@{ At = $at; Day = $at.Substring(0, 10); Snap = $snap; Frames = $f; Key = ([string]$f.Program).ToLowerInvariant() }
+    })
+    $capped = { param($Of) [string]$Of.Limit -in @("CAP", "VSYNC") -or ([string]$Of.Limit -eq "MIXED" -and [math]::Max([double]$Of.CapFps, [double]$Of.CapFps2) -gt 0.0) }
+    $differ = { param($One, $Two) [bool]($One -and $Two -and [string]$One -ne [string]$Two) }
+    $rows = @(foreach ($game in @($checks | Group-Object -Property Key)) {
+        $mine = @($game.Group | Sort-Object -Property At -Descending)
+        $new = $mine[0]
+        foreach ($old in @($mine | Where-Object { $_.Day -ne $new.Day } | Select-Object -First 5)) {
+            # Like for like: the same frame generation, caps, power source, graphics chip and resolution, and no shaders that explain it
+            $cmp = Get-DpcFrameComparison -Baseline $old.Snap -Current $new.Snap -Was "before" -Now "after"
+            $power = @(foreach ($sd in @($old.Snap, $new.Snap)) {
+                $its = @(foreach ($part in @($sd) + @($sd.RunSnapshots)) { if ($part -and $part.OnBattery -is [bool]) { if ($part.OnBattery) { "battery" } else { "plugged in" } } })
+                if ($its.Count -gt 0) { $its } else { "unknown" }
+            })
+            # A cap in only one of them explains why that one has fewer FPS. When it has more, the other one ran slower than the cap and
+            # didn't reach it: that is a real difference.
+            $held = @((& $capped $old.Frames), (& $capped $new.Frames))
+            $byCap = ($held[0] -ne $held[1] -and $held[0] -eq ([double]$old.Frames.AvgFps -le [double]$new.Frames.AvgFps))
+            if (-not $cmp.Same -or $cmp.NotAlike -or $cmp.OtherCap -or $byCap -or ($power -contains "battery" -and $power -contains "plugged in") -or
+                (& $differ $old.Frames.ChipName $new.Frames.ChipName) -or (& $differ $old.Frames.ScreenSize $new.Frames.ScreenSize) -or @($cmp.ByShaders | Where-Object { $_ -in @("AvgFps", "Low1Fps") }).Count -gt 0) { continue }
+            $way = @{ AvgFps = 0; Low1Fps = 0 }
+            foreach ($r in @($cmp.Rows | Where-Object { $_.Name -in @("AvgFps", "Low1Fps") })) {
+                $apart = Get-DpcRunDifference -Before @(Get-DpcRunValues -Runs $old.Snap.RunSnapshots -Name $r.Name -Program ([string]$old.Frames.Program)) -After @(Get-DpcRunValues -Runs $new.Snap.RunSnapshots -Name $r.Name -Program ([string]$new.Frames.Program))
+                $pct = if ([double]$r.B -gt 0.0) { 100.0 * ([double]$r.C / [double]$r.B - 1.0) } else { 0.0 }
+                if ((Format-DpcFrameChange -Row $r -Runs $apart).Tag -in @("better", "worse") -and [math]::Abs($pct) -ge $(if ($r.Name -eq "AvgFps") { 5.0 } else { 10.0 })) { $way[[string]$r.Name] = [math]::Sign($pct) }
+            }
+            # What an older check doesn't have can be the whole difference: the number of generated frames, and next to one on battery whether
+            # the other one was, too. Then only "about the same" can be said.
+            $blind = (([bool]$new.Frames.FrameGen -and -not ([double]$old.Frames.RenderedFps -gt 0.0 -and [double]$new.Frames.RenderedFps -gt 0.0)) -or ($power -contains "battery" -and $power -contains "unknown"))
+            if ($blind -and ($way.AvgFps -ne 0 -or $way.Low1Fps -ne 0)) { continue }
+            $sum = $way.AvgFps + $way.Low1Fps
+            $was = [string]::Format($inv, "on $($old.Day) ({0:0} and {1:0})", [object[]]@([double]$old.Frames.AvgFps, [double]$old.Frames.Low1Fps))
+            $than = if ($way.AvgFps -eq 0 -and $way.Low1Fps -eq 0) { "about the same as on $($old.Day)" }
+                elseif ($way.AvgFps -eq 0) { "about the same average but a $(if ($sum -gt 0) { 'higher' } else { 'lower' }) 1% low than $was" }
+                elseif ($sum -gt 0) { "faster than $was" } elseif ($sum -lt 0) { "slower than $was" }
+                elseif ($way.AvgFps -gt 0) { "a higher average but a lower 1% low than $was" } else { "a lower average but a higher 1% low than $was" }
+            [PSCustomObject]@{
+                At = $new.At; Since = $old.Day; Game = (Get-DpcHistoryText $new.Frames.Game 64); Slower = ($sum -lt 0)
+                Say = [string]::Format($inv, "{0:0} FPS, 1% low {1:0}, $than.", [object[]]@([double]$new.Frames.AvgFps, [double]$new.Frames.Low1Fps))
+            }
+            break
+        }
+    })
+    $n = 0; $told = $false
+    foreach ($r in @($rows | Sort-Object -Property At -Descending)) {
+        $n++
+        [PSCustomObject]@{
+            At = [DateTime]::ParseExact($r.At, "yyyy-MM-dd HH:mm:ss", $inv); Since = [DateTime]::ParseExact($r.Since, "yyyy-MM-dd", $inv); Text = "$($r.Game): $($r.Say)"; Copy = "$(if ($rows.Count -eq 1) { 'a game' } else { "game $n" }): $($r.Say)"; Slower = $r.Slower
+            # Once, below the newest one
+            More = $(if ($r.Slower -and -not $told) { "If it was the same place and the same settings in the game, start with what stands between these two days." } else { "" })
+        }
+        if ($r.Slower) { $told = $true }
     }
 }
 
@@ -112770,17 +116921,17 @@ function Get-WhatChangedModel {
     $rows = [System.Collections.Generic.List[object]]::new()
     # In the order they have in a day, each with its icon (Segoe MDL2 Assets)
     $kinds = [ordered]@{
-        "Windows" = "E770"; "Graphics driver" = "F211"; "Windows update" = "E895"; "BIOS" = "E964"; "Core isolation" = "E7EF"; "PC Health Check" = "E95E"; "Drivers" = "E950"
+        "FPS check" = "E9D2"; "Windows" = "E770"; "Graphics driver" = "F211"; "Windows update" = "E895"; "BIOS" = "E964"; "Core isolation" = "E7EF"; "PC Health Check" = "E95E"; "Drivers" = "E950"
         "Network driver" = "E839"; "Bluetooth driver" = "E702"; "Sound driver" = "E767"; "USB driver" = "E88E"; "Storage driver" = "EDA2"; "System driver" = "E950"; "Firmware" = "E964"
         "Programs" = "E71D"; "Steam games" = "E7FC"; "ZeroHook" = "E81C"
     }
     $order = @($kinds.Keys)
     $add = {
-        param([string]$Kind, [DateTime]$At, [string]$Text, [string]$Look = "", [string]$Suspect = "", [string]$Tip = "", [string]$More = "", [string]$Icon = "", [switch]$Day)
+        param([string]$Kind, [DateTime]$At, [string]$Text, [string]$Look = "", [string]$Suspect = "", [string]$Tip = "", [string]$More = "", [string]$Icon = "", [switch]$Day, [string]$Copy = "")
         if ($At.Date -lt $since -or $At.Date -gt $today) { return }
         $rows.Add([PSCustomObject]@{
             Day = $At.Date; Order = [array]::IndexOf($order, $Kind); Kind = $Kind; Icon = $(if ($Icon) { $Icon } else { $kinds[$Kind] }); Text = $Text
-            Time = $(if ($Day) { "" } else { $At.ToString("HH:mm", $inv) }); Look = $Look; Suspect = $Suspect; Tip = $Tip; More = $More; No = $rows.Count
+            Time = $(if ($Day) { "" } else { $At.ToString("HH:mm", $inv) }); Look = $Look; Suspect = $Suspect; Tip = $Tip; More = $More; No = $rows.Count; Copy = $Copy
         })
     }
     # "a", "a and b", "a, b and 4 more", and all of them for the tooltip when some are left out
@@ -112891,6 +117042,9 @@ function Get-WhatChangedModel {
     $newest = @($rows | Where-Object { $_.Kind -eq "Graphics driver" } | Sort-Object Day, Time -Descending)[0]
     if ($newest) { $newest.More = "Worse since then? In Device Manager, open your graphics card's Properties > Driver > Roll Back Driver: it brings the old driver back, if Windows offers it. The maker's page usually has older versions, too." }
 
+    # The user's own FPS checks say how a game ran, not why: the headline never names them
+    foreach ($f in @($Got.Fps | Where-Object { $_ })) { & $add "FPS check" $f.At $f.Text $(if ($f.Slower) { "info" } else { "" }) "" "" $f.More -Copy $f.Copy }
+
     # PC Health Check: what a check saw differently than the one before it
     $vbsKnown = @($rows | Where-Object { $_.Kind -eq "Core isolation" }).Count
     for ($i = 1; $i -lt $history.Count; $i++) {
@@ -112912,6 +117066,11 @@ function Get-WhatChangedModel {
         }
     }
 
+    # A game that ran slower, and nothing in the list from one of its two days to the other
+    $lead = @($Got.Fps | Where-Object { $_ -and $_.More })[0]
+    if ($lead -and @($rows | Where-Object { $_.Kind -ne "FPS check" -and $_.Day -ge $lead.Since -and $_.Day -le $lead.At.Date }).Count -eq 0) {
+        foreach ($r in @($rows | Where-Object { $_.Kind -eq "FPS check" -and $_.More })) { $r.More = "This list has no change between these two days. Another place or other settings in the game change the FPS, too." }
+    }
     $sorted = @($rows | Sort-Object -Property @{ Expression = { $_.Day }; Descending = $true }, @{ Expression = { $_.Order } }, @{ Expression = { $_.Time }; Descending = $true }, @{ Expression = { $_.No } })
     $ago = { param([DateTime]$D) $n = [int]($today - $D).TotalDays; if ($n -eq 0) { "today" } elseif ($n -eq 1) { "yesterday" } else { "$n days ago" } }
     $days = [System.Collections.Generic.List[object]]::new()
@@ -112929,6 +117088,8 @@ function Get-WhatChangedModel {
     # What the headline names: each thing once, the newest first, but a new version of Windows before all of them
     $first = [ordered]@{}
     foreach ($r in @($sorted | Where-Object { $_.Kind -eq "Windows" }) + $sorted) { if ($r.Suspect -and -not $first.Contains($r.Suspect)) { $first[$r.Suspect] = "$($r.Suspect) ($(& $ago $r.Day))" } }
+    # An FPS check is no change
+    $changes = @($rows | Where-Object { $_.Kind -ne "FPS check" }).Count
     $logFrom = if ($Got.LogSince -and [DateTime]$Got.LogSince -gt $since.AddDays(1)) { ([DateTime]$Got.LogSince).ToString("yyyy-MM-dd", $inv) } else { "" }
     $span = if ($logFrom) { "since $logFrom" } else { "in the last 30 days" }
     $level = "Neutral"
@@ -112938,8 +117099,8 @@ function Get-WhatChangedModel {
         $sub = "Find the day since when your games run worse, and start with what stands there."
     } elseif ($missing.Count -gt 0) {
         $headline = "Not everything could be read"
-        $sub = "$(if ($rows.Count) { 'Only smaller changes were found in the rest.' } else { 'Nothing was found in the rest.' }) Click Refresh to try again."
-    } elseif ($rows.Count -gt 0) {
+        $sub = "$(if ($changes) { 'Only smaller changes were found in the rest.' } else { 'Nothing was found in the rest.' }) Click Refresh to try again."
+    } elseif ($changes -gt 0) {
         $headline = "No new graphics driver and no Windows update $span"
         $sub = "Only smaller changes. If your games run worse, find the day since when, and start with what stands there."
     } else {
@@ -112965,7 +117126,7 @@ function Format-WhatChangedText {
         foreach ($d in @($Model.Days)) {
             ""
             "$($d.Title), $($d.Date)"
-            foreach ($r in $d.Rows) { "- $($r.Kind)$(if ($r.Time) { " ($($r.Time))" }): $($r.Text)" }
+            foreach ($r in $d.Rows) { "- $($r.Kind)$(if ($r.Time) { " ($($r.Time))" }): $(if ($r.Copy) { $r.Copy } else { $r.Text })" }
         }
         ""
         $Model.Notes
@@ -113015,7 +117176,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="BtnWcRefresh" Content="Refresh" Style="{StaticResource PlainButton}" Margin="0,0,8,0"/>
                 <Button x:Name="BtnWcCopy" Content="Copy list" Style="{StaticResource PlainButton}" Margin="0,0,8,0" IsEnabled="False"
-                        ToolTip="Copies this list as plain text, with the names of programs and games, without your user name."/>
+                        ToolTip="Copies this list as plain text, with the names of programs and updated games, but without your user name and the games of your FPS checks."/>
                 <Button x:Name="BtnWcClose" Content="Close" Style="{StaticResource PlainButton}" IsCancel="True"/>
             </StackPanel>
             <Button x:Name="BtnWcHistory" DockPanel.Dock="Left" Content="Open Change History" Style="{StaticResource LinkButton}" ToolTip="Everything that ZeroHook itself changed, item by item"/>
@@ -118506,6 +122667,8 @@ function Get-CameBackName {
     } elseif ($Target.Kind -in @("DLL", "VULKAN", "TASK")) {
         $leaf = $name.Substring($name.LastIndexOf('\') + 1)
         if ($leaf) { $name = $leaf }
+        # Many programs put a number, an account's ID or a GUID behind the name of their task. It tells nobody anything.
+        if ($Target.Kind -eq "TASK") { $name = $name -replace '(?i)(?<=\w)[\s_-]*(\{[0-9a-f-]{36}\}|S-1-5-21(-[0-9x]+)+|(?<=\s)([0-9a-f]{16}|\d{8,}))$', '' }
         # Every game's copy of this plugin has the same file name, so the game says which one it is
         if ($Target.App -eq "RTX DYNAMIC VIBRANCE") { $name = Get-VibranceGameName -Path "$($Target.RawObject.FullName)" }
         if ($Target.Kind -ne "TASK" -and $Target.App -and $Target.App -ne "OTHER") { $name = "$name ($($Target.App))" }
@@ -119227,8 +123390,8 @@ function Update-Dashboard {
     $Script:ScanDataVersion++
     $Script:PerAppEntriesCache = $null
     if ($Script:FirstScanMs -lt 0) { $Script:FirstScanMs = [int64]$scanSw.ElapsedMilliseconds }
-    # What is on, by name (only when something is)
-    Update-TotalNames
+    # What is on, by name (only when something is). At the start that comes once the window is ready (see the launch)
+    if (-not $Script:LaunchScanRunning) { Update-TotalNames }
     # The Steam overlay option follows this scan and the Exclusions List (see THE STEAM OVERLAY OPTION), and so do the ones of
     # DLSS 5 Vulkan Bridge and CapFrameX's Vulkan layer
     try { Update-SteamOverlayBlockBox } catch { }
@@ -121943,7 +126106,7 @@ function Show-WindowsTweaksWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows tweaks - ZeroHook"
-        Width="820" Height="900" ResizeMode="CanResize" MinWidth="620" MinHeight="480"
+        Width="900" Height="900" ResizeMode="CanResize" MinWidth="620" MinHeight="480"
         WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -121964,7 +126127,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         <DockPanel Grid.Row="1" Margin="0,0,0,12" LastChildFill="True">
             <Button x:Name="BtnWtToggleDetails" DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Content="Show all details" Margin="8,0,0,0"
                     ToolTip="Expand or collapse technical descriptions on visible tweaks"/>
-            <Grid DockPanel.Dock="Left" Width="210" VerticalAlignment="Center" Margin="0,0,10,0">
+            <Grid DockPanel.Dock="Left" Width="190" VerticalAlignment="Center" Margin="0,0,10,0">
                 <TextBox x:Name="TxtWtSearch" AutomationProperties.Name="Search tweaks" Height="30" Padding="6,0,24,0" FontSize="12" Background="#0B0B0F" VerticalContentAlignment="Center"
                          ToolTip="Filter tweaks by name, state or any word in their details (Ctrl+F)"/>
                 <TextBlock x:Name="TxtWtSearchHint" Text="Search tweaks..." FontSize="12" Foreground="#9CA3AF" IsHitTestVisible="False" VerticalAlignment="Center" Margin="15,0,24,0"/>
@@ -122018,6 +126181,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     # These take effect after signing out (or restarting File Explorer), not after a Windows restart
     $signOutKeys = @("EXPLORERPRELOAD", "TASKBARENDTASK", "STARTUPDELAY")
     $latencyKeys = @("FTH", "PACKVALUES", "SLEEPSTUDY", "MMCSS", "NICPOWER", "USBSUSPEND", "PCIEASPM", "STORAGEPOWER", "BOOTKERNELLOGGER", "VRAMBUDGET")
+    # What Windows Update may install: a group of its own, the last one
+    $updateKeys = @("WUDRIVERS", "EARLYUPDATES", "RELEASEPIN")
     $wtState = @{ Loaded = $false; Rows = [System.Collections.Generic.List[object]]::new(); Targets = @(); Selected = @(); FilterMode = "All"; AllDetails = $false; FilterBtns = [System.Collections.Generic.List[object]]::new() }
     $setWtRowExpanded = {
         param($RowMeta, [bool]$Open)
@@ -122053,6 +126218,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
                 "Applied" { ($r.IsApplied -or [bool]$r.Check.IsChecked) }
                 "Latency" { ($r.Category -eq "Latency") }
                 "Qol"     { ($r.Category -eq "Qol") }
+                "Update"  { ($r.Category -eq "Update") }
                 default   { $true }
             }
             $qOk = if (-not $q) { $true } else { ($r.SearchText.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) }
@@ -122083,7 +126249,8 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
             @{ Mode = "All";     Label = "All" },
             @{ Mode = "Applied"; Label = "Applied (0)" },
             @{ Mode = "Latency"; Label = "Latency & Power" },
-            @{ Mode = "Qol";     Label = "Windows & QoL" }
+            @{ Mode = "Qol";     Label = "Windows & QoL" },
+            @{ Mode = "Update";  Label = "Windows Update" }
         )) {
             $fb = New-Object System.Windows.Controls.Button
             $fb.Content = $fSpec.Label; $fb.Height = 28; $fb.FontSize = 12
@@ -122164,13 +126331,13 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         $wtDescM    = [System.Windows.Thickness]::new(24, 4, 0, 0)
         $wtQuiet    = $win.FindResource("QuietButton")
 
-        $orderedKeys = @(@($WindowsTweakProfiles.Keys | Where-Object { $latencyKeys -contains $_ }) + @($WindowsTweakProfiles.Keys | Where-Object { $latencyKeys -notcontains $_ }))
+        $orderedKeys = @(@($WindowsTweakProfiles.Keys | Where-Object { $latencyKeys -contains $_ }) + @($WindowsTweakProfiles.Keys | Where-Object { $latencyKeys -notcontains $_ -and $updateKeys -notcontains $_ }) + @($WindowsTweakProfiles.Keys | Where-Object { $updateKeys -contains $_ }))
         $lastGroupTag = ""
         foreach ($key in $orderedKeys) {
         $prof = $WindowsTweakProfiles[$key]
-        $catBucket = if ($latencyKeys -contains $key) { "Latency" } else { "Qol" }
+        $catBucket = if ($latencyKeys -contains $key) { "Latency" } elseif ($updateKeys -contains $key) { "Update" } else { "Qol" }
         if ($catBucket -ne $lastGroupTag) {
-            $secLbl = if ($catBucket -eq "Latency") { "Latency & power" } else { "Windows & quality of life" }
+            $secLbl = if ($catBucket -eq "Latency") { "Latency & power" } elseif ($catBucket -eq "Update") { "Windows Update" } else { "Windows & quality of life" }
             $secTb = New-CardHeading -Text $secLbl -Margin $(if ($lastGroupTag) { "0,12,0,8" } else { "0,2,0,8" })
             $secTb.Tag = "__WT_SEC__"
             [void]$panel.Children.Add($secTb)
@@ -123471,7 +127638,7 @@ function Get-PowerPlanCards {
             }
             if (-not $offered) {
                 # No comparison on this CPU was for it, or the last one took that back: it stays usable, without praise
-                $c.Points = @("! It is in use, but not confirmed on this CPU: it wasn't compared here yet, or the last full comparison had it worse in at least one figure. Compare it in your game, or go back to $(if ($Data.Before -and $Data.OwnExists) { 'your plan' } else { "Windows' Balanced" })."); $c.Numbers = @()
+                $c.Points = @("! It is in use, but not confirmed on this CPU: it wasn't compared here yet, or the last full comparison couldn't tell or had it worse in at least one figure. Compare it in your game, or go back to $(if ($Data.Before -and $Data.OwnExists) { 'your plan' } else { "Windows' Balanced" })."); $c.Numbers = @()
                 $c.Pill = @("Not confirmed here", "warn"); $c.Border = "#854D0E"; $c.Button = ""; $c.Action = ""
             }
             # Offered once "Compare in my game" was for it on this CPU
@@ -123814,9 +127981,10 @@ function Get-PowerPlanCompareMinutes {
 # compared at once, so with 95% one of them would too often look real by chance), and when it is worth it: 1%, or 3 W.
 # Short: what short tasks on any CPU do to ZeroHook's plan, by the same rule: "Better" when it is really faster with them in
 # the average or the 1% low and nowhere really slower, the 0.1% low included; "Worse", "Same", or "" when that wasn't
-# compared. ShortLine: where Lines says so. Reads nothing.
+# compared or can't be told. ShortLine: where Lines says so. Unsure: whether the ZeroHook plan is slower can't be told. Rounds:
+# how many a whole comparison has. Reads nothing.
 function Get-PowerPlanComparison {
-    param($Rows, $Plans)
+    param($Rows, $Plans, [int]$Rounds = 6)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $keys = @($Plans | ForEach-Object { [string]$_.Key })
     $byRound = @{}
@@ -123826,7 +127994,7 @@ function Get-PowerPlanComparison {
         $byRound[[int]$r.Round][[string]$r.Key] = $r
     }
     $full = @(foreach ($n in @($byRound.Keys | Sort-Object)) { $has = $byRound[$n]; if (@($keys | Where-Object { -not $has.ContainsKey($_) }).Count -eq 0) { $has } })
-    $res = [PSCustomObject]@{ Ok = $false; Rounds = $full.Count; Table = @(); Title = ""; Color = "#A1A1AA"; Lines = @(); OwnFine = $false; Short = ""; ShortLine = -1; FrameGen = $false }
+    $res = [PSCustomObject]@{ Ok = $false; Rounds = $full.Count; Table = @(); Title = ""; Color = "#A1A1AA"; Lines = @(); OwnFine = $false; Unsure = $false; Short = ""; ShortLine = -1; FrameGen = $false }
     if ($full.Count -lt 3 -or $keys.Count -lt 2) {
         $res.Title = "No result yet"
         $res.Lines = @("$(if ($full.Count -eq 0) { 'No round' } elseif ($full.Count -eq 1) { 'Only one round' } else { "Only $($full.Count) rounds" }) had every plan in $(if ($full.Count -gt 1) { 'them' } else { 'it' }). Three are needed to tell a difference from chance.")
@@ -123871,6 +128039,12 @@ function Get-PowerPlanComparison {
         if ($more -and $less) { $both += $r } elseif ($more) { $up += $r } elseif ($less) { $down += $r } else { $same += $r }
     }
     $what = { param($Row) @($(if ($Row.Changes["Fps"] -and $Row.Changes["Fps"].Real) { "average FPS $(& $pct $Row.Changes['Fps'].Diff)" }), $(if ($Row.Changes["Low1"] -and $Row.Changes["Low1"].Real) { "1% low $(& $pct $Row.Changes['Low1'].Diff)" }) | Where-Object { $_ }) -join ", " }
+    # Chance alone moves the average FPS of these by more than 3%, so one that really loses 5% could pass for the same. In a calm
+    # place it is less. The lows don't decide: in most games chance moves them more than that anywhere
+    $loose = @($same | Where-Object { $_.Changes["Fps"] -and $_.Changes["Fps"].Chance -gt 3.0 })
+    $few = ($full.Count -lt $Rounds)
+    $upTo = 0.0; foreach ($r in $loose) { $upTo = [math]::Max($upTo, $r.Changes["Fps"].Chance) }
+    $byChance = "$(if ($few) { "With only $($full.Count) rounds, chance" } else { 'Chance' }) alone moves {0} average FPS by up to $([string]::Format($inv, '{0:0}', [object[]]@([math]::Ceiling($upTo))))% here"
     $list = { param($L) $n = @(foreach ($r in $L) { & $named $r $L }); if ($n.Count -le 1) { "$($n -join '')" } else { "$($n[0..($n.Count - 2)] -join ', ') and $($n[$n.Count - 1])" } }
     $lines = [System.Collections.Generic.List[string]]::new()
     if ($up.Count -gt 0) {
@@ -123882,10 +128056,19 @@ function Get-PowerPlanComparison {
     } elseif ($both.Count -gt 0) {
         $res.Title = "Real differences in both directions"
         $res.Color = "#FBBF24"
+    } elseif ($loose.Count -gt 0) {
+        $res.Title = if ($few) { "Too few rounds to tell" } elseif ($loose.Count -lt $others.Count) { "No plan is clearly faster here" } else { "Can't tell here: the FPS change too much by themselves" }
     } else { $res.Title = "No plan is really faster in this game" }
     foreach ($r in @($up) + @($down) + @($both)) { [void]$lines.Add("$(& $big (& $named $r)): $(& $what $r). Chance alone doesn't explain that.") }
     # A real loss in the 0.1% low alone counts too, and is said at the end
     $lower = @(@($up) + @($same) | Where-Object { $_ -and (& $isReal $_ "Low01" -1) })
+    if ($loose.Count -gt 0) {
+        [void]$lines.Add($(
+            if ($loose.Count -lt $others.Count) { "$(& $big (& $list $loose)): can't tell. $($byChance -f $(if ($loose.Count -eq 1) { 'its' } else { 'their' })).$(if ($few) { ' Let a comparison run to its end.' })" }
+            else { "$($byChance -f 'the'), so a smaller difference between the plans might not show. $(if ($few) { 'Let a comparison run to its end.' } else { 'Compare again in a calmer place, where the FPS counter hardly moves while you stand still.' })" }))
+        # What follows speaks of the plans that really are the same
+        $same = @($same | Where-Object { $_ -notin $loose })
+    }
     if ($same.Count -gt 0) {
         $most = { param([string]$Field) $m = 0.0; foreach ($r in $same) { if ($r.Changes[$Field]) { $m = [math]::Max($m, [math]::Abs($r.Changes[$Field].Diff)) } }; $m }
         $within = [string]::Format($inv, "the average FPS are within {0:0.0}%, the 1% low within {1:0.0}%", [object[]]@((& $most "Fps"), (& $most "Low1")))
@@ -123904,6 +128087,8 @@ function Get-PowerPlanComparison {
             elseif ($gain.Count -gt 0 -and $loss.Count -gt 0) { "Short tasks on any CPU make some figures of the ZeroHook plan better here and others worse: $figures." }
             elseif ($res.Short -eq "Worse") { "Short tasks on any CPU make the ZeroHook plan $(if ('Fps' -in @($loss | ForEach-Object { $_.Field })) { 'slower' } else { 'less smooth' }) here: $figures." }
             else { "Short tasks on any CPU make no real difference to the ZeroHook plan here (average FPS $(& $pct $vs['Fps'].Diff), 1% low $(& $pct $vs['Low1'].Diff))$(if ($gain.Count -gt 0) { ', except for a better 0.1% low' })." }))
+        # While chance could hide a difference, there is no word about it
+        if ($res.Short -eq "Same" -and $vs["Fps"] -and $vs["Fps"].Chance -gt 3.0) { $lines.RemoveAt($res.ShortLine); $res.Short = ""; $res.ShortLine = -1 }
     }
     foreach ($r in $others) {
         $w = $r.Changes["Watt"]
@@ -123915,7 +128100,7 @@ function Get-PowerPlanComparison {
     if ($capped.Count * 2 -ge $all.Count) {
         $at = 0.0; $n = 0; foreach ($r in $capped) { if ([double]$r.CapFps -gt 0.0) { $at += [double]$r.CapFps; $n++ } }
         [void]$lines.Add("An FPS limit held your game$(if ($n -gt 0) { [string]::Format($inv, ' at about {0:0} FPS', [object[]]@($at / $n)) }), so the average can't rise on any plan. Without the limit, the comparison shows more.")
-    } elseif ($gpu.Count * 2 -ge $all.Count) {
+    } elseif ($gpu.Count * 2 -ge $all.Count -and $loose.Count -lt $others.Count) {
         $where = "Where your CPU is the limit (a busy place in the game, lower graphics settings)"
         [void]$lines.Add($(if ($same.Count -eq $others.Count) { "Your graphics card set the pace here, so a power plan can't change much. $where, it counts more." } else { "Your graphics card was busy nearly all the time here. $where, the difference can be bigger." }))
     }
@@ -123924,6 +128109,7 @@ function Get-PowerPlanComparison {
     foreach ($r in $lower) { [void]$lines.Add("$(& $big (& $named $r)) has a lower 0.1% low than Windows' Balanced ($(& $pct $r.Changes['Low01'].Diff)). Chance alone doesn't explain that.") }
     $res.Lines = $lines.ToArray()
     $res.OwnFine = ($ownRow.Count -eq 1 -and -not $ownLoss)
+    $res.Unsure = [bool]@($loose | Where-Object { $_.Key -eq "ZeroHook" -and $_ -notin $lower }).Count
     return $res
 }
 
@@ -123962,6 +128148,7 @@ function Get-PowerPlanResultLines {
         $advice = if ($n -eq $r.ShortLine) { Get-PowerPlanShortAdvice -Short $r.Short -On $Data.Pc.ShortTasks -InUse ($Data.Choice -eq "ZeroHook") -Offered $Data.Offer.ZeroHook -Whole $Compared.Whole } else { "" }
         "$($r.Lines[$n]) $advice".TrimEnd()
     }
+    if ($r.Unsure -and $Data.Offer.Test -and -not $Data.Offer.ZeroHook) { "Until a comparison can tell, ZeroHook doesn't offer its own plan on this CPU." }
 }
 
 # The result's figures as texts, one row per plan: Name, then for each column its value and the change against Balanced
@@ -124079,6 +128266,7 @@ $Script:PowerPlanCompareWork = {
         param([long]$Until)
         while ([System.Diagnostics.Stopwatch]::GetTimestamp() -lt $Until) {
             if ($Sync.Cancel) { return "stopped" }
+            if ($C::Refused) { return "refused" }
             if (& $gameInFront) { $st.AwaySince = 0L }
             else {
                 $now = [System.Diagnostics.Stopwatch]::GetTimestamp()
@@ -124167,6 +128355,7 @@ function Get-PowerPlanCompareEndText {
         "" { return $(if ($Back) { "" } else { $plan }) }
         "stopped" { return "Stopped. $plan" }
         "away" { return "Ended, because $(if ($Program) { $Program } else { 'the game' }) wasn't in front for more than 3 seconds. Stay in the game until the falling tone. $plan" }
+        "refused" { $no = Get-RecordingRefusedText; return "Ended: $($no.Short). $($no.More) $plan" }
         "switched" { return "Ended, because another program switched the power plan or Windows' power mode. Some tools do that while a game runs, such as Process Lasso, HYDRA or SteamVR: close it and compare again. $plan" }
     }
     return "Ended early: $($Ended.TrimEnd('.')). $plan"
@@ -124342,7 +128531,7 @@ function Start-PowerPlanCompare {
     $s = $Script:PowerPlanCompareSetup
     $names = @(foreach ($p in $plans) { switch ($p.Key) { "Yours" { "your plan" } "ZeroHook" { "the ZeroHook plan" } "Short" { "the same one with short tasks on any CPU" } default { $p.Name } } })
     $go = Show-ZeroHookMessage -Title "Power plan" -Kind Question -Heading "Compare $($plans.Count) power plans in your game?" `
-        -Text "ZeroHook switches between $($names[0..($names.Count - 2)] -join ', ') and $($names[$names.Count - 1]), $($s.Rounds) times each, and records $($s.Seconds) seconds with every one. That takes about $(Get-PowerPlanCompareMinutes -Plans $plans.Count) minutes.$(if (@($plans | Where-Object { $_.Key -eq 'Short' }).Count -gt 0) { " Short tasks take only a moment, and Windows chooses which CPU cores get them, often the fastest first. On any CPU, some games get faster and others less smooth." })`n`nBefore you start:`n- Open the game and go to a place where nothing changes.`n- Switch off the FPS limit if you can, the driver's too: at a limit, the FPS are the same on every plan.`n- Close tools that switch the power plan themselves, such as Process Lasso, HYDRA or SteamVR.`n`nThen you have $($s.Countdown) seconds to switch to the game. Leave mouse and keyboard alone from the rising tone to the falling one. Switching to another window ends it. Your plan comes back at the end, also when you stop it." `
+        -Text "ZeroHook switches between $($names[0..($names.Count - 2)] -join ', ') and $($names[$names.Count - 1]), $($s.Rounds) times each, and records $($s.Seconds) seconds with every one. That takes about $(Get-PowerPlanCompareMinutes -Plans $plans.Count) minutes.$(if (@($plans | Where-Object { $_.Key -eq 'Short' }).Count -gt 0) { " Short tasks take only a moment, and Windows chooses which CPU cores get them, often the fastest first. On any CPU, some games get faster and others less smooth." })`n`nBefore you start:`n- Open the game and go to a place where nothing changes: the FPS counter should hardly move.`n- Switch off the FPS limit if you can, the driver's too: at a limit, the FPS are the same on every plan.`n- Close tools that switch the power plan themselves, such as Process Lasso, HYDRA or SteamVR.`n`nThen you have $($s.Countdown) seconds to switch to the game. Leave mouse and keyboard alone from the rising tone to the falling one. Switching to another window ends it. Your plan comes back at the end, also when you stop it." `
         -OkText "Start" -CancelText "Cancel"
     if (-not $go) { Set-PowerPlanCompareState; return }
     Initialize-DpcCues
@@ -124471,13 +128660,13 @@ function Complete-PowerPlanCompare {
     if (-not $byUser) { Invoke-DpcCue -Cue $(if ($Ended) { "No" } else { "End" }) -Now }
     $back = (-not $c.PlanBefore -or "$([ZeroHook.PowerPlanNative]::Active())" -ieq $c.PlanBefore)
     $endText = Get-PowerPlanCompareEndText -Ended $Ended -Program $c.Program -Back $back
-    $result = Get-PowerPlanComparison -Rows $Rows -Plans $c.Plans
+    $result = Get-PowerPlanComparison -Rows $Rows -Plans $c.Plans -Rounds ([int]$Script:PowerPlanCompareSetup.Rounds)
     if ($result.Ok) { $Script:PowerPlanCompared = [PSCustomObject]@{ Result = $result; Whole = (-not $Ended); Program = $c.Program; At = [DateTime]::Now; Seconds = [int]$Script:PowerPlanCompareSetup.Seconds; Pc = (Get-PowerPlanPcText -Pc $ui.Data.Pc) } }
     # A CPU ZeroHook's plan wasn't tried on: a whole comparison without a real loss lets the window offer it on this PC
     if ($result.Ok -and -not $Ended -and $result.OwnFine -and $ui.Data.Offer.Test -and $ui.Data.Pc.Cpu) {
         try { Set-PowerPlanNotes -Values @{ ComparedCpu = $ui.Data.Pc.Cpu } } catch { Write-DiagnosticSkip -Source "POWERPLAN" -Context "Note the CPU the plans were compared on" -Target "HKLM\SOFTWARE\ZeroHook\PowerPlan" -ErrorRecord $_ }
-    } elseif ($result.Ok -and -not $Ended -and -not $result.OwnFine -and $ui.Data.Offer.Test -and @($c.Plans | Where-Object { $_.Key -eq "ZeroHook" }).Count -gt 0) {
-        # A whole one with a real loss takes back what an earlier one allowed
+    } elseif ($result.Ok -and -not $Ended -and -not $result.OwnFine -and -not $result.Unsure -and $ui.Data.Offer.Test -and @($c.Plans | Where-Object { $_.Key -eq "ZeroHook" }).Count -gt 0) {
+        # A whole one with a real loss takes back what an earlier one allowed. One that can't tell does neither
         try { Set-PowerPlanNotes -Remove @("ComparedCpu") } catch { Write-DiagnosticSkip -Source "POWERPLAN" -Context "Take back the note about the compared CPU" -Target "HKLM\SOFTWARE\ZeroHook\PowerPlan" -ErrorRecord $_ }
     }
     # The same for short tasks on any CPU: the plan's card offers that from now on
@@ -127879,7 +132068,7 @@ function Show-DefenderProcessExclusionWindow {
         [string]$ExePath,
         [switch]$LogToHookBox
     )
-    $normExe = Normalize-DefenderPath $ExePath
+    $normExe = Normalize-DefenderPath (Resolve-XboxGamePath $ExePath)
     if ([string]::IsNullOrWhiteSpace($normExe)) {
         Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Defender Exclude dialog not opened for $ProcessName | Windows gave no path for it"
         [void](Show-ZeroHookMessage -Title "Defender Exclusions" -Kind Warning -Heading "Windows didn't say where this game's .exe is" `
@@ -128125,10 +132314,11 @@ function Show-DefenderRunningGamePicker {
             if ($p.Id -eq $PID -or $p.MainWindowHandle -eq 0 -or ($p.ProcessName -in $IgnoredForegroundProcesses)) { continue }
             $winCount++
             $pPath = ""
-            try { $pPath = Normalize-DefenderPath ([string]$p.Path) } catch {}
+            # Defender goes by the real place of a program: an Xbox app game's path through WindowsApps can't be excluded
+            try { $pPath = Normalize-DefenderPath (Resolve-XboxGamePath ([string]$p.Path)) } catch {}
             # .NET gives no path for a game that anti-cheat protects; Windows still names its file
             if ([string]::IsNullOrWhiteSpace($pPath)) {
-                try { Ensure-DpcBenchNative; $pPath = Normalize-DefenderPath ([string][ZeroHook.DpcBench.ZhFrameCapture]::GetProgramPath($p.Id)) } catch {}
+                try { Ensure-DpcBenchNative; $pPath = Normalize-DefenderPath (Resolve-XboxGamePath ([string][ZeroHook.DpcBench.ZhFrameCapture]::GetProgramPath($p.Id))) } catch {}
             }
             if ([string]::IsNullOrWhiteSpace($pPath)) { $noPath++; [void]$notListed.Add("$($p.ProcessName) (Windows gave no path)"); continue }
             if (-not (Test-DefenderExclusionPathAllowed -Path $pPath -IsFile).Allowed) { [void]$notListed.Add("$($p.ProcessName) (can't be excluded)"); continue }
@@ -128905,9 +133095,10 @@ function Get-GameCheckWork {
 # What the window says about it. Look: what is worth a look, one row each. Rows: the rest, quiet. Checked: what was read and has
 # nothing to say. Failed: what couldn't be read. Tile: the view of the game's tile (Get-DefenderGameView), $null while Defender is
 # read, "unavailable" when it doesn't answer on this PC, or "failed". DefenderNow: why Defender checks nothing right now (Get-
-# GameCheckDefenderNow). Allowed: the game's RTX Dynamic Vibrance files, and whether the Exclusions List allows each.
+# GameCheckDefenderNow). Allowed: the game's RTX Dynamic Vibrance files, and whether the Exclusions List allows each. Crashes:
+# Get-GameCheckCrashWork's, $null until they are read.
 function Get-GameCheckView {
-    param($Facts, [string]$Store = "", $Tile = $null, [string]$DefenderNow = "", [bool]$TwoCcds, [hashtable]$Allowed = @{})
+    param($Facts, [string]$Store = "", $Tile = $null, [string]$DefenderNow = "", [bool]$TwoCcds, [hashtable]$Allowed = @{}, $Crashes = $null)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $look = [System.Collections.Generic.List[object]]::new()
     $rows = [System.Collections.Generic.List[object]]::new()
@@ -128935,6 +133126,16 @@ function Get-GameCheckView {
     } elseif (@($Facts.Fth).Count) {
         & $addLook "fth" "E7BA" "Fault Tolerant Heap (FTH)" "Active" "Windows turned it on for $(& $fileNames $Facts.Fth) after past crashes. Its extra memory checks can cut FPS and cause stutters. Once the crashes are fixed, clear it with Clear FTH list in Windows Errors." "tab:errors" "Open Windows Errors"
     } elseif ($Facts.FthKnown -and $failed -notcontains "Windows' Fault Tolerant Heap list") { $fine.Add("Windows' Fault Tolerant Heap list") }
+
+    # Three or more are worth a look. That there were none isn't said: Windows can miss them while its error reporting is off
+    $noted = if ($Crashes) { [int]$Crashes.Crashes + [int]$Crashes.Freezes } else { 0 }
+    if ($noted) {
+        $sorts = @(if ($Crashes.Crashes) { "$($Crashes.Crashes) crash$(if ($Crashes.Crashes -ne 1) { 'es' })" }; if ($Crashes.Freezes) { "$($Crashes.Freezes) freeze$(if ($Crashes.Freezes -ne 1) { 's' })" })
+        $about = if (-not $Crashes.Freezes) { "Crashes" } elseif (-not $Crashes.Crashes) { "Freezes" } else { "Crashes and freezes" }
+        $told = "Windows noted $($sorts -join ' and ') of $(& $fileNames $Crashes.Paths)$(if ($noted -gt 1) { ', the last one' }) $(Format-RelativeTime $Crashes.Last). Windows Errors shows what is known about $(if ($noted -gt 1) { 'them' } else { 'it' })."
+        if ($noted -ge 3) { & $addLook "crashes" "E7BA" $about "$noted in $($Crashes.Days) days" $told "tab:errors" "Open Windows Errors" }
+        else { & $addRow $about "$noted in $($Crashes.Days) days" $told "" "tab:errors" "Open Windows Errors" }
+    }
 
     # An old Windows to run as is worth a look. The others are a matter of taste, and HIGHDPIAWARE alone, which most games have, says nothing.
     $oldNames = @{ WIN95 = "Windows 95"; WIN98 = "Windows 98"; WINXP = "Windows XP"; VISTA = "Windows Vista"; WIN7 = "Windows 7"; WIN8 = "Windows 8" }
@@ -128974,6 +133175,14 @@ function Get-GameCheckView {
             # How these settings name a Store app isn't known for sure: an Xbox app game without an entry may have one all the same
             elseif ($Store -ne "Xbox") { & $addRow "Graphics chip" "Windows decides" "Nothing is chosen for it. The FPS & Latency Check says when a game ran on the built-in graphics." }
         }
+    }
+
+    # Windows 11's switch for one game, only when it is off. Its last four bits say so: 0 and 256 are both off
+    $noFlip = @(foreach ($g in @($Facts.Graphics)) { if ($g -and "$($g.Text)" -match '(?i)(?:^|;)\s*SwapEffectUpgradeEnable=(\d{1,10})(?:;|$)' -and ([long]$Matches[1] -band 15) -eq 0) { [string]$g.Path } })
+    if ($noFlip.Count) {
+        # A Store app's entry has no path
+        $flipExes = @($noFlip | Where-Object { $_ -match '\\' })
+        & $addRow "Windowed games" "Optimizations off" "Windows' optimizations for windowed games are switched off for $(if ($flipExes.Count) { & $fileNames $flipExes } else { 'it' }). A DirectX 10 or 11 game in a window or borderless can then have more delay." "" "graphicssettings" "Open Windows' graphics settings"
     }
 
     if ($failed -notcontains "Windows' Game Mode list") {
@@ -129085,11 +133294,11 @@ function Show-GameCheckRows {
             elseif ($f.DriveThere) { "This game's folder no longer exists. If you moved or removed the game, click Rescan Games on Defender Exclusions." }
             else { "$($St.Folder.Substring(0, 2).ToUpperInvariant()) isn't connected, so this game's folder can't be found." }
     } elseif ($f) {
-        $view = Get-GameCheckView -Facts $f -Store $St.Store -Tile (Get-GameCheckTile $St) -DefenderNow (Get-GameCheckDefenderNow $St.State) -TwoCcds $St.TwoCcds -Allowed $St.Allowed
+        $view = Get-GameCheckView -Facts $f -Store $St.Store -Tile (Get-GameCheckTile $St) -DefenderNow (Get-GameCheckDefenderNow $St.State) -TwoCcds $St.TwoCcds -Allowed $St.Allowed -Crashes $St.Crashes
         $n = $view.Look.Count
         if ($n) { $kind = "look"; $title = if ($n -eq 1) { "1 thing worth a look" } else { "$n things worth a look" } }
         elseif ($view.Failed.Count) { $icon = "E946"; $title = "Nothing found, but not everything could be read" }
-        else { $icon = "E73E"; $kind = "good"; $title = "Nothing to do"; $text = "ZeroHook found nothing set for this game that can slow it down." }
+        else { $icon = "E73E"; $kind = "good"; $title = "Nothing to do"; $text = if (@($view.Rows | Where-Object { $_.Name -eq "Windowed games" }).Count) { "" } else { "ZeroHook found nothing set for this game that can slow it down." } }
     }
     $St.Panel.Children.Clear()
     $top = New-HookCard -Edge $(if ($kind -eq "look") { "look" } else { "" })
@@ -129152,6 +133361,56 @@ function Show-GameCheckRows {
     if ($view -and $null -ne $St.State) { Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "What is set for one game | worth a look: $(if ($view.Look.Count) { @($view.Look | ForEach-Object { $_.Key }) -join ', ' } else { 'nothing' }) | couldn't be read: $(if ($view.Failed.Count) { $view.Failed -join ', ' } else { 'nothing' })" }
 }
 
+# What crashed or froze in the game's folder in the last days, as Windows noted it (Application log, events 1000 and 1002), for a
+# background job of its own: a slow event log keeps nothing else of the window waiting. Folders: the game's, and the one a link
+# leads to. The others as in Get-GameCheckWork.
+function Get-GameCheckCrashWork {
+    return {
+        param([string[]]$Folders, [string]$Package, [string]$NotGames, [string[]]$NotFolders, [int]$Days)
+        $same = [System.StringComparison]::OrdinalIgnoreCase
+        $pack = @(if ($Package) { $Package -split '_' })
+        $res = [PSCustomObject]@{ Days = $Days; Crashes = 0; Freezes = 0; Paths = @(); Last = $null }
+        $since = [DateTime]::UtcNow.AddDays(-$Days).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [System.Globalization.CultureInfo]::InvariantCulture)
+        $query = [xml]"<QueryList><Query Id=`"0`" Path=`"Application`"><Select Path=`"Application`">*[System[((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Application Hang'] and EventID=1002)) and TimeCreated[@SystemTime&gt;='$since']]]</Select></Query></QueryList>"
+        $events = @(try { Get-WinEvent -FilterXml $query -MaxEvents 3000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatching') { throw } })
+        foreach ($e in $events) {
+            try {
+                $crash = ($e.Id -eq 1000)
+                $at = if ($crash) { 10 } else { 5 }
+                if ($e.Properties.Count -le $at) { continue }
+                # Windows was putting a Store app to sleep, which is no freeze
+                if (-not $crash -and $e.Properties.Count -gt 9 -and "$($e.Properties[9].Value)" -ieq "Quiesce") { continue }
+                $exe = "$($e.Properties[$at].Value)"
+                if ($exe -notmatch '^[A-Za-z]:\\') { continue }
+                $root = @($Folders | Where-Object { $_ -and $exe.StartsWith("$($_.TrimEnd('\'))\", $same) })[0]
+                $mine = [bool]$root
+                if (-not $mine -and $pack.Count -ge 2 -and $exe -match '(?i)\\WindowsApps\\([^\\]+)\\') { $p = $Matches[1] -split '_'; $mine = ($p[0] -ieq $pack[0] -and $p[-1] -ieq $pack[-1]) }
+                if (-not $mine -or [System.IO.Path]::GetFileName($exe) -match $NotGames) { continue }
+                if ($root -and @($exe.Substring($root.TrimEnd('\').Length + 1).Split('\') | Select-Object -SkipLast 1 | Where-Object { $NotFolders -contains $_ }).Count) { continue }
+                if ($crash) { $res.Crashes++ } else { $res.Freezes++ }
+                if ($res.Paths -notcontains $exe) { $res.Paths += $exe }
+                if (-not $res.Last -or $e.TimeCreated -gt $res.Last) { $res.Last = $e.TimeCreated }
+            } catch { } finally { if ($e -is [System.IDisposable]) { $e.Dispose() } }
+        }
+        return $res
+    }
+}
+
+# Reads them once for each window. The rows are drawn again only when there were some. When Windows doesn't answer, nothing is said.
+function Start-GameCheckCrashRead {
+    param($St)
+    if (-not $St -or $St.Crashes -or -not $St.Facts -or -not $St.Facts.There) { return }
+    # 7 days: what Windows Errors shows when it is opened
+    Start-UiAsyncJob -Slot "GameCheckCrashes" -State $St -Work (Get-GameCheckCrashWork) -ArgumentList @([string[]]@($St.Folder, $St.Facts.Real | Where-Object { $_ }), [string]$St.Package, "$Script:DefenderExcludedExeSkipPattern", [string[]]@($Script:DefenderSkippedSubfolders | Where-Object { $_ }), 7) -OnComplete {
+        param($Found, $St)
+        $St.Crashes = @($Found)[0]
+        if ($St.Crashes -and ($St.Crashes.Crashes + $St.Crashes.Freezes) -and $St.Win -and $St.Win.IsLoaded) { Show-GameCheckRows $St }
+    } -OnError {
+        param($Text, $St)
+        Write-DiagnosticLog -Level "INFO" -Source "DEFENDER" -Message "Whether one game crashed couldn't be read: $Text"
+    }
+}
+
 # Reads everything in the background, the first time and again when the window is in front after Windows' own settings
 function Start-GameCheckRead {
     param($St)
@@ -129175,6 +133434,7 @@ function Start-GameCheckRead {
             foreach ($plugin in $St.Facts.Plugins) { $St.Allowed["$($plugin.Path)"] = [bool]$keys.Contains((Get-ExclusionKey "DLL|$($plugin.Path)")) }
         }
         Show-GameCheckRows $St
+        Start-GameCheckCrashRead $St
     } -OnError {
         param($Text, $St)
         Write-DiagnosticLog -Level "WARN" -Source "DEFENDER" -Message "What is set for one game couldn't be read: $Text"
@@ -129295,7 +133555,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
         View = $View; State = $(if ($ds -and -not $ds.Available) { "unavailable" } else { $ds })
         # The CPUs that Windows' Game Mode list names: AMD's driver parks one of their two CCDs only in Game Mode
         TwoCcds = [bool]((Get-CpuNameText) -match '(?i)Ryzen\s+9\s+(?:7900X3D|7950X3D|9900X|9950X|7945HX3D|9850HX3D|9955HX3D)')
-        Allowed = @{}; Facts = $null; Error = $false; Asked = $false; Away = $false; Go = ""
+        Allowed = @{}; Facts = $null; Crashes = $null; Error = $false; Asked = $false; Away = $false; Go = ""
     }
     $Script:GameCheck = $st
     Show-GameCheckRows $st
@@ -129310,7 +133570,7 @@ $(if ($Script:SharedThemeReady) { "" } else { $ThemeResources })
     if ($FromHooks) { $win.FindName("BtnGcHooks").Visibility = [System.Windows.Visibility]::Collapsed }
     $win.FindName("BtnGcHooks").Add_Click({ param($s) Invoke-GameCheckLink -Key "$($s.Tag)" })
     $win.FindName("BtnGcClose").Add_Click({ if ($Script:GameCheck) { $Script:GameCheck.Win.Close() } })
-    $win.Add_Closed({ foreach ($slot in "GameCheck", "GameCheckDefender", "GameCheckIcon") { try { Cancel-UiAsyncSlot -Slot $slot } catch { } } })
+    $win.Add_Closed({ foreach ($slot in "GameCheck", "GameCheckDefender", "GameCheckCrashes", "GameCheckIcon") { try { Cancel-UiAsyncSlot -Slot $slot } catch { } } })
     [void]$win.ShowDialog()
     $Script:GameCheck = $null
     # A place in ZeroHook was clicked: it opens when this action is over, so that it is an action of its own in the log
@@ -135288,7 +139548,9 @@ function Update-BlockerLayout {
     $running = ($mode -eq "Roomy" -or ($mode -eq "Low" -and $Width -ge 1420))
     # Narrow: the big number and the two buttons take less, so that the numbers beside them stay on one line
     $slim = ($Width -lt 1120)
-    $now = "$mode|$graphics|$words|$running|$slim"
+    # Beside the tools, the row above the options has room for its fifth button (FPS Cost, which is among the tools too) only from here on
+    $five = ($mode -ne "Roomy" -or $Width -ge 1120)
+    $now = "$mode|$graphics|$words|$running|$slim|$five"
     if ($Script:BlockerLayoutNow -eq $now) { return }
     $Script:BlockerLayoutNow = $now
     # Narrow: a shorter sentence about Auto-Run, so that its links stay beside it
@@ -135342,7 +139604,7 @@ function Update-BlockerLayout {
     $PnlToolRows.Columns = if ($roomy) { 1 } else { 4 }
     $BtnRunningSmall.Visibility = if ($running) { $hide } else { $show }
     $BtnOverlaySmall.Visibility = $BtnRunningSmall.Visibility
-    if ($BtnHomeFpsCost) { $BtnHomeFpsCost.Visibility = if (-not $roomy -or -not $slim) { $show } else { $hide } }
+    if ($BtnHomeFpsCost) { $BtnHomeFpsCost.Visibility = if ($five) { $show } else { $hide } }
 }
 
 # The tabs' names in one row in a small window too
@@ -135744,12 +140006,8 @@ if ($ShowAllApps) {
     }
     Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "-ShowAllApps: showing the options, quick selects and keep-window groups of programs this PC may not have."
 }
-Update-GameLaunchersButton
-Update-WindowsTweaksButton
-Update-SecurityFeaturesButton
-Update-PowerPlanButton
-Update-RgbProtectorButton
-Update-GameModeButton
+# The states of the other tools come with the first scan (Update-Dashboard) or right after it (Start-LaunchIdleWork), so that
+# the window opens sooner
 Update-OcGpuToolsButton
 $BtnQuickFilter.Add_Click({ Invoke-UiAction "Reset view" { Invoke-ResetLogAndFilters } })
 
@@ -136477,8 +140735,8 @@ function Start-IdleLauncherAuditCheck {
     $Script:IdleLauncherAuditTimer.Start()
 }
 
-# Game Mode's state goes to the log once per session, a few seconds after launch when the window is idle, so it
-# doesn't make launch slower. Also trims the diagnostic log once on idle instead of synchronously during startup.
+# The options and Game Mode's state go to the log once per session, a few seconds after launch when the window is idle, so
+# they don't make launch slower. Also trims the diagnostic log once on idle instead of synchronously during startup.
 function Start-IdleGameModeLog {
     $Script:IdleGameModeTimer = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
     $Script:IdleGameModeTimer.Interval = [TimeSpan]::FromSeconds(3)
@@ -136491,6 +140749,7 @@ function Start-IdleGameModeLog {
             Clear-ZeroHookUpdateLeftovers -CurrentExe $(if ($hi.IsPortableExe) { $hi.ExePath } else { "" })
         } catch {}
         try { Trim-DiagnosticLogFile -Path $DiagLogFile } catch {}
+        try { Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Options: $(Get-OptionsSnapshotText)" } catch {}
         try {
             $gmSw = [System.Diagnostics.Stopwatch]::StartNew()
             $gmText = Get-GameModeStateText
@@ -136708,6 +140967,11 @@ function Start-LaunchIdleWork {
         }
     } catch { }
     try { Start-IdleTabPrepare } catch { }
+    # The states of the tools that the scan doesn't know
+    try { Update-SecurityFeaturesButton } catch { }
+    try { Update-PowerPlanButton } catch { }
+    try { Update-RgbProtectorButton } catch { }
+    try { Update-GameModeButton } catch { }
     try { Update-ToolStates } catch { }
 }
 
@@ -137144,13 +141408,13 @@ $Window.Add_ContentRendered({
     $Script:LaunchScanRunning = $true
     $Script:StartupNoticesPending = $true
     $Script:LaunchUpdateLogHold = $true
+    try { Start-OverlaySearchAhead } catch { }
     try { Start-LaunchPrewarm } catch { }
     # Kick off the startup update check immediately in parallel with prewarm + scan; completion waits until notices finish.
     try { Invoke-StartupUpdateCheck } catch { }
     try {
         if ($StartMenuShortcutPath) { $ChkStartMenu.IsChecked = [System.IO.File]::Exists($StartMenuShortcutPath) }
     } catch { Write-DiagnosticSkip -Source "TASKBAR" -Context "Check Start menu shortcut" -Target $StartMenuShortcutPath -ErrorRecord $_ }
-    try { Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Options: $(Get-OptionsSnapshotText)" } catch {}
     $firstLaunch = $false
     try {
         # Put right before the scan, so it sees them as they are now. A whole scan builds the activity log anew, so their
@@ -137264,6 +141528,8 @@ $Window.Add_ContentRendered({
         }
         Start-TaskbarIdentity
         $Script:LaunchScanRunning = $false
+        # What is still on, by name. Finding out takes a moment, so a click comes first
+        [void][System.Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Action]{ if (-not $Script:WindowClosed) { Update-TotalNames } }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
         # A click since the scan's bar went was still told to wait
         if ($Script:OnDashWaitOver) { try { & $Script:OnDashWaitOver } catch { } }
         try { Show-LogWriteProblem } catch { }

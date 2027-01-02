@@ -185,6 +185,15 @@ namespace ZeroHook
         {
             OwnProgram.Hold();
             HardenProcessEnvironment();
+            if (args != null && args.Length == 1 && args[0] == FreeSyncAsk.Switch) return FreeSyncAsk.Answer();
+            DisplayRefreshNative.AskFreeSyncOutside = FreeSyncAsk.Ask;
+            return Run(args);
+        }
+
+        // Apart from Main, so that the short run above doesn't have to load PowerShell and WPF first
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int Run(string[] args)
+        {
             Dictionary<string, object> parsedArgs = ParseArguments(args);
             bool headless = IsHeadlessArgs(parsedArgs);
             string logDataDir = null;
@@ -681,6 +690,89 @@ namespace ZeroHook
         }
     }
 
+    // AMD's library is asked in a process of its own (see DisplayRefreshNative.AskFreeSyncOutside): this program, started once more
+    // with one switch, hidden, and gone after a moment. How it ends is the answer.
+    internal static class FreeSyncAsk
+    {
+        internal const string Switch = "-AskFreeSync";
+
+        [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint SetErrorMode(uint mode);
+
+        [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+        // Starts that process and returns its exit code. 0: it couldn't be started, 258: it had no answer in time.
+        internal static uint Ask()
+        {
+            try
+            {
+                // It runs as administrator, so no other program may have a hand in it. Best is Auto-Run's copy of this very program, because
+                // only administrators can change anything in its folder. Otherwise the file this process runs from
+                string copy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ZeroHook\\ZeroHook.exe");
+                System.Diagnostics.Process asked = null;
+                if (SecNative.TestPathAdminOwnedOnly(Path.GetDirectoryName(copy)) && SecNative.TestPathAdminOwnedOnly(copy)) asked = Start(copy, IsSameProgram);
+                if (asked == null) asked = Start(typeof(FreeSyncAsk).Assembly.Location, OwnProgram.IsRunningImage);
+                if (asked == null) return 0u;
+                using (asked)
+                {
+                    if (asked.WaitForExit(8000)) return unchecked((uint)asked.ExitCode);
+                    try { asked.Kill(); } catch { }
+                    return 258u;
+                }
+            }
+            catch { return 0u; }
+        }
+
+        private static bool IsSameProgram(FileStream file)
+        {
+            if (file.Length != OwnProgram.Length) return false;
+            using (var sha = System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "") == OwnProgram.Sha256;
+        }
+
+        // What lies at the path can be another file by now, and a folder on the way to it can be a link that leads elsewhere a moment later. So the
+        // file is held open until the process is there: until then nobody can put another one in its place or move a folder above it. And it is
+        // started by its own path, which Windows names without any link. null: it isn't the right one, or it couldn't be started
+        private static System.Diagnostics.Process Start(string path, Predicate<FileStream> isRight)
+        {
+            try
+            {
+                using (var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    string own = isRight(held) ? SecNative.GetFinalPathClean(held.SafeFileHandle) : "";
+                    // .NET reads a settings file that lies beside a program, and that can name code to load
+                    if (own.Length == 0 || File.Exists(own + ".config")) return null;
+                    var how = new System.Diagnostics.ProcessStartInfo(own, Switch);
+                    how.UseShellExecute = false;
+                    how.CreateNoWindow = true;
+                    how.WorkingDirectory = Environment.SystemDirectory;
+                    return System.Diagnostics.Process.Start(how);
+                }
+            }
+            catch { return null; }
+        }
+
+        // In that process
+        internal static int Answer()
+        {
+            SetErrorMode(0x8003u); // when AMD's library ends this process, Windows doesn't list it as a crash of ZeroHook
+            uint answer = 258u;
+            var ask = new System.Threading.Thread(delegate() { try { answer = DisplayRefreshNative.AnswerFreeSync(); } catch { answer = 1u; } });
+            ask.IsBackground = true;
+            ask.Start();
+            ask.Join(7000);
+            // At once: while it is unloaded, AMD's library could still end the process with a code of its own
+            TerminateProcess(GetCurrentProcess(), answer);
+            return 1;
+        }
+    }
+
     // The exe this process was started from, held open from its first moment. Windows lets any program rename a running exe
     // and put another file in its place, so what lies at the path later proves nothing. The script copies and compares this
     // file: Auto-Run starts the copy as SYSTEM. The updater can still move the exe away, and nobody can write to it.
@@ -716,7 +808,7 @@ namespace ZeroHook
 
         // Whether this process runs from the very file that is open. Windows compares the files themselves. Their names prove
         // nothing: a program started by its short name, or again after its folder was renamed, still has the other name in memory.
-        private static bool IsRunningImage(FileStream file)
+        internal static bool IsRunningImage(FileStream file)
         {
             IntPtr map = CreateFileMappingW(file.SafeFileHandle, IntPtr.Zero, 2u, 0u, 0u, null); // PAGE_READONLY
             if (map == IntPtr.Zero) return false;

@@ -39,6 +39,7 @@ $refs = @(
     (Join-Path $fxDir "mscorlib.dll"),
     (Join-Path $fxDir "System.dll"),
     (Join-Path $fxDir "System.Core.dll"),
+    (Join-Path $fxDir "System.ServiceProcess.dll"),
     # Needed by legacy .NET 4.x csc.exe fallback (CS0012 IQueryAmbient); Roslyn elides it when unused
     (Join-Path $fxDir "System.Xaml.dll"),
     (Join-Path $wpfDir "PresentationFramework.dll"),

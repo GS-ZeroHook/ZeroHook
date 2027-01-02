@@ -93,6 +93,40 @@ namespace ZeroHook {
                 return path;
             }
         }
+
+        // Where a file of an Xbox app game really is. Windows runs such a game from its package's folder in Program Files\WindowsApps, and that
+        // folder is only a link to the game's own one (XboxGames\<game>\Content). Any other path comes back as it is, also that of a Store app
+        // that really lies there. No other folder of that name counts: into this one, nobody but Windows can put a link. What a package's
+        // folder leads to is kept for 30 seconds, because a watch asks for every file of the game every 2 seconds. A game on another drive has
+        // two links in a row (to <drive>\WindowsApps\<package>, and from there to its own folder); Windows starts it from Program Files all the same.
+        static string packages = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) + @"\WindowsApps\";
+        static readonly System.Collections.Generic.Dictionary<string, string> gameFolders = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static int gameFoldersSince;
+        public static string GameFile(string path) {
+            if (path == null) return null;
+            string file = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path.Substring(4) : path;
+            int end = file.StartsWith(packages, StringComparison.OrdinalIgnoreCase) ? file.IndexOf('\\', packages.Length) : -1;
+            // Only a plain name of a package: a program can write anything into its own list of files
+            if (end <= packages.Length || file[end - 1] == '.' || file.IndexOf('/', packages.Length, end - packages.Length) >= 0) return path;
+            string package = file.Substring(0, end), folder;
+            lock (gameFolders) {
+                if (unchecked((uint)(Environment.TickCount - gameFoldersSince)) >= 30000u) { gameFolders.Clear(); gameFoldersSince = Environment.TickCount; }
+                gameFolders.TryGetValue(package, out folder);
+            }
+            if (folder == null) {
+                folder = "";
+                try {
+                    if ((File.GetAttributes(package) & FileAttributes.ReparsePoint) != 0) {
+                        folder = ResolveFinalPath(package).TrimEnd('\\');
+                        // It couldn't be followed right now: asked again the next time
+                        if (folder.Equals(package, StringComparison.OrdinalIgnoreCase)) return path;
+                        if (folder.Length < 4 || folder[1] != ':' || (folder + "\\").IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0) folder = "";
+                    }
+                } catch { return path; }
+                lock (gameFolders) gameFolders[package] = folder;
+            }
+            return folder.Length == 0 ? path : folder + file.Substring(end);
+        }
     }
 }
 
@@ -961,6 +995,7 @@ namespace ZeroHook
         public int MinHz;               // the lowest refresh rate that variable refresh reaches there, while it's on; 0: not clear
         public bool StateUnknown;       // whether it's on isn't known: not readable, or several monitors that say different things
         public bool NotAsked;           // two AMD chips with drivers from different releases: AMD's library isn't asked then
+        public string AskNote = "";     // for the log: how the process ended that asked AMD's library, when it gave no answer
     }
 
     public sealed class ProblemDeviceInfo
@@ -3997,7 +4032,8 @@ namespace ZeroHook
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void AdlxReleaseObj(IntPtr pObj)
         {
-            if (_amdFaulted || !IsPlausiblePtr(pObj)) return;
+            // A process that only asks is gone right after its answer (_endsAtOnce). The library could end it in here before it has given one
+            if (_amdFaulted || _endsAtOnce || !IsPlausiblePtr(pObj)) return;
             try
             {
                 AdlxReleaseDel rel = GetVtblFn<AdlxReleaseDel>(pObj, 1);
@@ -4211,7 +4247,8 @@ namespace ZeroHook
                 _amdFaulted = true;
             }
 
-            if (!faulted && !_amdFaulted)
+            // Not in a process that is gone right after this: the library could still end it before it has given the answer
+            if (!faulted && !_amdFaulted && !_endsAtOnce)
             {
                 if (pFs != IntPtr.Zero) AdlxReleaseObj(pFs);
                 if (pDisp != IntPtr.Zero) AdlxReleaseObj(pDisp);
@@ -4226,6 +4263,41 @@ namespace ZeroHook
         }
 
         private static readonly object _vrrSync = new object();
+
+        // AMD's library can end the whole program that asks it, by a fail-fast, which nothing in .NET can catch: opening PC Health Check
+        // ended ZeroHook that way. So ZeroHook.exe starts itself once more for this one question (the launcher sets this), and how that
+        // process ends is the answer. 0: it couldn't be started, 258: no answer in time. As a script the library is asked in here.
+        public static Func<uint> AskFreeSyncOutside;
+        const uint FreeSyncAnswer = 0x46530000u; // an exit code that is an answer, without its five flags
+        static bool _endsAtOnce;
+
+        // In that process: what AMD's library says, as its exit code
+        public static uint AnswerFreeSync()
+        {
+            _endsAtOnce = true;
+            GpuVrrInfo i = GetGpuVrrStatus();
+            return FreeSyncAnswer | (i.Detected ? 1u : 0u) | (i.MonitorSupportsVrr ? 2u : 0u) | (i.ActiveOnPrimary ? 4u : 0u) | (i.StateUnknown ? 8u : 0u) | (i.NotAsked ? 16u : 0u);
+        }
+
+        static void AskAmdOutside(GpuVrrInfo info)
+        {
+            uint said = AskFreeSyncOutside();
+            // The library doesn't end it every time, so it is asked once more. Not after it hung, or when no process could be started.
+            if ((said & ~31u) != FreeSyncAnswer && said != 0u && said != 258u)
+            {
+                info.AskNote = "AMD's library ended the process that asked it (0x" + said.ToString("X8") + "), asked again";
+                said = AskFreeSyncOutside();
+            }
+            if ((said & ~31u) != FreeSyncAnswer)
+            {
+                // Without an answer it isn't known, whatever the reason: asked in here, the library could end ZeroHook
+                info.AskNote = (info.AskNote.Length > 0 ? info.AskNote + ": " : "") + "no answer from AMD's library (0x" + said.ToString("X8") + ")";
+                ApplyAmdVrrResult(info, false, -1);
+                return;
+            }
+            info.NotAsked = (said & 16u) != 0;
+            if ((said & 1u) != 0) ApplyAmdVrrResult(info, (said & 2u) != 0, (said & 8u) != 0 ? -1 : (said & 4u) != 0 ? 1 : 0);
+        }
 
         public static GpuVrrInfo GetGpuVrrStatus()
         {
@@ -4261,7 +4333,9 @@ namespace ZeroHook
                 }
             }
 
-            lock (_vrrSync)
+            bool outside = AskFreeSyncOutside != null && priDevId.IndexOf("VEN_1002", StringComparison.OrdinalIgnoreCase) >= 0 && File.Exists(Path.Combine(Environment.SystemDirectory, "amdadlx64.dll"));
+            if (outside) AskAmdOutside(info);
+            else lock (_vrrSync)
             {
                 if (priDevId.IndexOf("VEN_10DE", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -4430,11 +4504,16 @@ namespace ZeroHook.DpcBench
         public int Over100;
         public int Over500;
         public int Over1000;
+        public int Over2000;
         public int GcSkipped;
         public int GcOver500;
         public bool EcoQosDisabled;
+        // The slowest that Windows' clock was while this measured, in ms; TimerResMs is what it was before (ZhDpcTimer.AskForClock)
+        public double ClockMs;
         // How long the PC slept or stood still meanwhile, 0 when it didn't
         public double SleptSec;
+        // The measured seconds, without that
+        public double Seconds;
         public ZhDpcTimerSpike[] WorstStalls;
         // All over 1 ms, the longest first and 32 at most (ZhEtlDpcParser.StallSpans)
         public ZhDpcTimerSpike[] LongStalls;
@@ -4484,6 +4563,13 @@ namespace ZeroHook.DpcBench
 
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetThreadInformation(IntPtr thread, int infoClass, ref THREAD_POWER_THROTTLING_STATE info, uint size);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+        // PROCESS_POWER_THROTTLING_STATE looks the same
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetProcessInformation(IntPtr process, int infoClass, ref THREAD_POWER_THROTTLING_STATE info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetProcessInformation(IntPtr process, int infoClass, ref THREAD_POWER_THROTTLING_STATE info, uint size);
         [StructLayout(LayoutKind.Sequential)]
         struct SYSTEM_POWER_STATUS
         {
@@ -4518,7 +4604,63 @@ namespace ZeroHook.DpcBench
 
         public static bool IsRunning { get { return running; } }
 
-        public static void Start(int seconds)
+        // Windows' clock only ticks as fast as the programs ask for. When none of them does, it stands at 15.6 ms, and the
+        // timer this measures with then comes one tick (0.5 ms) late now and then: the same PC shows 0.5 ms as its worst
+        // delay or 0.15 ms, depending on which programs are open. Games ask for 1 ms or less, so a check without a game does
+        // too while it measures. Windows 11 doesn't listen to a program whose window is minimized or covered, unless that
+        // program insists on it (4: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, off). What else was set there stays.
+        // Only one measurement runs at a time.
+        static bool clockAsked, policyChanged;
+        static THREAD_POWER_THROTTLING_STATE policyWas;
+
+        static void AskForClock()
+        {
+            try { clockAsked = timeBeginPeriod(1) == 0; } catch { }
+            if (!clockAsked || !IsWindows11OrLater()) return;
+            try
+            {
+                uint size = (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE));
+                policyWas = new THREAD_POWER_THROTTLING_STATE();
+                policyWas.Version = 1u;
+                if (!GetProcessInformation(GetCurrentProcess(), 4, ref policyWas, size)) return;
+                THREAD_POWER_THROTTLING_STATE p = policyWas;
+                p.ControlMask |= 4u;
+                p.StateMask &= ~4u;
+                policyChanged = SetProcessInformation(GetCurrentProcess(), 4, ref p, size);
+            }
+            catch { }
+        }
+
+        static void GiveClockBack()
+        {
+            if (policyChanged)
+            {
+                policyChanged = false;
+                try { SetProcessInformation(GetCurrentProcess(), 4, ref policyWas, (uint)Marshal.SizeOf(typeof(THREAD_POWER_THROTTLING_STATE))); } catch { }
+            }
+            if (clockAsked)
+            {
+                clockAsked = false;
+                try { timeEndPeriod(1); } catch { }
+            }
+        }
+
+        // Windows' clock right now, in ms; 0 when it can't be read
+        static double ClockNow()
+        {
+            try
+            {
+                uint tMax, tMin, tCur;
+                if (NtQueryTimerResolution(out tMax, out tMin, out tCur) == 0) return tCur / 10000.0;
+            }
+            catch { }
+            return 0.0;
+        }
+
+        public static void Start(int seconds) { Start(seconds, false); }
+
+        // holdClock: in a check without a game (AskForClock). In a game, the clock stays as the game has it.
+        public static void Start(int seconds, bool holdClock)
         {
             if (seconds < 1) seconds = 1;
             if (seconds > 3600) seconds = 3600;
@@ -4530,10 +4672,13 @@ namespace ZeroHook.DpcBench
                 Interlocked.Exchange(ref windowStartQpc, 0L);
                 Interlocked.Exchange(ref windowEndQpc, 0L);
                 running = true;
-                Thread w = new Thread(delegate() { Run(seconds); });
-                w.IsBackground = true;
-                worker = w;
-                try { w.Start(); }
+                try
+                {
+                    Thread w = new Thread(delegate() { Run(seconds, holdClock); });
+                    w.IsBackground = true;
+                    worker = w;
+                    w.Start();
+                }
                 catch
                 {
                     running = false;
@@ -4679,6 +4824,7 @@ namespace ZeroHook.DpcBench
                     }
                 }
                 if (ex > 1000.0) res.Over1000++;
+                if (ex > 2000.0) res.Over2000++;
                 if (ex > 1000.0 && atSec != null && i < atSec.Length)
                 {
                     ZhDpcTimerSpike ls = new ZhDpcTimerSpike();
@@ -4703,7 +4849,7 @@ namespace ZeroHook.DpcBench
             return res;
         }
 
-        static void Run(int seconds)
+        static void Run(int seconds, bool holdClock)
         {
             if (seconds < 1) seconds = 1;
             if (seconds > 3600) seconds = 3600;
@@ -4714,14 +4860,8 @@ namespace ZeroHook.DpcBench
             bool ecoQosDisabled = false;
             try
             {
-                double timerResMs = 0.0;
-                try
-                {
-                    uint tMax, tMin, tCur;
-                    if (NtQueryTimerResolution(out tMax, out tMin, out tCur) == 0 && tCur > 0)
-                        timerResMs = tCur / 10000.0;
-                }
-                catch { }
+                // What the other programs ask for: read before ZeroHook asks too
+                double timerResMs = ClockNow();
                 SetThreadPriority(GetCurrentThread(), 15);
                 if (IsWindows11OrLater())
                 {
@@ -4735,6 +4875,7 @@ namespace ZeroHook.DpcBench
                     }
                     catch { }
                 }
+                if (holdClock) AskForClock();
                 timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2, 0x1F0003);
                 bool hiRes = timer != IntPtr.Zero;
                 if (!hiRes)
@@ -4764,12 +4905,14 @@ namespace ZeroHook.DpcBench
                     if (!SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) break;
                     if (WaitForSingleObject(timer, 5000u) != 0u) break;
                 }
+                // Looked at again every 1.5 s or so: a game can change it, and Windows can refuse
+                double clockMs = ClockNow();
                 long first = Stopwatch.GetTimestamp();
                 long stop = first + (long)seconds * freq;
                 long lastEnd = first;
                 ulong awake0 = 0, awake1 = 0;
                 bool hasAwake = QueryUnbiasedInterruptTime(out awake0);
-                long pause = 2 * freq, paused = 0;
+                long pause = 2 * freq, paused = 0, pausedInside = 0;
                 int n = 0;
                 while (n < max && !cancelFlag)
                 {
@@ -4787,7 +4930,7 @@ namespace ZeroHook.DpcBench
                     if (e - s > pause && (rang || e - s > 7 * freq))
                     {
                         paused += e - s;
-                        if (e < stop) lastEnd = e;
+                        if (e < stop) { lastEnd = e; pausedInside += e - s; }
                         continue;
                     }
                     if (!rang) break;
@@ -4796,7 +4939,10 @@ namespace ZeroHook.DpcBench
                     atSec[n] = (s - first) / (double)freq;
                     lastEnd = e;
                     n++;
+                    if (n % 1000 == 0) clockMs = Math.Max(clockMs, ClockNow());
                 }
+                // Before the sums: a game that closes meanwhile takes its request for a faster clock with it
+                clockMs = Math.Max(clockMs, ClockNow());
                 double slept = paused / (double)freq;
                 if (hasAwake && QueryUnbiasedInterruptTime(out awake1) && awake1 >= awake0)
                     slept = Math.Max(slept, (Stopwatch.GetTimestamp() - first) / (double)freq - (awake1 - awake0) / 1e7);
@@ -4808,7 +4954,9 @@ namespace ZeroHook.DpcBench
 
                 ZhDpcTimerResult summary = Summarize(late, gc, atSec, n, hiRes, timerResMs);
                 summary.EcoQosDisabled = ecoQosDisabled;
+                summary.ClockMs = clockMs;
                 summary.SleptSec = slept >= 1.0 ? slept : 0.0;
+                summary.Seconds = Math.Max(0.0, (lastEnd - first - pausedInside) / (double)freq);
                 LastResult = summary;
             }
             catch { }
@@ -4827,6 +4975,7 @@ namespace ZeroHook.DpcBench
                     catch { }
                 }
                 if (beganPeriod) { try { timeEndPeriod(1); } catch { } }
+                GiveClockBack();
                 if (timer != IntPtr.Zero) { try { CloseHandle(timer); } catch { } }
                 if (changedGcMode)
                 {
@@ -4917,7 +5066,9 @@ namespace ZeroHook.DpcBench
         public int Over250;
         public int Over500;
         public int Over1000;
+        // The share of its calls on its main CPUs, and how long they took on each CPU, in us, without interrupts that came in between
         public string TopCpus;
+        public double[] CpuUs;
     }
 
     public sealed class ZhDpcSpikeRow
@@ -5058,6 +5209,7 @@ namespace ZeroHook.DpcBench
             public int Over500;
             public int Over1000;
             public int[] CpuCounts = new int[256];
+            public double[] CpuUs = new double[256];
         }
 
         internal static ushort U16(byte[] d, int o) { return (ushort)(d[o] | (d[o + 1] << 8)); }
@@ -5337,6 +5489,9 @@ namespace ZeroHook.DpcBench
                 // Start and length of the long ones, for each driver and kind (ZhDpcRhythm)
                 Dictionary<string, List<KeyValuePair<double, double>>> longOnes = new Dictionary<string, List<KeyValuePair<double, double>>>(StringComparer.OrdinalIgnoreCase);
                 ZhDpcSpikeRow[] graphSpikes = windowed ? new ZhDpcSpikeRow[ZhFrameGraph.MaxColumns] : null;
+                // The interrupts on each CPU that can lie inside a DPC or interrupt that is still to come: their start and length. Windows
+                // notes an event when it ends, so the inner ones come first
+                List<KeyValuePair<ulong, double>>[] inner = new List<KeyValuePair<ulong, double>>[256];
 
                 for (int i = 0; i < events.Count; i++)
                 {
@@ -5352,6 +5507,19 @@ namespace ZeroHook.DpcBench
                     if (ev.StartTs == 0 || ev.EndTs == 0 || ev.EndTs < ev.StartTs || (ev.EndTs - ev.StartTs) > freq) continue;
                     double us = (double)(ev.EndTs - ev.StartTs) * 1000000.0 / (double)freq;
                     if (us < 0 || us > 1000000.0) continue;
+                    bool isIsr = (ev.Kind == 1);
+                    // Also of the ones that don't count: one of them can lie inside a DPC that does
+                    double inside = 0.0;
+                    List<KeyValuePair<ulong, double>> ran = inner[ev.Cpu];
+                    if (ran == null) { ran = new List<KeyValuePair<ulong, double>>(); inner[ev.Cpu] = ran; }
+                    while (ran.Count > 0 && ran[ran.Count - 1].Key >= ev.StartTs) { inside += ran[ran.Count - 1].Value; ran.RemoveAt(ran.Count - 1); }
+                    // Nothing runs around a DPC
+                    if (!isIsr) ran.Clear();
+                    else
+                    {
+                        if (ran.Count >= 4096) ran.RemoveRange(0, 2048);
+                        ran.Add(new KeyValuePair<ulong, double>(ev.StartTs, us));
+                    }
                     double atSec;
                     if (windowed)
                     {
@@ -5382,7 +5550,6 @@ namespace ZeroHook.DpcBench
                         rCacheSlot[rHash] = slot;
                     }
 
-                    bool isIsr = (ev.Kind == 1);
                     Acc[] arr = isIsr ? isrArr : dpcArr;
                     Acc a = arr[slot];
                     if (a == null) { a = new Acc(); arr[slot] = a; }
@@ -5395,6 +5562,7 @@ namespace ZeroHook.DpcBench
                     if (us > 500.0) a.Over500++;
                     if (us > 1000.0) a.Over1000++;
                     a.CpuCounts[ev.Cpu]++;
+                    a.CpuUs[ev.Cpu] += Math.Max(0.0, us - inside);
 
                     if (us > 250.0)
                     {
@@ -5821,7 +5989,7 @@ namespace ZeroHook.DpcBench
                     dst.Over250 += src.Over250;
                     dst.Over500 += src.Over500;
                     dst.Over1000 += src.Over1000;
-                    for (int c = 0; c < 256; c++) dst.CpuCounts[c] += src.CpuCounts[c];
+                    for (int c = 0; c < 256; c++) { dst.CpuCounts[c] += src.CpuCounts[c]; dst.CpuUs[c] += src.CpuUs[c]; }
                 }
             }
             return map;
@@ -5867,6 +6035,11 @@ namespace ZeroHook.DpcBench
                 r.Over500 = a.Over500;
                 r.Over1000 = a.Over1000;
                 r.TopCpus = string.Join(", ", cParts.ToArray());
+                // As long as the highest CPU it ran on
+                int cpus = 256;
+                while (cpus > 0 && a.CpuUs[cpus - 1] <= 0.0) cpus--;
+                r.CpuUs = new double[cpus];
+                Array.Copy(a.CpuUs, r.CpuUs, cpus);
                 outList.Add(r);
             }
             return outList.ToArray();
@@ -5891,6 +6064,8 @@ namespace ZeroHook.DpcBench
         public ulong Frequency;
         public uint Clock;         // 1: the times are QueryPerformanceCounter's
         public int Cpus;
+        public ulong Lost;         // events and buffers that Windows had to drop
+        bool broken;
         readonly FileStream file;
         readonly long size;
         long pos;
@@ -5945,10 +6120,10 @@ namespace ZeroHook.DpcBench
             {
                 int p = next;
                 byte kind = Data[p + 2];
-                if ((Data[p + 3] & 0xC0) != 0xC0) return false;
+                if ((Data[p + 3] & 0xC0) != 0xC0) { broken = true; return false; }
                 int head = ZhEtlDpcParser.HeaderLen(kind);
                 int len = ZhEtlDpcParser.U16(Data, head > 0 ? p + 4 : p);
-                if (len < 8 || len < head || p + len > End) return false;
+                if (len < 8 || len < head || p + len > End) { broken = true; return false; }
                 next = p + ((len + 7) & ~7);
                 Header = p;
                 if (head > 0)
@@ -5960,10 +6135,13 @@ namespace ZeroHook.DpcBench
                     Length = len - head;
                     if (Group == 0 && Type == 0 && Length >= 264 && Frequency == 0)
                     {
-                        // TRACE_LOGFILE_HEADER x64: NumberOfProcessors (+12), PerfFreq (+256), ReservedFlags/ClockType (+272)
+                        // TRACE_LOGFILE_HEADER x64: NumberOfProcessors (+12), EventsLost (+48), PerfFreq (+256), ReservedFlags/ClockType
+                        // (+272), BuffersLost (+276)
                         Cpus = (int)ZhEtlDpcParser.U32(Data, At + 12);
                         Frequency = ZhEtlDpcParser.U64(Data, At + 256);
+                        Lost = ZhEtlDpcParser.U32(Data, At + 48);
                         if (Length >= 276) Clock = ZhEtlDpcParser.U32(Data, At + 272);
+                        if (Length >= 280) Lost += ZhEtlDpcParser.U32(Data, At + 276);
                     }
                     return true;
                 }
@@ -5980,6 +6158,9 @@ namespace ZeroHook.DpcBench
             }
             return false;
         }
+
+        // After the last buffer: whether nothing is missing. Windows dropped nothing, and the file isn't cut off or broken anywhere
+        public bool Whole { get { return Lost == 0 && !broken && pos >= size; } }
 
         // Whether the times are this PC's own QueryPerformanceCounter values, as PresentMon's and the timer's are
         public bool SameClock { get { return Clock == 1 && Frequency == (ulong)Stopwatch.Frequency; } }
@@ -6248,6 +6429,62 @@ namespace ZeroHook.DpcBench
             public readonly List<Run> Runs = new List<Run>(1024);
         }
 
+        // Keeps what a thread did between two switches: for the stretches it touches, and for the graph's columns
+        sealed class RunBook
+        {
+            // Each thread's time in each of the graph's columns: the key is the column and the thread
+            public readonly Dictionary<long, long> ByColumn = new Dictionary<long, long>(65536);
+            public bool TooMany;
+            readonly List<Stretch> wins;
+            readonly ulong ws, we;
+            readonly int columns;
+            readonly double perColumn;
+            readonly int[] nextWin = new int[256];
+            int runs;
+
+            public RunBook(List<Stretch> wins, ulong ws, ulong we, int columns, double perColumn)
+            {
+                this.wins = wins;
+                this.ws = ws;
+                this.we = we;
+                this.columns = columns;
+                this.perColumn = perColumn;
+            }
+
+            // The next run on this CPU can be earlier than the one before
+            public void Rewind(int cpu) { nextWin[cpu] = 0; }
+
+            public void Add(int cpu, uint who, ulong from, ulong to, bool pushed, byte why)
+            {
+                int k = nextWin[cpu];
+                while (k < wins.Count && wins[k].To <= from) k++;
+                nextWin[cpu] = k;
+                for (; k < wins.Count && wins[k].From < to; k++)
+                {
+                    if (runs >= MaxRuns) { TooMany = true; break; }
+                    Run r;
+                    r.From = Math.Max(from, wins[k].From);
+                    r.To = Math.Min(to, wins[k].To);
+                    r.Thread = who;
+                    r.Cpu = (byte)cpu;
+                    r.Pushed = pushed && to <= wins[k].To;
+                    r.Why = to < wins[k].To ? why : (byte)255;
+                    wins[k].Runs.Add(r);
+                    runs++;
+                }
+                ulong a = Math.Max(from, ws), b = Math.Min(to, we);
+                while (a < b)
+                {
+                    int c = Math.Min(columns - 1, (int)((double)(a - ws) / perColumn));
+                    ulong edge = c == columns - 1 ? b : Math.Min(b, Math.Max(a + 1UL, ws + (ulong)((c + 1) * perColumn)));
+                    long key = ((long)c << 32) | who, t;
+                    ByColumn.TryGetValue(key, out t);
+                    ByColumn[key] = t + (long)(edge - a);
+                    a = edge;
+                }
+            }
+        }
+
         static void Note(Dictionary<uint, List<Owner>> map, uint thread, uint process, ulong since)
         {
             List<Owner> l;
@@ -6410,18 +6647,20 @@ namespace ZeroHook.DpcBench
                 List<KeyValuePair<ulong, uint>> starts = new List<KeyValuePair<ulong, uint>>();
                 List<Io> ios = new List<Io>(4096);
                 HashSet<string> dlls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                // Each thread's time in each of the graph's columns: the key is the column and the thread
-                Dictionary<long, long> byColumn = new Dictionary<long, long>(65536);
                 int columns = ZhFrameGraph.MaxColumns;
                 double perColumn = (double)(we - ws) / columns;
+                RunBook book = new RunBook(wins, ws, we, columns, perColumn);
 
                 uint[] thread = new uint[256];
                 ulong[] since = new ulong[256];
-                int[] nextWin = new int[256];
                 bool[] cpuSeen = new bool[256];
+                // The thread that a CPU's first switch ended, and how
+                uint[] headThread = new uint[256];
+                ulong[] headEnd = new ulong[256];
+                bool[] headPushed = new bool[256];
+                byte[] headWhy = new byte[256];
                 ulong firstSwitch = ulong.MaxValue, lastSwitch = 0;
-                int switches = 0, runs = 0, cpus = 0;
-                bool tooMany = false;
+                int switches = 0, cpus = 0;
 
                 using (ZhEtlFile etl = ZhEtlFile.Open(etlPath))
                 {
@@ -6443,39 +6682,19 @@ namespace ZeroHook.DpcBench
                                     switches++;
                                     if (ts < firstSwitch) firstSwitch = ts;
                                     if (ts > lastSwitch) lastSwitch = ts;
-                                    if (cpuSeen[cpu] && thread[cpu] == before && before != 0 && ts > since[cpu])
+                                    // 1, 3 and 7: it was ready to go on, so another thread took the CPU (5 is waiting)
+                                    bool pushed = state == 1 || state == 3 || state == 7;
+                                    byte why = state == 5 ? d[at + 12] : (byte)255;
+                                    if (!cpuSeen[cpu])
                                     {
-                                        ulong from = since[cpu];
-                                        // 1, 3 and 7: it was ready to go on, so another thread took the CPU (5 is waiting)
-                                        bool pushed = state == 1 || state == 3 || state == 7;
-                                        int k = nextWin[cpu];
-                                        while (k < wins.Count && wins[k].To <= from) k++;
-                                        nextWin[cpu] = k;
-                                        for (; k < wins.Count && wins[k].From < ts; k++)
-                                        {
-                                            if (runs >= MaxRuns) { tooMany = true; break; }
-                                            Run r;
-                                            r.From = Math.Max(from, wins[k].From);
-                                            r.To = Math.Min(ts, wins[k].To);
-                                            r.Thread = before;
-                                            r.Cpu = (byte)cpu;
-                                            r.Pushed = pushed && ts <= wins[k].To;
-                                            r.Why = state == 5 && ts < wins[k].To ? d[at + 12] : (byte)255;
-                                            wins[k].Runs.Add(r);
-                                            runs++;
-                                        }
-                                        ulong a = Math.Max(from, ws), b = Math.Min(ts, we);
-                                        while (a < b)
-                                        {
-                                            int c = Math.Min(columns - 1, (int)((double)(a - ws) / perColumn));
-                                            ulong edge = c == columns - 1 ? b : Math.Min(b, Math.Max(a + 1UL, ws + (ulong)((c + 1) * perColumn)));
-                                            long key = ((long)c << 32) | before, t;
-                                            byColumn.TryGetValue(key, out t);
-                                            byColumn[key] = t + (long)(edge - a);
-                                            a = edge;
-                                        }
+                                        cpuSeen[cpu] = true;
+                                        cpus++;
+                                        headThread[cpu] = before;
+                                        headEnd[cpu] = ts;
+                                        headPushed[cpu] = pushed;
+                                        headWhy[cpu] = why;
                                     }
-                                    if (!cpuSeen[cpu]) { cpuSeen[cpu] = true; cpus++; }
+                                    else if (thread[cpu] == before && before != 0 && ts > since[cpu]) book.Add(cpu, before, since[cpu], ts, pushed, why);
                                     thread[cpu] = now;
                                     since[cpu] = ts;
                                 }
@@ -6532,6 +6751,19 @@ namespace ZeroHook.DpcBench
                     }
                     if (!etl.SameClock) { res.Error = "The trace has another clock."; return res; }
                     if (etl.Cpus > cpus && etl.Cpus <= 256) cpus = etl.Cpus;
+                    // What ran before a CPU's first switch or after its last one has only one end in the trace. On a quiet PC a
+                    // thread that never waits can run like that for seconds. Only when the trace is whole: where a switch is
+                    // missing, a thread that stopped long ago would seem to run on.
+                    if (etl.Whole && lastSwitch >= we)
+                    {
+                        for (int c = 0; c < 256; c++)
+                        {
+                            if (!cpuSeen[c]) continue;
+                            if (thread[c] != 0 && lastSwitch > since[c]) book.Add(c, thread[c], since[c], lastSwitch, false, 255);
+                            book.Rewind(c);
+                            if (headThread[c] != 0 && headEnd[c] > firstSwitch) book.Add(c, headThread[c], firstSwitch, headEnd[c], headPushed[c], headWhy[c]);
+                        }
+                    }
                 }
                 res.Api = ApiOf(dlls);
                 if (switches == 0) { res.Error = "The trace has no thread switches."; return res; }
@@ -6539,7 +6771,7 @@ namespace ZeroHook.DpcBench
                 // What the trace has of the check: all shares are of this time
                 ulong until = Math.Min(we, lastSwitch);
 
-                ByColumn(res, byColumn, owners, programs, game, ws, until, perColumn, columns, cpus);
+                ByColumn(res, book.ByColumn, owners, programs, game, ws, until, perColumn, columns, cpus);
 
                 // The game's disk reads and the pages it waited for
                 ZhSpans reads = new ZhSpans(), faults = new ZhSpans();
@@ -6572,11 +6804,11 @@ namespace ZeroHook.DpcBench
                     faultUsual = Math.Max(0.0, 100.0 * (faults.Covered(ws, until) - insideFault) / outside);
                 }
 
-                if (tooMany) res.Error = "Too much happened in the stutters to look it all up.";
+                if (book.TooMany) res.Error = "Too much happened in the stutters to look it all up.";
                 double usualMs = 0.0, usualKept = 0.0, usualScan = 0.0, usualCache = 0.0;
                 foreach (Stretch w in wins)
                 {
-                    if (tooMany || w.From < firstSwitch || w.To > lastSwitch) continue;
+                    if (book.TooMany || w.From < firstSwitch || w.To > lastSwitch) continue;
                     Explain(w, owners, programs, game, own, cache, starts, cpus, perMs);
                     if (w.Usual) { usualMs += (w.To - w.From) / perMs; usualKept += w.Stutter.KeptMs; }
                     if (w.Usual) { usualScan += w.Stutter.ScanMs; usualCache += w.Stutter.CacheMs; }
@@ -7027,25 +7259,46 @@ namespace ZeroHook.DpcBench
         [DllImport("advapi32.dll")]
         static extern uint EnableTraceEx2(ulong session, ref Guid provider, uint code, byte level, ulong anyKeyword, ulong allKeyword, uint timeout, IntPtr parameters);
 
-        // Adds the three events to a running trace session (logman can't pick single events), then asks Windows to write every
-        // program's figures as they are now, so nothing has to be polled. 0 or Windows' error.
-        public static uint Attach(string sessionName)
+        // Whether a trace session of this name runs, and its handle
+        public static bool SessionRuns(string sessionName)
+        {
+            ulong session;
+            return Query(sessionName, out session) == 0u;
+        }
+
+        static uint Query(string sessionName, out ulong session)
         {
             const int Size = 120 + 4096;   // EVENT_TRACE_PROPERTIES (x64) and room for the two names that a query returns
-            IntPtr p = IntPtr.Zero, ids = IntPtr.Zero, filter = IntPtr.Zero, with = IntPtr.Zero;
+            session = 0UL;
+            IntPtr p = Marshal.AllocHGlobal(Size);
             try
             {
-                p = Marshal.AllocHGlobal(Size);
-                ids = Marshal.AllocHGlobal(16);
-                filter = Marshal.AllocHGlobal(16);
-                with = Marshal.AllocHGlobal(48);
                 for (int i = 0; i < Size; i += 8) Marshal.WriteInt64(p, i, 0L);
                 Marshal.WriteInt32(p, 0, Size);
                 Marshal.WriteInt32(p, 112, 120 + 2048);  // LogFileNameOffset
                 Marshal.WriteInt32(p, 116, 120);         // LoggerNameOffset
                 uint rc = ControlTraceW(0UL, sessionName, p, 0u); // EVENT_TRACE_CONTROL_QUERY
-                if (rc != 0u) return rc;
-                ulong session = (ulong)Marshal.ReadInt64(p, 8);  // Wnode.HistoricalContext: the session's handle
+                if (rc == 0u) session = (ulong)Marshal.ReadInt64(p, 8);  // Wnode.HistoricalContext: the session's handle
+                return rc;
+            }
+            finally { Marshal.FreeHGlobal(p); }
+        }
+
+        // Adds the three events to a running trace session (logman can't pick single events). They only come when a figure changes. How
+        // things stand at the beginning comes from PresentMon, which has to start after this: for the graphics card's times it asks the graphics
+        // kernel for everything that exists (EVENT_CONTROL_CODE_CAPTURE_STATE), and every session that listens gets the answer. Never ask for
+        // it here as well: each time, a game stands still for about one frame (17 to 23 ms in Avowed, 2027-01-01). 0 or Windows' error.
+        public static uint Attach(string sessionName)
+        {
+            ulong session;
+            uint rc = Query(sessionName, out session);
+            if (rc != 0u) return rc;
+            IntPtr ids = IntPtr.Zero, filter = IntPtr.Zero, with = IntPtr.Zero;
+            try
+            {
+                ids = Marshal.AllocHGlobal(16);
+                filter = Marshal.AllocHGlobal(16);
+                with = Marshal.AllocHGlobal(48);
                 // EVENT_FILTER_EVENT_ID: FilterIn (+0), Count (+2), the ids (+4)
                 Marshal.WriteInt64(ids, 0, 0L);
                 Marshal.WriteInt64(ids, 8, 0L);
@@ -7064,13 +7317,10 @@ namespace ZeroHook.DpcBench
                 Marshal.WriteInt64(with, 32, filter.ToInt64());
                 Marshal.WriteInt32(with, 40, 1);
                 Guid g = new Guid(Provider);
-                rc = EnableTraceEx2(session, ref g, 1u, Level, Keyword, 0UL, 0u, with);          // EVENT_CONTROL_CODE_ENABLE_PROVIDER
-                if (rc == 0u) EnableTraceEx2(session, ref g, 2u, Level, Keyword, 0UL, 0u, with); // EVENT_CONTROL_CODE_CAPTURE_STATE
-                return rc;
+                return EnableTraceEx2(session, ref g, 1u, Level, Keyword, 0UL, 0u, with); // EVENT_CONTROL_CODE_ENABLE_PROVIDER
             }
             finally
             {
-                if (p != IntPtr.Zero) Marshal.FreeHGlobal(p);
                 if (ids != IntPtr.Zero) Marshal.FreeHGlobal(ids);
                 if (filter != IntPtr.Zero) Marshal.FreeHGlobal(filter);
                 if (with != IntPtr.Zero) Marshal.FreeHGlobal(with);
@@ -7431,6 +7681,8 @@ namespace ZeroHook.DpcBench
         // CapFrameX show it. The average over the frames that have it, -1 when fewer than 40% do (CapFrameX's rule):
         // only games that send NVIDIA Reflex' markers have it.
         public double PcLatencyMs;
+        // There is none because the game marked too few of its frames for a right one (ZhFrameAnalyzer.OldStarts)
+        public bool PcLeftOut;
         public ZhFrameGraph Graph;
         public byte[] Csv; // the counted frames as a CSV file for CapFrameX (ZhFrameAnalyzer.Export)
         public ZhFrameDetail Detail; // and for the graph's lanes and the charts
@@ -8619,6 +8871,32 @@ namespace ZeroHook.DpcBench
             }
         }
 
+        // Whether PresentMon has ended because Windows refused its recording ("access denied"). Windows does that to administrators
+        // too while some anti-cheats run. Its code 6 stands for every recording that didn't start, so its words decide: they are
+        // English on every PC, and they can arrive a moment after its end.
+        public static bool Refused
+        {
+            get
+            {
+                bool late;
+                lock (sync)
+                {
+                    try
+                    {
+                        if (tool == null || !tool.HasExited || tool.ExitCode != 6) return false;
+                        late = (DateTime.Now - tool.ExitTime).TotalMilliseconds > 500.0;
+                    }
+                    catch { return false; }
+                }
+                for (int i = 0; ; i++)
+                {
+                    lock (toolText) { if (toolText.ToString().IndexOf("access denied", StringComparison.OrdinalIgnoreCase) >= 0) return true; }
+                    if (late || i >= 30) return false;
+                    Thread.Sleep(10);
+                }
+            }
+        }
+
         // A program's path, also for one that only lets itself be asked for its name (many anti-cheat protected games).
         public static string GetProgramPath(int processId)
         {
@@ -8720,15 +8998,29 @@ namespace ZeroHook.DpcBench
             }
         }
 
-        // Next to PresentMon: Windows' own events about the shaders that Direct3D 12 compiles (ZhShaderTrace), in a small
-        // trace session of their own. One that a killed ZeroHook left behind is ended first. False when it didn't start.
-        // The events about the video memory go into the same session. Without them (VramCode) the shaders are still recorded.
+        // Until PresentMon's session runs. Its start holds a game up for about one frame (ZhVramTrace.Attach says why), so a check starts to
+        // measure only a while after this. False: PresentMon has ended, or the time is up.
+        public static bool WaitForSession(int milliseconds)
+        {
+            long until = Stopwatch.GetTimestamp() + milliseconds * Stopwatch.Frequency / 1000L;
+            while (true)
+            {
+                if (!IsRunning) return false;
+                if (ZhVramTrace.SessionRuns(SessionName)) return true;
+                if (Stopwatch.GetTimestamp() >= until) return false;
+                Thread.Sleep(15);
+            }
+        }
+
+        // Right before PresentMon (ZhVramTrace.Attach says why): Windows' own events about the shaders that Direct3D 12 compiles
+        // (ZhShaderTrace), in a small trace session of their own, which Stop ends. One that a killed ZeroHook left behind is ended first.
+        // False when it didn't start. The events about the video memory go into the same session. Without them (VramCode) the shaders are
+        // still recorded.
         public static bool StartShaders(string logmanPath, string etlPath)
         {
             lock (sync)
             {
                 VramCode = -1;
-                if (tool == null) return false;
                 string start = string.Format(CultureInfo.InvariantCulture, "start {0} -p \"{1}\" {2} {3} -ct perf -bs 64 -nb 16 64 -max {5} -o \"{4}\" -ets",
                     ZhShaderTrace.SessionName, ZhShaderTrace.Provider, ZhShaderTrace.Keywords, ZhShaderTrace.Level, etlPath, ZhShaderTrace.MaxFileMB);
                 if (Logman(logmanPath, start) != 0)
@@ -8835,6 +9127,711 @@ namespace ZeroHook.DpcBench
         public static int[] FocusPrograms() { lock (focusQpc) { return focusPid.ToArray(); } }
     }
 
+    // A recording that somebody made with another program or on another PC (ZhRecordingFile.Open)
+    public sealed class ZhOpenedFile
+    {
+        public string Error = "";    // why it can't be opened, "" when it can
+        public string Kind = "";     // "ZeroHook", "CapFrameX", "FrameView" or "PresentMon"
+        // What the file says about itself, "" without it: plain text of one line, at most 100 characters
+        public string Name = "";     // the file's own name
+        public string Game = "";
+        public string Program = "";
+        public string Recorded = ""; // yyyy-MM-dd HH:mm:ss, or only the date
+        public string Processor = "";
+        public string Gpu = "";
+        public string Driver = "";
+        public string By = "";       // the program that recorded it, with its version
+        public int Programs;         // how many programs it has frames of, without Windows' own desktop
+        public int Starts;           // how many times the game was started in it (each start has frames of its own)
+        public int Frames;           // in all its runs together
+        public int LeftOut;          // runs that can't be judged
+        public bool KnowsTearing;    // it says whether tearing was allowed
+        public ZhFrameResult[] Results = new ZhFrameResult[0]; // its other runs, without their frames as a file (Csv)
+        internal bool Hags = true;   // Hardware-accelerated GPU scheduling (see ZhFrameAnalyzer.Limits); on when the file doesn't say it
+    }
+
+    // Opens recordings from strangers: ZeroHook's export, CapFrameX's captures (JSON) and CSV files, PresentMon's and
+    // FrameView's CSV files. Nothing in them is trusted: no text out of a file is used as a path or reaches the analyzer,
+    // every number is checked, and size, lines, columns, texts, nesting, runs and times have limits.
+    public static class ZhRecordingFile
+    {
+        const long MaxBytes = 100L * 1024 * 1024;
+        const int MaxFrames = 500000, MaxRuns = 20, MaxLine = 8192, MaxCols = 512, MaxText = 100, MaxDepth = 12, MaxHead = 200, MaxPrograms = 256, MaxChains = 64, MaxBreaks = 500;
+        const double MaxFrameMs = 60000.0, MaxTotalMs = 1.08e7, Lead = 5000.0;
+        const string NotOne = "It isn't a recording that ZeroHook knows: an export from ZeroHook, a capture from CapFrameX, or a CSV file from PresentMon or FrameView.";
+        const string Broken = "The file ends too early or is damaged.", Gone = "The file isn't there any more.", TooBig = "It is larger than 100 MB.", TooMany = "It has more than 500,000 frames.";
+        const string TooFew = "It has too few frames to judge.", TooShort = "It is shorter than a second, too short to judge.", BadTimes = "The times in the file don't fit together.", TooLong = "It is longer than three hours.";
+        const string OtherPc = "It's on another PC or a network drive. Copy it to this PC first.", NoDisk = "It isn't a file on a disk of this PC.", Behind = "It's behind a link. Choose it in the folder where it really is.";
+
+        sealed class Refused : Exception { public Refused(string why) : base(why) { } }
+
+        // What is kept of a frame. The times are in steps of 0.0001 ms, as the files have them, -1 for none.
+        struct Row
+        {
+            public double At;   // when the game presented it, in ms: by the file's clock (NaN without one), after Place in its run
+            public int Ms;      // since the present before
+            public int Shown, Done, Sim, Pc, Cpu, Wait, GpuLate, Gpu;
+            public short Sync;
+            public byte Mode;
+            public bool Tear;
+            public bool New;    // the frame before it is missing (Place)
+        }
+
+        // One swap chain of a program. Begun and Before: see FromCsv
+        sealed class Chain { public readonly List<Row> Rows = new List<Row>(); public double Begun, Before = double.NaN; }
+
+        // A program that ran: a second start of it is another one
+        sealed class App { public string Name; public int Count; public double Time; public readonly Dictionary<string, Chain> Chains = new Dictionary<string, Chain>(StringComparer.Ordinal); }
+
+        // behindLink: the app's own rule for links (SecNative.HasUnsafeReparsePointInChain). What OneDrive marks as its own passes it.
+        public static ZhOpenedFile Open(string path, Func<string, bool> behindLink)
+        {
+            ZhOpenedFile res = new ZhOpenedFile();
+            try
+            {
+                path = "" + path;
+                res.Name = Plain(path.Substring(path.LastIndexOfAny(new char[] { '\\', '/' }) + 1));
+                path = Local(path, behindLink);
+                string why = "";
+                List<List<Chain>> runs;
+                // Shared for reading only: while another program still writes it, this fails. FileStream asks Windows about what it
+                // has opened, and refuses it when that isn't a file on a disk (NotSupportedException).
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
+                {
+                    if (fs.Length > MaxBytes) throw new Refused(TooBig);
+                    Chars rd = new Chars(fs);
+                    while (rd.Peek() >= 0 && rd.Peek() <= ' ') rd.Read();
+                    if (rd.Peek() < 0) throw new Refused("The file is empty.");
+                    runs = rd.Peek() == '{' ? FromJson(rd, res) : FromCsv(rd, res);
+                }
+                if (res.Program.Length == 0) res.Program = AppName(res.Game);
+                if (res.Program.Length == 0) { res.Program = "game.exe"; res.Game = "A game"; }
+                double room = MaxTotalMs;
+                List<ZhFrameResult> good = new List<ZhFrameResult>();
+                for (int i = 0; i < runs.Count; i++)
+                {
+                    string no;
+                    ZhFrameResult r = Judge(runs[i], res, ref room, out no);
+                    runs[i] = null;
+                    if (r != null) { good.Add(r); res.Frames += r.Frames; } else if (why.Length == 0) why = no;
+                }
+                if (good.Count == 0) throw new Refused(why.Length > 0 ? why : TooFew);
+                res.LeftOut = runs.Count - good.Count;
+                res.Results = good.ToArray();
+            }
+            catch (Refused ex) { res.Error = ex.Message; }
+            catch (FileNotFoundException) { res.Error = Gone; }
+            catch (DirectoryNotFoundException) { res.Error = Gone; }
+            catch (UnauthorizedAccessException) { res.Error = "Windows doesn't let ZeroHook read it."; }
+            catch (IOException ex)
+            {
+                int code = ex.HResult & 0xFFFF;
+                res.Error = code == 32 || code == 33 ? "Another program is still using it. Close that program or wait until it has finished."
+                    : "Windows couldn't read it (error " + code.ToString(CultureInfo.InvariantCulture) + ").";
+            }
+            catch (NotSupportedException) { res.Error = NoDisk; }
+            catch (OutOfMemoryException) { res.Error = "There isn't enough free memory for it."; }
+            catch (Exception) { res.Error = Broken; }
+            return res;
+        }
+
+        // The full path of a file on a disk of this PC that isn't behind a link. All else is refused before anything looks at it:
+        // ZeroHook runs as administrator, and one look at a path on another PC sends that account's sign-in there.
+        static string Local(string path, Func<string, bool> behindLink)
+        {
+            string why = Elsewhere(path, KindOf(path)), full = "";
+            if (why.Length > 0) throw new Refused(why);
+            try { full = Path.GetFullPath(path); }
+            catch (ArgumentException) { }     // signs that no file's name can have
+            catch (NotSupportedException) { } // a second colon
+            // A device has a name in every folder, too ("NUL")
+            if (full.Length == 0 || full.StartsWith("\\\\", StringComparison.Ordinal)) throw new Refused(NoDisk);
+            if (behindLink(full)) throw new Refused(Behind);
+            return full;
+        }
+
+        // Why a path isn't looked at, "" when it may be. kind: of its drive
+        static string Elsewhere(string path, DriveType kind)
+        {
+            string p = path.Replace('/', '\\');
+            if (p.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                // \\server\ and \\?\UNC\server\ lead to another PC, \\.\ and \\?\ alone to devices and pipes
+                bool device = p.Length > 3 && (p[2] == '.' || p[2] == '?') && p[3] == '\\';
+                return device && !p.Substring(4).StartsWith("UNC\\", StringComparison.OrdinalIgnoreCase) ? NoDisk : OtherPc;
+            }
+            if (p.Length < 4 || p[1] != ':' || p[2] != '\\') return NoDisk;
+            return kind == DriveType.Network ? OtherPc : "";
+        }
+
+        // Windows knows it without asking a network drive's PC
+        static DriveType KindOf(string path)
+        {
+            try { return new DriveInfo(path.Substring(0, Math.Min(1, path.Length))).DriveType; }
+            catch (ArgumentException) { return DriveType.Unknown; }
+        }
+
+        // --- Texts and numbers ---
+
+        // The file's characters, never more than the largest size allows
+        sealed class Chars
+        {
+            readonly Stream from;
+            readonly StreamReader rd;
+            readonly char[] buf = new char[32768];
+            int at, len;
+            public Chars(Stream s) { from = s; rd = new StreamReader(s, Encoding.UTF8, true, 65536); }
+            public int Peek()
+            {
+                if (at < len) return buf[at];
+                at = 0;
+                len = rd.Read(buf, 0, buf.Length);
+                if (from.Position > MaxBytes) throw new Refused(TooBig);
+                return len > 0 ? buf[0] : -1;
+            }
+            public int Read() { int c = Peek(); if (c >= 0) at++; return c; }
+        }
+
+        // One plain line of at most 100 characters: without control and direction characters, and without the signs that
+        // separate the parts of a report's line or mean a place in a format text
+        static string Plain(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder o = new StringBuilder();
+            bool gap = false;
+            int marks = 0;
+            for (int i = 0; i < s.Length && o.Length < MaxText - 2; i++)
+            {
+                char c = s[i];
+                bool two = char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]);
+                UnicodeCategory k = CharUnicodeInfo.GetUnicodeCategory(s, i);
+                if (char.IsWhiteSpace(c) || char.IsControl(c)) { gap = o.Length > 0; continue; }
+                if (k == UnicodeCategory.Format || k == UnicodeCategory.PrivateUse || k == UnicodeCategory.OtherNotAssigned || k == UnicodeCategory.Surrogate) { if (two) i++; continue; }
+                marks = k == UnicodeCategory.NonSpacingMark || k == UnicodeCategory.EnclosingMark ? marks + 1 : 0;
+                if (marks > 3) { if (two) i++; continue; }
+                if (gap) { o.Append(' '); gap = false; }
+                o.Append(c == '{' ? '(' : c == '}' ? ')' : c == '|' ? '/' : c);
+                if (two) o.Append(s[++i]);
+            }
+            return o.ToString();
+        }
+
+        // A program's file name, without a folder and without what no file name can have
+        static string AppName(string s)
+        {
+            string p = Plain(s);
+            p = p.Substring(p.LastIndexOfAny(new char[] { '\\', '/', ':' }) + 1);
+            foreach (char bad in "<>\"?*") p = p.Replace(bad.ToString(), "");
+            p = p.Trim(' ', '.');
+            return p.Length == 0 || p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p : p + ".exe";
+        }
+
+        static double Num(string s)
+        {
+            double d;
+            return s != null && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && !double.IsInfinity(d) ? d : double.NaN;
+        }
+
+        static bool Yes(string s) { return s != null && (s.Trim() == "1" || s.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)); }
+
+        // A time in steps of 0.0001 ms, -1 for what can't be one
+        static int Steps(double ms) { return ms >= 0.0 && ms <= MaxFrameMs ? (int)Math.Round(ms * 10000.0) : -1; }
+
+        // The file's own time in ms, NaN for what can't be one
+        static double Clock(double ms) { return Math.Abs(ms) < 1e12 ? ms : double.NaN; }
+
+        // CapFrameX writes the time of its captures in UTC, the others the clock of their PC
+        static string When(string date, string time)
+        {
+            DateTimeOffset o;
+            string t = (Plain(date) + " " + Plain(time)).Trim();
+            if (t.Length < 8 || !DateTimeOffset.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out o) || o.Year < 2015 || o.Year > 2100) return "";
+            return o.LocalDateTime.ToString(t.IndexOf(':') > 0 ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        // CapFrameX numbers PresentMon's names in this order
+        static readonly string[] Modes = new string[] { "Unknown", "Hardware: Legacy Flip", "Hardware: Legacy Copy to front buffer", "Hardware: Independent Flip", "Composed: Flip",
+            "Composed: Copy with GPU GDI", "Composed: Copy with CPU GDI", "Composed: Composition Atlas", "Hardware Composed: Independent Flip" };
+
+        static byte ModeOf(string s)
+        {
+            for (int i = 1; s != null && i < Modes.Length; i++) { if (Modes[i].Equals(s.Trim(), StringComparison.OrdinalIgnoreCase)) return (byte)i; }
+            return 0;
+        }
+
+        // --- The frames in PresentMon's columns ---
+
+        // The figures of one run: its swap chains are put in one order of time and go through ZhFrameAnalyzer, like a check's.
+        // room: how much of the three hours the runs before it have left. The search for FPS caps compares every second of a run
+        // with every other one, so a file of many long runs would take minutes.
+        static ZhFrameResult Judge(List<Chain> chains, ZhOpenedFile file, ref double room, out string why)
+        {
+            int count = 0, slow = 0;
+            double sum = 0.0, end = 0.0, zero = 0.0;
+            bool real = true;
+            foreach (Chain c in chains)
+            {
+                if (c.Rows.Count == 0) continue;
+                real &= Place(c.Rows, end, ref slow);
+                double first = c.Rows[0].At - c.Rows[0].Ms / 10000.0;
+                zero = count == 0 ? first : Math.Min(zero, first);
+                end = count == 0 ? c.Rows[c.Rows.Count - 1].At : Math.Max(end, c.Rows[c.Rows.Count - 1].At);
+                count += c.Rows.Count;
+                foreach (Row r in c.Rows) sum += r.Ms / 10000.0;
+            }
+            // Much longer than its frames take: there is a jump in the times
+            why = count < 30 ? TooFew : sum < 1000.0 ? TooShort : (end - zero > MaxTotalMs && sum < 0.5 * (end - zero)) || slow > MaxBreaks ? BadTimes : "";
+            if (why.Length > 0) return null;
+            room -= end - zero;
+            if (room < 0.0) throw new Refused(TooLong);
+            // The times in ZeroHook's export count from the beginning of its measurement
+            long from = 0, to = 0;
+            if (file.Kind == "ZeroHook" && real && zero > -1.0 && end <= MaxTotalMs)
+            {
+                from = Ticks(Math.Min(0.0, zero));
+                to = Ticks(end);
+                zero = 0.0;
+            }
+            ZhFrameResult res = ZhFrameAnalyzer.AnalyzeOpened(Lines(chains, zero), from, to, file.Hags);
+            if (!res.Ok) { why = res.Error.StartsWith("PresentMon saw", StringComparison.Ordinal) ? TooFew : Broken; return null; }
+            res.App = file.Program;
+            res.Csv = null;
+            return res;
+        }
+
+        // Five seconds are added, so that no time is 0
+        static long Ticks(double ms) { return (long)Math.Round((ms + Lead) * (Stopwatch.Frequency / 1000.0)); }
+
+        // The file's time is the moment of the Present call when it moves by the frame time from row to row (True), but for a
+        // few rows. CapFrameX keeps another moment there: then the frame times are added up, from the chain's first moment on.
+        // A frame whose row before is missing (an export has no seconds in which the game wasn't in front) is marked New, and
+        // so is one whose time runs back: that one goes right behind the one before it. end: where a chain without times
+        // begins. slow: counts the steps of a second and more, which take the analyzer longest.
+        static bool Place(List<Row> l, double end, ref int slow)
+        {
+            int timed = 0, fits = 0;
+            double at = end, sum = 0.0, shift = 0.0;
+            bool known = false;
+            for (int i = 0; i < l.Count; i++)
+            {
+                double ms = l[i].Ms / 10000.0;
+                sum += ms;
+                if (!known && !double.IsNaN(l[i].At)) { known = true; at = l[i].At - sum; }
+                if (i == 0 || double.IsNaN(l[i].At - l[i - 1].At)) continue;
+                timed++;
+                if (Math.Abs(l[i].At - l[i - 1].At - ms) < 0.02) fits++;
+            }
+            bool real = timed > 0 && fits >= 0.9 * timed && timed - fits <= MaxBreaks;
+            for (int i = 0; i < l.Count; i++)
+            {
+                Row r = l[i];
+                double ms = r.Ms / 10000.0, p = at + ms;
+                r.New = i == 0;
+                if (real && !double.IsNaN(r.At))
+                {
+                    p = r.At + shift;
+                    double gap = p - ms - at;
+                    if (i > 0 && gap < -0.02) { shift += 1.0 - gap; p += 1.0 - gap; gap = 1.0; }
+                    r.New |= Math.Abs(gap) > 0.02;
+                }
+                if (p - at > 999.0) slow++;
+                r.At = p;
+                at = p;
+                l[i] = r;
+            }
+            return real;
+        }
+
+        const string Head = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInQPC,Stretch,MsBetweenPresents,MsUntilDisplayed,MsRenderPresentLatency,MsBetweenSimulationStart,MsPCLatency,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUBusy";
+
+        // The lines of the CSV file that the analyzer reads, in the order of their times. A frame marked New gets the present
+        // before it as a row of its own, and both a new number (Stretch): so nothing counts between it and the row above.
+        static IEnumerable<string> Lines(List<Chain> chains, double zero)
+        {
+            int stretch = 0;
+            int[] next = new int[chains.Count], part = new int[chains.Count];
+            Row none = new Row();
+            none.Shown = none.Done = none.Sim = none.Pc = none.Cpu = none.Wait = none.GpuLate = none.Gpu = none.Ms = -1;
+            StringBuilder o = new StringBuilder(512);
+            yield return Head;
+            while (true)
+            {
+                int c = -1;
+                for (int i = 0; i < next.Length; i++) { if (next[i] < chains[i].Rows.Count && (c < 0 || chains[i].Rows[next[i]].At < chains[c].Rows[next[c]].At)) c = i; }
+                if (c < 0) yield break;
+                Row r = chains[c].Rows[next[c]++];
+                if (r.New) { part[c] = ++stretch; yield return Line(o, c, part[c], Ticks(r.At - r.Ms / 10000.0 - zero), none); }
+                yield return Line(o, c, part[c], Ticks(r.At - zero), r);
+            }
+        }
+
+        static string Line(StringBuilder o, int chain, int part, long at, Row r)
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            o.Length = 0;
+            o.Append("game.exe,1,").Append((chain + 1).ToString(inv)).Append(",,").Append(r.Sync < 0 ? "NA" : r.Sync.ToString(inv)).Append(",0,").Append(r.Tear ? "1," : "0,")
+                .Append(Modes[r.Mode]).Append(',').Append(at.ToString(inv)).Append(',').Append(part.ToString(inv));
+            Put(o, r.Ms, false); Put(o, r.Shown, false); Put(o, r.Done, false); Put(o, r.Sim, false); Put(o, r.Pc, false); Put(o, r.Cpu, false); Put(o, r.Wait, true); Put(o, r.GpuLate, false); Put(o, r.Gpu, false);
+            return o.ToString();
+        }
+
+        static void Put(StringBuilder o, int steps, bool zeroToo)
+        {
+            o.Append(',');
+            if (steps < 0 || (steps == 0 && !zeroToo)) { o.Append("NA"); return; }
+            o.Append((steps / 10000).ToString(CultureInfo.InvariantCulture)).Append('.');
+            for (int d = 1000; d > 0; d /= 10) o.Append((char)('0' + steps / d % 10));
+        }
+
+        // --- CSV ---
+
+        // A line, null at the end. cut: it was longer than 8,192 characters, and only the first ones are there
+        static string ReadLine(Chars rd, StringBuilder o, out bool cut)
+        {
+            o.Length = 0;
+            cut = false;
+            int c = rd.Read();
+            if (c < 0) return null;
+            for (; c >= 0 && c != '\n'; c = rd.Read())
+            {
+                if (c == '\r') continue;
+                if (o.Length < MaxLine) o.Append((char)c); else cut = true;
+            }
+            return o.ToString();
+        }
+
+        // Where a line's cells begin and end, and how many it has; -1 for too many. OCAT puts texts with commas in quotes.
+        static int Cells(string line, int[] from, int[] to)
+        {
+            for (int n = 0, i = 0; ; i++)
+            {
+                if (n >= MaxCols) return -1;
+                if (i < line.Length && line[i] == '"')
+                {
+                    int end = line.IndexOf('"', i + 1);
+                    if (end < 0) end = line.Length;
+                    from[n] = i + 1;
+                    to[n++] = end;
+                    i = line.IndexOf(',', end);
+                }
+                else
+                {
+                    from[n] = i;
+                    i = line.IndexOf(',', i);
+                    to[n++] = i < 0 ? line.Length : i;
+                }
+                if (i < 0) return n;
+            }
+        }
+
+        static int Col(Dictionary<string, int> map, params string[] names)
+        {
+            int i;
+            foreach (string n in names) { if (map.TryGetValue(n, out i)) return i; }
+            return -1;
+        }
+
+        static List<List<Chain>> FromCsv(Chars rd, ZhOpenedFile res)
+        {
+            StringBuilder buf = new StringBuilder();
+            Dictionary<string, string> info = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool cut;
+            string line = ReadLine(rd, buf, out cut);
+            for (int n = 0; line != null && (line.StartsWith("//", StringComparison.Ordinal) || line.Trim(' ', ',').Length == 0); n++)
+            {
+                if (n > MaxHead) throw new Refused(NotOne);
+                int eq = line.IndexOf('=');
+                if (eq > 2 && eq < 60) info[line.Substring(2, eq - 2).Trim()] = line.Substring(eq + 1).TrimEnd(',', ' ');
+                line = ReadLine(rd, buf, out cut);
+            }
+            if (line == null || cut) throw new Refused(NotOne);
+            int[] from = new int[MaxCols], to = new int[MaxCols];
+            int cols = Cells(line, from, to);
+            Dictionary<string, int> map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < cols; i++) { string n = line.Substring(from[i], to[i] - from[i]).Trim(); if (n.Length > 0 && !map.ContainsKey(n)) map[n] = i; }
+            int cApp = Col(map, "Application"), cSwap = Col(map, "SwapChainAddress"), cMs = Col(map, "MsBetweenPresents"), cFrame = Col(map, "FrameTime"), cBusy = Col(map, "MsCPUBusy", "CPUBusy");
+            // Without the time between two presents (PresentMon 2.0 to 2.3): from the frames' beginning and the CPU's work on them.
+            // 2.0 has no FrameTime either: it is the CPU's work and its waiting.
+            bool starts = cMs < 0 && cBusy >= 0 && (cFrame >= 0 || map.ContainsKey("CPUWait"));
+            if (cApp < 0 || (cMs < 0 && !starts)) throw new Refused(NotOne);
+            int cQpc = Col(map, "TimeInQPC", "QPCTime"), cSec = Col(map, "TimeInSeconds"), cTms = Col(map, "TimeInMs"), cSync = Col(map, "SyncInterval"), cTear = Col(map, "AllowsTearing"), cMode = Col(map, "PresentMode");
+            int cDrop = Col(map, "Dropped"), cShown = Col(map, "MsUntilDisplayed"), cLate = Col(map, "DisplayLatency"), cDone = Col(map, "MsRenderPresentLatency", "MsUntilRenderComplete"), cSim = Col(map, "MsBetweenSimulationStart");
+            int cPc = Col(map, "MsPCLatency"), cWait = Col(map, "MsCPUWait", "CPUWait", "MsInPresentAPI"), cGl = Col(map, "MsGPULatency", "GPULatency"), cGpu = Col(map, "MsGPUBusy", "GPUBusy", "MsGPUActive");
+            int cCard = Col(map, "GPU"), cChip = Col(map, "Processor", "CPU"), cPack = Col(map, "Driver Package");
+            res.KnowsTearing = cTear >= 0;
+            int cPid = Col(map, "ProcessID");
+            // The frame's beginning, in ms or as Windows' performance counter. With PresentMon's option for dates there is none.
+            int cBegin = starts ? Col(map, "CPUStartTime", "CPUStartQPCTime", "CPUStartQPC") : -1;
+            double beginMs = cBegin >= 0 && cBegin == Col(map, "CPUStartQPC") ? 0.0001 : 1.0;
+            int need = 0;
+            foreach (int c in new int[] { cApp, cPid, cBegin, cSwap, cMs, cFrame, cBusy, cQpc, cSec, cTms, cSync, cTear, cMode, cDrop, cShown, cLate, cDone, cSim, cPc, cWait, cGl, cGpu }) need = Math.Max(need, c);
+
+            Dictionary<string, App> byText = new Dictionary<string, App>(StringComparer.Ordinal), apps = new Dictionary<string, App>(StringComparer.OrdinalIgnoreCase);
+            int rows = 0;
+            while ((line = ReadLine(rd, buf, out cut)) != null)
+            {
+                if (cut || line.Length == 0) continue;
+                int n = Cells(line, from, to);
+                while (n > cols && from[n - 1] == to[n - 1]) n--;
+                if (n > cols && cApp == 0)
+                {
+                    // PresentMon writes a program's name without quotes, so a comma in it moves the other columns
+                    int by = n - cols;
+                    to[0] = to[by];
+                    for (int i = 1; i < cols; i++) { from[i] = from[i + by]; to[i] = to[i + by]; }
+                    n = cols;
+                }
+                // Cut short (only OCAT's first row has the columns about the PC)
+                if (n <= need) continue;
+                if (++rows > MaxFrames) throw new Refused(TooMany);
+                Func<int, string> cell = delegate(int i) { return i >= 0 && i < n ? line.Substring(from[i], to[i] - from[i]) : null; };
+                Func<int, double> num = delegate(int i) { return i >= 0 && i < n ? Num(line.Substring(from[i], to[i] - from[i])) : double.NaN; };
+                if (rows == 1) { res.Gpu = Plain(cell(cCard)); res.Processor = Plain(cell(cChip)); res.Driver = Plain(cell(cPack)); }
+                string name = cell(cApp), chain = cSwap >= 0 ? cell(cSwap) : "", start = "\n" + cell(cPid);
+                App app;
+                if (!byText.TryGetValue(name + start, out app))
+                {
+                    string plain = AppName(name);
+                    if (plain.Length == 0) continue;
+                    if (!apps.TryGetValue(plain + start, out app)) { if (apps.Count >= MaxPrograms) continue; app = new App(); app.Name = plain; apps[plain + start] = app; }
+                    if (byText.Count < MaxPrograms) byText[name + start] = app;
+                }
+                Chain sc;
+                if (!app.Chains.TryGetValue(chain, out sc)) { if (app.Chains.Count >= MaxChains) continue; sc = new Chain(); app.Chains[chain] = sc; }
+                Row r = new Row();
+                double cpu = num(cBusy), shown = num(cShown);
+                if (starts)
+                {
+                    double len = cFrame >= 0 ? num(cFrame) : cpu + num(cWait), late = num(cLate);
+                    if (!(len > 0.0 && len <= MaxFrameMs && cpu >= 0.0 && cpu <= MaxFrameMs)) continue;
+                    double at = sc.Begun + cpu;
+                    r.Ms = Steps(double.IsNaN(sc.Before) ? len : at - sc.Before);
+                    sc.Begun += len;
+                    sc.Before = at;
+                    // PresentMon ends the CPU's work with the Present call. Without the column the chain begins behind the one before it.
+                    r.At = Clock(num(cBegin) * beginMs + cpu);
+                    shown = late > cpu ? late - cpu : double.NaN;
+                }
+                else
+                {
+                    r.Ms = Steps(num(cMs));
+                    // Windows' performance counter runs at 10 MHz on nearly every PC; on another one the times don't fit and are added up
+                    r.At = Clock(cQpc >= 0 ? num(cQpc) / 10000.0 : cSec >= 0 ? num(cSec) * 1000.0 : num(cTms));
+                }
+                if (r.Ms <= 0) continue;
+                double sync = num(cSync);
+                r.Sync = (short)(sync >= 0.0 && sync < 100.0 ? (int)sync : -1);
+                r.Tear = Yes(cell(cTear));
+                r.Mode = ModeOf(cell(cMode));
+                r.Shown = Yes(cell(cDrop)) ? -1 : Steps(shown);
+                r.Done = Steps(num(cDone)); r.Sim = Steps(num(cSim)); r.Pc = Steps(num(cPc)); r.Cpu = Steps(cpu); r.Wait = Steps(num(cWait)); r.GpuLate = Steps(num(cGl)); r.Gpu = Steps(num(cGpu));
+                sc.Rows.Add(r);
+                app.Count++;
+                app.Time += r.Ms;
+            }
+            App best = null;
+            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (App a in apps.Values)
+            {
+                // Windows' own desktop is in every recording of all programs
+                if (a.Name.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                if (a.Count >= 30) names.Add(a.Name);
+                if (best == null || a.Count > best.Count) best = a;
+            }
+            if (best == null) throw new Refused(TooFew);
+            // Of several starts of it the longest one: a menu or a loading screen can have more frames than the game
+            foreach (App a in apps.Values) { if (a.Count >= 30 && a.Time > best.Time && a.Name.Equals(best.Name, StringComparison.OrdinalIgnoreCase)) best = a; }
+            res.Program = best.Name;
+            res.Programs = names.Count;
+            foreach (App a in apps.Values) { if (a.Count >= 30 && a.Name.Equals(best.Name, StringComparison.OrdinalIgnoreCase)) res.Starts++; }
+            string v, time;
+            if (info.TryGetValue("GameName", out v)) res.Game = Plain(v);
+            if (info.TryGetValue("GPU", out v) && Plain(v).Length > 0) res.Gpu = Plain(v);
+            if (info.TryGetValue("Processor", out v) && Plain(v).Length > 0) res.Processor = Plain(v);
+            if (info.TryGetValue("Driver Package", out v) && Plain(v).Length > 0) res.Driver = Plain(v);
+            if (info.TryGetValue("CreationDate", out v)) { info.TryGetValue("CreationTime", out time); res.Recorded = When(v, time); }
+            info.TryGetValue("Comment", out v);
+            string note = Plain(v);
+            if (note.StartsWith("Recorded with ZeroHook", StringComparison.Ordinal)) { res.Kind = "ZeroHook"; res.By = note.Substring(14); }
+            else if (cCard >= 0 && map.ContainsKey("CPU") && map.ContainsKey("Resolution")) { res.Kind = "FrameView"; res.By = "NVIDIA FrameView"; }
+            else if (info.Count > 0) { res.Kind = "CapFrameX"; res.By = "CapFrameX"; }
+            else { res.Kind = "PresentMon"; res.By = cPack >= 0 ? "OCAT" : "PresentMon"; }
+            List<List<Chain>> runs = new List<List<Chain>>();
+            runs.Add(new List<Chain>(best.Chains.Values));
+            best.Chains.Clear();
+            return runs;
+        }
+
+        // --- CapFrameX's captures (JSON) ---
+
+        sealed class Json
+        {
+            readonly Chars rd;
+            readonly StringBuilder o = new StringBuilder();
+            public Json(Chars r) { rd = r; }
+
+            public int Next() { int c; while ((c = rd.Peek()) == ' ' || c == '\t' || c == '\r' || c == '\n') rd.Read(); if (c < 0) throw new Refused(Broken); return c; }
+
+            void Take(char want) { if (Next() != want) throw new Refused(Broken); rd.Read(); }
+
+            // A text's first characters, a number, true, false or null, as text
+            public string Simple(bool keep)
+            {
+                o.Length = 0;
+                if (Next() == '"')
+                {
+                    rd.Read();
+                    for (int c = rd.Read(); c != '"'; c = rd.Read())
+                    {
+                        if (c < 0) throw new Refused(Broken);
+                        if (c == '\\')
+                        {
+                            c = rd.Read();
+                            if (c == 'u') { c = 0; for (int i = 0; i < 4; i++) { int h = "0123456789abcdef".IndexOf(char.ToLowerInvariant((char)rd.Read())); if (h < 0) throw new Refused(Broken); c = 16 * c + h; } }
+                            else if (c == 'n' || c == 'r' || c == 't' || c == 'b' || c == 'f') c = ' ';
+                        }
+                        if (keep && o.Length < 4 * MaxText) o.Append((char)c);
+                    }
+                    return keep ? o.ToString() : null;
+                }
+                int n = 0;
+                for (int c = rd.Peek(); c >= 0 && c != ',' && c != ']' && c != '}' && c > ' '; c = rd.Peek())
+                {
+                    if (++n > 64) throw new Refused(Broken);
+                    if (keep) o.Append((char)c);
+                    rd.Read();
+                }
+                if (n == 0) throw new Refused(Broken);
+                return keep ? o.ToString() : null;
+            }
+
+            public void Skip(int depth)
+            {
+                int c = Next();
+                if (depth > MaxDepth) throw new Refused(NotOne);
+                if (c == '{') Each(delegate(string k) { Skip(depth + 1); });
+                else if (c == '[') Items(delegate() { Skip(depth + 1); });
+                else Simple(false);
+            }
+
+            public void Each(Action<string> member)
+            {
+                Take('{');
+                if (Next() == '}') { rd.Read(); return; }
+                while (true)
+                {
+                    if (Next() != '"') throw new Refused(Broken);
+                    string k = Simple(true);
+                    Take(':');
+                    member(k);
+                    if (Next() != ',') { Take('}'); return; }
+                    rd.Read();
+                }
+            }
+
+            public void Items(Action item)
+            {
+                Take('[');
+                if (Next() == ']') { rd.Read(); return; }
+                while (true)
+                {
+                    item();
+                    if (Next() != ',') { Take(']'); return; }
+                    rd.Read();
+                }
+            }
+        }
+
+        static List<List<Chain>> FromJson(Chars rd, ZhOpenedFile res)
+        {
+            Json j = new Json(rd);
+            Dictionary<string, string> info = new Dictionary<string, string>(StringComparer.Ordinal);
+            List<List<Chain>> runs = new List<List<Chain>>();
+            int rows = 0;
+            bool known = false;
+            j.Each(delegate(string top)
+            {
+                if (top == "Info" && j.Next() == '{') j.Each(delegate(string k)
+                {
+                    int c = j.Next();
+                    if (c == '{' || c == '[') { j.Skip(3); return; }
+                    string v = j.Simple(true);
+                    if (info.Count < MaxHead) info[k] = v;
+                });
+                else if (top == "Runs" && j.Next() == '[') j.Items(delegate()
+                {
+                    if (j.Next() != '{') { j.Skip(3); return; }
+                    j.Each(delegate(string k)
+                    {
+                        if (k != "CaptureData" || j.Next() != '{') { j.Skip(4); return; }
+                        known = true;
+                        if (runs.Count >= MaxRuns) throw new Refused("It has more than 20 runs.");
+                        List<Chain> run = new List<Chain>();
+                        Chain one = OneRun(j, res);
+                        rows += one.Rows.Count;
+                        if (rows > MaxFrames) throw new Refused(TooMany);
+                        run.Add(one);
+                        runs.Add(run);
+                    });
+                });
+                else j.Skip(1);
+            });
+            if (!known) throw new Refused(NotOne);
+            string s;
+            res.Programs = 1;
+            res.Kind = "CapFrameX";
+            if (info.TryGetValue("ProcessName", out s)) res.Program = AppName(s);
+            if (info.TryGetValue("GameName", out s)) res.Game = Plain(s);
+            if (info.TryGetValue("GPU", out s)) res.Gpu = Plain(s);
+            if (info.TryGetValue("Processor", out s)) res.Processor = Plain(s);
+            if (info.TryGetValue("GPUDriverVersion", out s)) res.Driver = Plain(s);
+            if (info.TryGetValue("CreationDate", out s)) res.Recorded = When(s, "");
+            if (info.TryGetValue("HAGS", out s)) res.Hags = !s.StartsWith("Dis", StringComparison.OrdinalIgnoreCase) && !s.StartsWith("Off", StringComparison.OrdinalIgnoreCase);
+            info.TryGetValue("AppVersion", out s);
+            res.By = ("CapFrameX " + Plain(s)).Trim();
+            return runs;
+        }
+
+        // A run's lists, one for each column
+        static Chain OneRun(Json j, ZhOpenedFile res)
+        {
+            Dictionary<string, double[]> data = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            foreach (string name in new string[] { "TimeInSeconds", "MsBetweenPresents", "MsInPresentAPI", "MsUntilRenderComplete", "MsUntilDisplayed", "PresentMode", "AllowsTearing", "SyncInterval", "Dropped", "PcLatency", "GpuActive", "CpuActive" }) data[name] = new double[0];
+            j.Each(delegate(string name)
+            {
+                if (!data.ContainsKey(name) || j.Next() != '[') { j.Skip(5); return; }
+                List<double> v = new List<double>();
+                j.Items(delegate()
+                {
+                    int c = j.Next();
+                    if (c == '{' || c == '[') throw new Refused(Broken);
+                    if (v.Count >= MaxFrames) throw new Refused(TooMany);
+                    string s = j.Simple(true);
+                    v.Add(s == "true" ? 1.0 : s == "false" ? 0.0 : Num(s));
+                });
+                data[name] = v.ToArray();
+            });
+            res.KnowsTearing |= data["AllowsTearing"].Length > 0;
+            Func<string, int, double> at = delegate(string n, int i) { double[] v = data[n]; return i < v.Length ? v[i] : double.NaN; };
+            Chain one = new Chain();
+            for (int i = 0; i < data["MsBetweenPresents"].Length; i++)
+            {
+                Row r = new Row();
+                r.Ms = Steps(at("MsBetweenPresents", i));
+                if (r.Ms <= 0) continue;
+                r.At = Clock(at("TimeInSeconds", i) * 1000.0);
+                double sync = at("SyncInterval", i), mode = at("PresentMode", i);
+                r.Sync = (short)(sync >= 0.0 && sync < 100.0 ? (int)sync : -1);
+                r.Tear = at("AllowsTearing", i) == 1.0;
+                r.Mode = (byte)(mode >= 0.0 && mode < Modes.Length ? (int)mode : 0);
+                r.Shown = at("Dropped", i) == 1.0 ? -1 : Steps(at("MsUntilDisplayed", i));
+                r.Done = Steps(at("MsUntilRenderComplete", i)); r.Sim = -1; r.Pc = Steps(at("PcLatency", i)); r.Cpu = Steps(at("CpuActive", i)); r.Wait = Steps(at("MsInPresentAPI", i)); r.GpuLate = -1; r.Gpu = Steps(at("GpuActive", i));
+                one.Rows.Add(r);
+            }
+            return one;
+        }
+    }
+
     // Reads the CSV file PresentMon 2.x wrote and works out a game's frame times with CapFrameX's definitions: average
     // FPS = frames / time; 1% and 0.1% low = the average of the slowest 1% and 0.1% of the frames; stutter = a frame that
     // took more than 2.5 times the running average of the frames up to and with it.
@@ -8849,6 +9846,7 @@ namespace ZeroHook.DpcBench
             public double Cpu;   // ms the game's CPU work on it took (only in Detail)
             public double Pc;    // PC latency in ms, 0 without one
             public double Sim;   // ms from the game starting on the frame before to it starting on this one, 0 without one (only in Detail)
+            public double Done;  // ms from the present until the graphics card had finished the frame, at most until it was shown (only in Detail)
             public int Sync;
             public int Mode;
             public int Line;     // the row's number in the file
@@ -8985,15 +9983,23 @@ namespace ZeroHook.DpcBench
             return v > 0.0 && v < 3.6e7 ? v : 0.0;
         }
 
-        static List<Chain> Read(string csvPath, HashSet<string> apps, List<string> modes, double ticksPerMs, out string error)
+        // An opened file's frames (ZhRecordingFile) in the place of the lines of PresentMon's file
+        sealed class OpenedLines : TextReader
+        {
+            readonly IEnumerator<string> rows;
+            public OpenedLines(IEnumerable<string> from) { rows = from.GetEnumerator(); }
+            public override string ReadLine() { return rows.MoveNext() ? rows.Current : null; }
+        }
+
+        static List<Chain> Read(string csvPath, IEnumerable<string> opened, HashSet<string> apps, List<string> modes, double ticksPerMs, out string error)
         {
             error = "";
             Dictionary<string, Chain> chains = new Dictionary<string, Chain>(StringComparer.Ordinal);
             List<Chain> list = new List<Chain>();
-            using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
+            using (Stream fs = opened == null ? ZhEtlDpcParser.OpenRegularEtlRead(csvPath) : Stream.Null)
             {
                 if (fs == null) { error = "PresentMon wrote no file."; return list; }
-                using (StreamReader rd = new StreamReader(fs, Encoding.UTF8, true, 65536))
+                using (TextReader rd = opened == null ? new StreamReader(fs, Encoding.UTF8, true, 65536) : (TextReader)new OpenedLines(opened))
                 {
                     string head = rd.ReadLine();
                     if (string.IsNullOrWhiteSpace(head)) { error = "PresentMon's file is empty."; return list; }
@@ -9007,6 +10013,8 @@ namespace ZeroHook.DpcBench
                     int cTime = Col(map, "TimeInQPC"), cStart = Col(map, "CPUStartQPC"), cBusy = Col(map, "MsCPUBusy", "CPUBusy"), cWait = Col(map, "MsCPUWait", "CPUWait");
                     int cGpu = Col(map, "MsGPUBusy", "GPUBusy"), cShown = Col(map, "MsUntilDisplayed"), cLat = Col(map, "DisplayLatency");
                     int cPc = Col(map, "MsPCLatency");
+                    // An opened file's stretches without a missing frame: between two of them there is no frame
+                    int cPart = opened != null ? Col(map, "Stretch") : -1;
                     if (cApp != 0 || cPid < 0 || cSwap < 0 || cMode < 0 || (cTime < 0 && (cStart < 0 || cBusy < 0)))
                     {
                         error = "This PresentMon version's file has columns ZeroHook doesn't know.";
@@ -9047,6 +10055,7 @@ namespace ZeroHook.DpcBench
                         f.Gpu = g > 0.0 ? g : 0.0;
                         double pc = cPc >= 0 ? Num(Field(line, cut, n, cPc + shift)) : 0.0;
                         f.Pc = pc > 0.0 ? pc : 0.0;
+                        if (cPart >= 0) int.TryParse(Field(line, cut, n, cPart + shift), NumberStyles.Integer, CultureInfo.InvariantCulture, out f.Part);
                         int sync;
                         f.Sync = (cSync >= 0 && int.TryParse(Field(line, cut, n, cSync + shift), NumberStyles.Integer, CultureInfo.InvariantCulture, out sync)) ? sync : -1;
                         f.Tear = cTear >= 0 && Field(line, cut, n, cTear + shift) == "1";
@@ -9097,12 +10106,12 @@ namespace ZeroHook.DpcBench
 
         // The columns of the CSV file for CapFrameX that are written first, and those that only say the same again
         static readonly string[] OwnColumns = new string[] { "Application", "ProcessID", "SwapChainAddress", "PresentRuntime", "Runtime", "SyncInterval", "PresentFlags", "AllowsTearing",
-            "PresentMode", "Dropped", "TimeInSeconds", "MsBetweenPresents", "MsBetweenDisplayChange", "MsUntilDisplayed", "TimeInQPC", "CPUStartQPC", "FrameTime", "DisplayedTime", "DisplayLatency" };
+            "PresentMode", "Stretch", "Dropped", "TimeInSeconds", "MsBetweenPresents", "MsBetweenDisplayChange", "MsUntilDisplayed", "TimeInQPC", "CPUStartQPC", "FrameTime", "DisplayedTime", "DisplayLatency" };
 
         // The counted frames as a CSV file that CapFrameX opens, without its first lines about the PC (ZeroHook.ps1 adds
         // them when it saves the file). CapFrameX needs TimeInSeconds, Dropped, MsBetweenPresents and
         // MsBetweenDisplayChange: these are the times the figures use. PresentMon's other columns follow as they are.
-        static byte[] Export(string csvPath, List<Fr> rows, List<int> used, long ws, double perMs)
+        static byte[] Export(string csvPath, IEnumerable<string> opened, List<Fr> rows, List<int> used, long ws, double perMs)
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
             Dictionary<int, int> byLine = new Dictionary<int, int>(used.Count);
@@ -9120,10 +10129,10 @@ namespace ZeroHook.DpcBench
             int[] stretch = new int[used.Count];
             for (int k = 1; k < used.Count; k++) stretch[k] = stretch[k - 1] + (used[k] - 1 == used[k - 1] ? 0 : 1);
             for (int i = 1; i < shown.Count; i++) { if (stretch[shown[i]] == stretch[shown[i - 1]]) change[shown[i]] = (rows[used[shown[i]]].D - rows[used[shown[i - 1]]].D) / perMs; }
-            string[] lines = new string[used.Count];
+            string[] lines = new string[opened == null ? used.Count : 0];
             StringBuilder o = new StringBuilder("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange,MsUntilDisplayed");
-            using (FileStream fs = ZhEtlDpcParser.OpenRegularEtlRead(csvPath))
-            using (StreamReader rd = new StreamReader(fs, Encoding.UTF8, true, 65536))
+            using (Stream fs = opened == null ? ZhEtlDpcParser.OpenRegularEtlRead(csvPath) : Stream.Null)
+            using (TextReader rd = opened == null ? new StreamReader(fs, Encoding.UTF8, true, 65536) : (TextReader)new OpenedLines(opened))
             {
                 string[] names = rd.ReadLine().Split(',');
                 int cols = names.Length;
@@ -9143,6 +10152,9 @@ namespace ZeroHook.DpcBench
                 int[] cut = new int[cols + 16];
                 string line;
                 int lineNo = 0;
+                MemoryStream ms = new MemoryStream(used.Count * 180 + 1024);
+                StreamWriter w = new StreamWriter(ms, new UTF8Encoding(false), 65536);
+                w.Write(head + "\r\n");
                 while ((line = rd.ReadLine()) != null)
                 {
                     lineNo++;
@@ -9166,16 +10178,12 @@ namespace ZeroHook.DpcBench
                         if (dot >= 0 && v.Length - dot > 5 && double.TryParse(v, NumberStyles.Float, inv, out d)) v = d.ToString("0.####", inv);
                         o.Append(',').Append(v);
                     }
-                    lines[k] = o.ToString();
+                    // An opened file's rows are in the order of their times already, so they needn't be kept
+                    if (opened == null) lines[k] = o.ToString(); else w.Write(o.Append("\r\n").ToString());
                 }
-                using (MemoryStream ms = new MemoryStream(used.Count * 180 + 1024))
-                using (StreamWriter w = new StreamWriter(ms, new UTF8Encoding(false), 65536))
-                {
-                    w.Write(head + "\r\n");
-                    foreach (string l in lines) { if (l != null) w.Write(l + "\r\n"); }
-                    w.Flush();
-                    return ms.ToArray();
-                }
+                foreach (string l in lines) { if (l != null) w.Write(l + "\r\n"); }
+                w.Flush();
+                return ms.ToArray();
             }
         }
 
@@ -9283,7 +10291,8 @@ namespace ZeroHook.DpcBench
                 {
                     if (r.P < parts[k].First || r.P > parts[k].Last || r.P >= until) continue;
                     Fr f = r;
-                    f.Part = k;
+                    // An opened file's rows have the numbers of their stretches already
+                    if (f.Part == 0) f.Part = k;
                     rows.Add(f);
                 }
             }
@@ -9346,6 +10355,17 @@ namespace ZeroHook.DpcBench
         // Hardware-accelerated GPU scheduling is on (see Limits).
         public static ZhFrameResult Analyze(string csvPath, string[] apps, long windowStartQpc, long windowEndQpc, long[] focusQpc, int[] focusPids, bool hags)
         {
+            return Analyze(csvPath, null, apps, windowStartQpc, windowEndQpc, focusQpc, focusPids, hags);
+        }
+
+        // The frames of an opened file (ZhRecordingFile), in PresentMon's columns with one more, Stretch
+        internal static ZhFrameResult AnalyzeOpened(IEnumerable<string> opened, long start, long end, bool hags)
+        {
+            return Analyze("", opened, new string[] { "game.exe" }, start, end, null, null, hags);
+        }
+
+        static ZhFrameResult Analyze(string csvPath, IEnumerable<string> opened, string[] apps, long windowStartQpc, long windowEndQpc, long[] focusQpc, int[] focusPids, bool hags)
+        {
             ZhFrameResult res = new ZhFrameResult();
             res.Error = "";
             res.App = "";
@@ -9366,7 +10386,7 @@ namespace ZeroHook.DpcBench
                 HashSet<string> appSet = new HashSet<string>(apps ?? new string[0], StringComparer.OrdinalIgnoreCase);
                 List<string> modes = new List<string>();
                 string err;
-                List<Chain> chains = Read(csvPath, appSet, modes, perMs, out err);
+                List<Chain> chains = Read(csvPath, opened, appSet, modes, perMs, out err);
                 if (err.Length > 0) { res.Error = err; return res; }
                 if (chains.Count == 0) { res.Error = "PresentMon saw no frames from the game."; return res; }
                 foreach (Chain c in chains) pidSet.Add(c.Pid);
@@ -9515,6 +10535,7 @@ namespace ZeroHook.DpcBench
                 if (st.Count > ZhFrameGraph.MaxStutters) st.RemoveRange(ZhFrameGraph.MaxStutters, st.Count - ZhFrameGraph.MaxStutters);
                 res.Stutters = st.ToArray();
 
+                res.PcLeftOut = OldStarts(rows, used, perMs);
                 double pcSum = 0.0;
                 int pcCount = 0;
                 foreach (int i in used) { if (rows[i].Pc > 0.0) { pcSum += rows[i].Pc; pcCount++; } }
@@ -9527,7 +10548,7 @@ namespace ZeroHook.DpcBench
                 // Extras: a problem with one of them must not cost the figures
                 try { res.Graph = Graph(res, line, onScreen, ws, we, perMs); }
                 catch { res.Graph = null; }
-                try { res.Csv = Export(csvPath, rows, used, ws, perMs); res.Detail = Detail(res.Csv, (we - ws) / (perMs * 1000.0)); }
+                try { res.Csv = Export(csvPath, opened, rows, used, ws, perMs); res.Detail = Detail(res.Csv, (we - ws) / (perMs * 1000.0)); }
                 catch { }
             }
             catch (Exception ex)
@@ -9596,6 +10617,51 @@ namespace ZeroHook.DpcBench
                 pcs = 0;
             }
             return frames;
+        }
+
+        // PresentMon gives a frame that the game didn't mark the last simulation start it knows, however old that is. Right for
+        // generated frames, which are a few ms behind. But markers also stop for a while, as in a menu where the game switches
+        // frame generation off, or come only with NVIDIA's test clicks, 100 to 300 ms apart: then the latency grows from frame
+        // to frame. So once a start is over 80 ms old, the frames that borrowed it don't count. Frames with the same start have
+        // the same time on the screen minus latency. True: with too few frames left there is no figure, and no frame has one. So it is
+        // for a game that begins to report it late in the check. Not when the frames only weren't shown: that isn't the game's fault.
+        static bool OldStarts(List<Fr> rows, List<int> used, double perMs)
+        {
+            int n = 0;
+            long last = 0;
+            double before = double.NaN, firstAge = 0.0;
+            bool late = false, first = true;
+            List<int> same = new List<int>(), old = new List<int>();
+            for (int k = 0; k < used.Count; k++)
+            {
+                int i = used[k];
+                Fr f = rows[i];
+                if (k > 0 && i - 1 != used[k - 1]) first = true;
+                if (!(f.Pc > 0.0) || f.D <= 0) continue;
+                n++;
+                // age: how old its start is when it is presented (with the clicks' part)
+                double start = (f.D - rows[used[0]].P) / perMs - f.Pc, age = f.Pc - (f.D - f.P) / perMs;
+                bool own = !(Math.Abs(start - before) < 0.01);
+                if (own)
+                {
+                    // The first one after frames that don't count had an old start already: the next one's is over 80 ms younger
+                    if (firstAge - age > 80.0) { late = true; old.AddRange(same); }
+                    // The time since the start before a pause isn't one frame's (SteadyLatency goes by it)
+                    if (late || first && f.Sim > 80.0) { f.Sim = 0.0; rows[i] = f; }
+                    before = start; last = f.P; late = false; firstAge = first ? age : 0.0; same.Clear();
+                }
+                // The first one after frames that don't count can have borrowed its start from one of those
+                if (!own || first) same.Add(i);
+                first = false;
+                if ((f.P - last) / perMs > 80.0) late = true;
+                if (late) { old.AddRange(same); same.Clear(); }
+            }
+            double need = 0.4 * used.Count;
+            int shown = 0;
+            foreach (int i in used) { if (rows[i].D > 0) shown++; }
+            bool few = old.Count > 0 && n - old.Count < need, fromStart = n > 0 && n < need && (shown >= need || n < 0.4 * shown);
+            foreach (int i in few || fromStart ? used : old) { Fr f = rows[i]; f.Pc = 0.0; rows[i] = f; }
+            return few && n >= need || fromStart;
         }
 
         // Takes the chance out of the frames' PC latency. PresentMon's figure has two parts: how long NVIDIA's test clicks
@@ -9702,15 +10768,8 @@ namespace ZeroHook.DpcBench
                     f.Gpu = TimeMs(line, cut, n, cGpu);
                     f.Pc = TimeMs(line, cut, n, cPc);
                     f.Sim = TimeMs(line, cut, n, cSim);
-                    if (f.Pc > 0.0 && shown > 0.0 && f.Pc >= shown)
-                    {
-                        double done = Math.Min(TimeMs(line, cut, n, cDone), shown);
-                        wayGame += f.Pc - shown;
-                        wayGpu += done;
-                        wayScreen += shown - done;
-                        ways++;
-                    }
                     double ready = TimeMs(line, cut, n, cDone);
+                    f.Done = Math.Min(ready, shown);
                     if (f.Cpu > 0.0 && f.Gpu > 0.0 && shown > 0.0 && ready > 0.0)
                     {
                         // MsGPULatency counts from the start of the CPU's work, so that part comes off for the queue
@@ -9731,6 +10790,17 @@ namespace ZeroHook.DpcBench
             }
             if (used.Count < 2) return null;
             for (int i = 0; i + 1 < parts.Count; i++) { Span s = parts[i]; s.End = Math.Min(s.End, parts[i + 1].Start); parts[i] = s; }
+            OldStarts(rows, used, PerMs);
+            foreach (int i in used)
+            {
+                Fr f = rows[i];
+                double shown = (f.D - f.P) / PerMs;
+                if (!(f.Pc > 0.0) || f.D <= 0 || f.Pc < shown) continue;
+                wayGame += f.Pc - shown;
+                wayGpu += f.Done;
+                wayScreen += shown - f.Done;
+                ways++;
+            }
             if (hasSim) SteadyLatency(rows, used, Zero, PerMs);
 
             ZhFrameDetail res = new ZhFrameDetail();
@@ -9936,6 +11006,7 @@ namespace ZeroHook.DpcBench
             // A cap can keep the GPU nearly busy, so the seconds with the GPU under 97% are looked at first; when they show
             // no cap, only the ones where it had time to spare
             if (!FindCaps(res, all, 0.97, len)) FindCaps(res, all, 0.9, len);
+            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Kind == '-') kv.Value.Kind = '?'; }
 
             double gMs = 0.0, mMs = 0.0, cMs = 0.0, vMs = 0.0, pMs = 0.0, sumMs = 0.0;
             foreach (KeyValuePair<int, Slice> kv in all)
@@ -9976,7 +11047,7 @@ namespace ZeroHook.DpcBench
         static bool FindCaps(ZhFrameResult res, List<KeyValuePair<int, Slice>> all, double gpuBelow, double len)
         {
             List<KeyValuePair<int, Slice>> rest = new List<KeyValuePair<int, Slice>>();
-            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Gpu < gpuBelow * kv.Value.Ms) rest.Add(kv); }
+            foreach (KeyValuePair<int, Slice> kv in all) { if (kv.Value.Kind == '?' && kv.Value.Gpu < gpuBelow * kv.Value.Ms) rest.Add(kv); }
             List<double> spread = new List<double>(), chance = new List<double>(), steps = new List<double>();
             for (int i = 0; i < rest.Count; i++)
             {
@@ -9996,8 +11067,8 @@ namespace ZeroHook.DpcBench
             // The FPS' own spread, from the typical step between two seconds (half seconds vary twice as much)
             double unit = 1000.0 / len, own = Median(steps) / 0.954;
             if (own > 0.003 * unit || (own > 0.6 * Median(chance) && Median(spread) > 0.025)) return false;
-            bool found = false;
-            for (int round = 0; round < 3; round++)
+            int caps = 0;
+            for (int round = 0; round < 6 && caps < 3; round++)
             {
                 // The value with the most seconds within 0.3%. They must be most of the ones within 1% (which count as capped
                 // as well): FPS that only drift slowly, as in a quiet scene, don't gather around one value like that
@@ -10017,19 +11088,88 @@ namespace ZeroHook.DpcBench
                     if (close > most) { most = close; around = near; at = c.Value.Rate; }
                 }
                 if (around < 3 || around < 0.15 * all.Count || most < 0.7 * around) break;
+                List<Slice> same = new List<Slice>();
+                foreach (KeyValuePair<int, Slice> o in rest) { if (o.Value.Kind == '?' && Math.Abs(o.Value.Rate - at) <= 0.01 * unit * at) same.Add(o.Value); }
+                // FPS as even as these can also be a quiet scene: its seconds are put aside, and another value can still be a cap
+                if (FollowsGpu(same, len)) { foreach (Slice s in same) s.Kind = '-'; continue; }
                 List<double> rates = new List<double>();
-                foreach (KeyValuePair<int, Slice> o in rest)
+                foreach (Slice s in same)
                 {
-                    Slice s = o.Value;
-                    if (s.Kind != '?' || Math.Abs(s.Rate - at) > 0.01 * unit * at) continue;
                     s.Kind = s.SyncMs >= 0.8 * s.Ms ? 'V' : 'C';
                     rates.Add(s.Rate);
                 }
-                found = true;
-                if (round == 0) res.CapFps = Median(rates);
-                else if (round == 1) res.CapFps2 = Median(rates);
+                caps++;
+                if (caps == 1) res.CapFps = Median(rates);
+                else if (caps == 2) res.CapFps2 = Median(rates);
             }
-            return found;
+            return caps > 0;
+        }
+
+        // Whether the GPU set the pace in these seconds, although their FPS are as even as at a cap: a scene in which hardly anything
+        // moves, as when the player stands still. At a cap the frames stay equally long however long the GPU needs for them (slope
+        // -0.02 to 0.01 in twelve real recordings, two of them of a still scene), at the GPU's limit they get longer with it (0.75 to
+        // 1.36 in still scenes of 15 and 30 s). The order of the seconds has to say it too, and so do the others without the one that says
+        // it the loudest: at a cap, a single hitch makes both longer.
+        // From 10 seconds on: a few of them say nothing.
+        static bool FollowsGpu(List<Slice> same, double len)
+        {
+            int n = same.Count;
+            if (n * len < 10000.0) return false;
+            double[] frame = new double[n], gpu = new double[n];
+            List<double> busy = new List<double>(n);
+            for (int i = 0; i < n; i++)
+            {
+                frame[i] = same[i].Ms / same[i].Count;
+                gpu[i] = same[i].Gpu / same[i].Count;
+                busy.Add(same[i].Gpu / same[i].Ms);
+            }
+            if (Median(busy) < 0.85) return false;
+            double slope, unused, together = Correlation(gpu, frame, out slope);
+            if (slope < 0.5 || slope > 2.0 || together < 0.6 || Correlation(Ranks(gpu), Ranks(frame), out unused) < 0.4) return false;
+            double gpuMean = 0.0, frameMean = 0.0, most = double.NegativeInfinity;
+            int loudest = 0;
+            for (int i = 0; i < n; i++) { gpuMean += gpu[i] / n; frameMean += frame[i] / n; }
+            for (int i = 0; i < n; i++)
+            {
+                double says = (gpu[i] - gpuMean) * (frame[i] - frameMean);
+                if (says > most) { most = says; loudest = i; }
+            }
+            double[] gpuRest = new double[n - 1], frameRest = new double[n - 1];
+            for (int i = 0, k = 0; i < n; i++)
+            {
+                if (i == loudest) continue;
+                gpuRest[k] = gpu[i];
+                frameRest[k++] = frame[i];
+            }
+            // Only the slope: in real still scenes the rest is often too even for a clear correlation (2 of 14 would be called a cap)
+            Correlation(gpuRest, frameRest, out slope);
+            return slope >= 0.5 && slope <= 2.0;
+        }
+
+        // How much two series move together (Pearson), and the slope of the second over the first. 0 when the first one hardly moves
+        static double Correlation(double[] x, double[] y, out double slope)
+        {
+            int n = x.Length;
+            double mx = 0.0, my = 0.0, xx = 0.0, yy = 0.0, xy = 0.0;
+            for (int i = 0; i < n; i++) { mx += x[i] / n; my += y[i] / n; }
+            for (int i = 0; i < n; i++) { double a = x[i] - mx, b = y[i] - my; xx += a * a; yy += b * b; xy += a * b; }
+            slope = 0.0;
+            if (xx <= 1e-8 * mx * mx * n || yy <= 0.0) return 0.0;
+            slope = xy / xx;
+            return xy / Math.Sqrt(xx * yy);
+        }
+
+        // 1 for the smallest value, and so on; equal ones share their places
+        static double[] Ranks(double[] v)
+        {
+            double[] r = new double[v.Length];
+            for (int i = 0; i < v.Length; i++)
+            {
+                int less = 0, equal = 0;
+                foreach (double o in v) { if (o < v[i]) less++; else if (o == v[i]) equal++; }
+                r[i] = less + 0.5 * (equal + 1);
+            }
+            return r;
         }
     }
 
@@ -10148,6 +11288,319 @@ namespace ZeroHook
         public int Files;
         public long Bytes;
         public string[] Programs = new string[0];
+    }
+
+    // Several mods use the same file names (version.dll, winmm.dll, dxgi.dll ...). Most of them say in their product name which one they
+    // are. For these few it takes a closer look at the file.
+    public static class ModFileNative
+    {
+        // What it is, a text that is in its file, and what lies beside the file (one of these files or folders). Neither is enough alone: two
+        // such mods can lie in one folder.
+        static readonly string[][] Signs = new string[][] {
+            new string[] { "DLSSGMod", "dlssg_sm86", "dlssg_sm86.ini", "dlssg_sm86" },
+            new string[] { "ANR", "anr.ini", "anr" },
+            new string[] { "bitfix", "bitfix", "bitfix" },
+            new string[] { "asi", ".asi", "*.asi", "scripts\\*.asi", "plugins\\*.asi" }
+        };
+        const int Most = 16 * 1024 * 1024;   // none of these mods is as big
+        static readonly Dictionary<string, string> texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // The version as Windows notes it when a program crashes: the four numbers. The text beside them is the maker's, "v1.2.3" or nothing
+        // at all. "" when the file can't be read.
+        public static string FixedVersion(string path)
+        {
+            try
+            {
+                System.Diagnostics.FileVersionInfo v = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                return v.FileMajorPart + "." + v.FileMinorPart + "." + v.FileBuildPart + "." + v.FilePrivatePart;
+            }
+            catch { return ""; }
+        }
+
+        // "" for a file that is none of them. "?" when only its text can tell and it hasn't been read yet: with readText it is read, once for
+        // each path, size and time. That has no place on the window's thread.
+        public static string Look(string path, bool readText)
+        {
+            try
+            {
+                System.Diagnostics.FileVersionInfo v = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                // MFG Unlock is built on ReShade's code and has its product name, description and file name. Only this line is its own.
+                if (("" + v.ProductVersion).IndexOf("MFG Unlock core", StringComparison.OrdinalIgnoreCase) >= 0) return "MFGUnlock";
+                if (("" + v.ProductName + v.FileDescription + v.OriginalFilename).Trim().Length > 0) return "";
+                // Any program can write a path into Windows' log, and most games' folders. ZeroHook has administrator rights: it follows no link
+                // to a share or to a place that is closed to others.
+                if (SecNative.HasUnsafeReparsePointInChain(path)) return "";
+                string folder = Path.GetDirectoryName(path), inside = null;
+                bool nvngx = Path.GetFileName(path).Equals("_nvngx.dll", StringComparison.OrdinalIgnoreCase);
+                foreach (string[] s in Signs)
+                {
+                    // ANR always has that name and the others never do. A mod's file can hold the name of another one that it looks for.
+                    if ((s[0] == "ANR") != nvngx) continue;
+                    bool there = false;
+                    for (int i = 2; i < s.Length && !there; i++) there = IsBeside(folder + "\\" + s[i]);
+                    if (!there) continue;
+                    if (inside == null) inside = TextsIn(path, readText);
+                    if (inside == "?") return "?";
+                    if (inside.Contains("|" + s[0] + "|")) return s[0];
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static bool IsBeside(string what)
+        {
+            if (what.IndexOf('*') < 0) return File.Exists(what) || Directory.Exists(what);
+            int cut = what.LastIndexOf('\\');
+            string list = what.Substring(0, cut);
+            return Directory.Exists(list) && !SecNative.IsUnsafeReparsePoint(list) && Directory.GetFiles(list, what.Substring(cut + 1)).Length > 0;
+        }
+
+        // Which of the texts are in the file: "|ANR|". "" for a big file.
+        static string TextsIn(string path, bool read)
+        {
+            FileInfo f = new FileInfo(path);
+            string key = path + "|" + f.LastWriteTimeUtc.Ticks + "|", found;
+            if (!read)
+            {
+                if (f.Length > Most) return "";
+                lock (texts) { return texts.TryGetValue(key + f.Length, out found) ? found : "?"; }
+            }
+            // Opened once: the size that is looked at is the size of what is read, whatever is put in its place meanwhile
+            byte[] all;
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (s.Length > Most) return "";
+                key += s.Length;
+                lock (texts) { if (texts.TryGetValue(key, out found)) return found; }
+                all = new byte[(int)s.Length];
+                int got = 0, more;
+                while (got < all.Length && (more = s.Read(all, got, all.Length - got)) > 0) got += more;
+            }
+            found = "|";
+            // An ASI Loader can have its text in two bytes for each letter
+            foreach (string[] s in Signs) if (Has(all, s[1], 1) || (s[0] == "asi" && Has(all, s[1], 2))) found += s[0] + "|";
+            lock (texts) { if (texts.Count >= 512) texts.Clear(); texts[key] = found; }
+            return found;
+        }
+
+        // step: how many bytes a letter has
+        static bool Has(byte[] all, string word, int step)
+        {
+            for (int i = 0; i <= all.Length - word.Length * step; i++)
+            {
+                int n = 0;
+                while (n < word.Length && all[i + n * step] == word[n] && (step == 1 || all[i + n * step + 1] == 0)) n++;
+                if (n == word.Length) return true;
+            }
+            return false;
+        }
+    }
+
+    // A file in a game's folder that can be a mod's, whether the game has loaded it or not
+    public sealed class BesideFile
+    {
+        public string Path = "";
+        public string Name = "";       // as seen from that folder: "scripts\x.asi"
+        public int Bits;               // 64 or 32
+        public DateTime CreatedUtc;
+        public bool InMain;            // in the game's main folder, while its .exe is in a folder below it
+        public string LeftOut = "";    // an add-on that ReShade didn't load, by ReShade's own words: limited, off, version, missing, left
+    }
+
+    // What lies in a game's folder, for the mods that the game hasn't loaded. For the background job only. No link is followed, as in ModFileNative.
+    public static class BesideNative
+    {
+        const long MostLog = 16 * 1024 * 1024;
+        const int MostFiles = 300, MostNames = 50000;   // far more than a game's folder has
+
+        // names: the file names that mods take. A file with another ending, such as dxgi.dll.disabled, was switched off by somebody.
+        public static BesideFile[] Look(string exe, string mainFolder, string[] names, string[] loaded, DateTime startedUtc)
+        {
+            List<BesideFile> found = new List<BesideFile>();
+            try
+            {
+                string folder = Path.GetDirectoryName(exe), main = ("" + mainFolder).TrimEnd('\\');
+                HashSet<string> known = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+                Take(found, folder, "", known, false);
+                Take(found, folder, "scripts\\", null, false);
+                Take(found, folder, "plugins\\", null, false);
+                if (main.Length > 3 && folder.StartsWith(main + "\\", StringComparison.OrdinalIgnoreCase) && IsOnlyPlace(exe, main)) Take(found, main, "", known, true);
+                HashSet<string> inGame = new HashSet<string>(loaded, StringComparer.OrdinalIgnoreCase);
+                foreach (BesideFile f in found)
+                {
+                    if (f.InMain || !IsAddon(f.Path) || inGame.Contains(f.Path)) continue;
+                    AskReShade(found, folder, Path.GetFileName(exe), startedUtc);
+                    break;
+                }
+            }
+            catch { }
+            return found.ToArray();
+        }
+
+        // A mod in the main folder lies wrong only when the game's .exe isn't there. This one can be a launcher or a helper of a game whose .exe is.
+        // Sure is an Unreal game (a small .exe in the main folder only starts it), and a main folder without any .exe.
+        static bool IsOnlyPlace(string exe, string main)
+        {
+            if (Path.GetFileName(exe).IndexOf("launcher", StringComparison.OrdinalIgnoreCase) >= 0 || SecNative.HasUnsafeReparsePointInChain(main)) return false;
+            string at = Path.GetDirectoryName(exe).ToLowerInvariant();
+            if (at.IndexOf("\\engine\\binaries\\", StringComparison.Ordinal) >= 0) return false;
+            if (at.EndsWith("\\binaries\\win64", StringComparison.Ordinal) || at.EndsWith("\\binaries\\wingdk", StringComparison.Ordinal) || at.EndsWith("\\binaries\\win32", StringComparison.Ordinal)) return true;
+            return Directory.GetFiles(main, "*.exe").Length == 0;
+        }
+
+        static bool IsAddon(string path)
+        {
+            string end = Path.GetExtension(path).ToLowerInvariant();
+            return end == ".addon" || end == ".addon64" || end == ".addon32";
+        }
+
+        // known: null takes only plug-ins
+        static void Take(List<BesideFile> found, string folder, string sub, HashSet<string> known, bool main)
+        {
+            string from = (folder + "\\" + sub).TrimEnd('\\');
+            if (SecNative.HasUnsafeReparsePointInChain(from) || !Directory.Exists(from)) return;
+            int names = 0;
+            foreach (string path in Directory.EnumerateFiles(from))
+            {
+                if (found.Count >= MostFiles || ++names > MostNames) return;
+                string name = Path.GetFileName(path);
+                if (!name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) && (known == null || (!known.Contains(name) && !IsAddon(name)))) continue;
+                try
+                {
+                    if (SecNative.IsUnsafeReparsePoint(path)) continue;
+                    BesideFile f = new BesideFile();
+                    f.Path = path; f.Name = sub + name; f.InMain = main; f.Bits = BitsOf(path); f.CreatedUtc = File.GetCreationTimeUtc(path);
+                    if (f.Bits != 0) found.Add(f);
+                }
+                catch { }
+            }
+        }
+
+        // From the file's header. 0: no program file for these two
+        static int BitsOf(string path)
+        {
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                byte[] b = new byte[64];
+                if (s.Read(b, 0, 64) < 64 || b[0] != 'M' || b[1] != 'Z') return 0;
+                int at = BitConverter.ToInt32(b, 60);
+                if (at < 64 || at > s.Length - 6) return 0;
+                s.Position = at;
+                if (s.Read(b, 0, 6) < 6 || b[0] != 'P' || b[1] != 'E' || b[2] != 0 || b[3] != 0) return 0;
+                int machine = BitConverter.ToUInt16(b, 4);
+                return machine == 0x8664 ? 64 : machine == 0x14c ? 32 : 0;
+            }
+        }
+
+        // Shared, because the game has them open, and only as far as they went then: a log can grow all the time. null: not there, a link, or too big
+        static StreamReader Open(string path, long most)
+        {
+            if (SecNative.IsUnsafeReparsePoint(path) || !File.Exists(path)) return null;
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (s.Length > most) return null;
+                byte[] all = new byte[(int)s.Length];
+                int got = 0, more;
+                while (got < all.Length && (more = s.Read(all, got, all.Length - got)) > 0) got += more;
+                return new StreamReader(new MemoryStream(all, 0, got), Encoding.UTF8);
+            }
+        }
+
+        // Why ReShade didn't load an add-on, by its log of this session and its settings. It loads its add-ons anew several times in a session, so the
+        // last round counts. A line that isn't word for word one of ReShade's says nothing, and neither does another session's log.
+        static void AskReShade(List<BesideFile> found, string folder, string exe, DateTime startedUtc)
+        {
+            string log = folder + "\\ReShade.log", line;
+            Dictionary<string, string> said = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            using (StreamReader r = Open(log, MostLog))
+            {
+                if (r == null || !IsThisSession(r.ReadLine(), exe, startedUtc, File.GetLastWriteTimeUtc(log))) return;
+                string now = null, thread = "", of;
+                while ((line = r.ReadLine()) != null)
+                {
+                    if (line.IndexOf("dd-on", StringComparison.Ordinal) < 0) continue;
+                    System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(line, @"^\d\d:\d\d:\d\d:\d\d\d \[ *(\d+)\] \| (?:ERROR|WARN |INFO ) \| (.+)$");
+                    if (!m.Success) continue;
+                    string by = m.Groups[1].Value, say = m.Groups[2].Value;
+                    int code = say.LastIndexOf("' with error code ", StringComparison.Ordinal);
+                    if (say.StartsWith("Searching for add-ons (", StringComparison.Ordinal)) { said.Clear(); now = null; }
+                    else if ((of = FileIn(say, "Loading add-on from '", "' ...")) != null) { said[of] = ""; now = of; thread = by; }
+                    else if ((of = FileIn(say, "Skipped loading add-on from '", "' because this build of ReShade has only limited add-on functionality.")) != null) said[of] = "limited";
+                    else if ((of = FileIn(say, "Failed to load add-on from '", "' because initialization was not successful!")) != null ||
+                        (of = FileIn(say, "No add-on was registered by '", "'. Unloading again ...")) != null) LeftOut(said, of, "left");
+                    else if (code > 0 && (of = FileIn(say.Substring(0, code + 1), "Failed to load add-on from '", "'")) != null)
+                        LeftOut(said, of, say.Substring(code) == "' with error code 126!" ? "missing" : "left");
+                    else if (now == null || by != thread) continue;
+                    else if (say == "> Add-on failed to initialize or is disabled. Skipped.") LeftOut(said, now, "left");
+                    else if (say.StartsWith("Failed to register add-on, because the requested API version (", StringComparison.Ordinal) && say.EndsWith(")!", StringComparison.Ordinal)) said[now] = "version";
+                    else if (say.StartsWith("Registered add-on \"", StringComparison.Ordinal)) said[now] = "loaded";
+                }
+            }
+            HashSet<string> off = SwitchedOff(folder + "\\ReShade.ini");
+            foreach (BesideFile f in found)
+            {
+                string why;
+                if (f.InMain || !IsAddon(f.Path)) continue;
+                if (!said.TryGetValue(f.Path, out why)) why = "";
+                if (why == "loaded") continue;
+                // ReShade passes one that is switched off without a word, or with the same line as one that failed
+                f.LeftOut = (why == "" || why == "left") && off.Contains(Path.GetFileName(f.Path)) ? "off" : why;
+            }
+        }
+
+        // The reason comes before the line that says it wasn't loaded
+        static void LeftOut(Dictionary<string, string> said, string file, string why)
+        {
+            string had;
+            if (!said.TryGetValue(file, out had) || had != "version") said[file] = why;
+        }
+
+        // The file between these two texts, null for another line
+        static string FileIn(string say, string before, string after)
+        {
+            if (say.Length <= before.Length + after.Length || !say.StartsWith(before, StringComparison.Ordinal) || !say.EndsWith(after, StringComparison.Ordinal)) return null;
+            string file = say.Substring(before.Length, say.Length - before.Length - after.Length);
+            try { return Path.GetFullPath(file); } catch { return null; }
+        }
+
+        // The log starts with the time of the day and the program it runs in
+        static bool IsThisSession(string first, string exe, DateTime startedUtc, DateTime writtenUtc)
+        {
+            if (first == null || first.Length > 2000) return false;   // two paths; a made-up line of megabytes would keep the search below busy for hours
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(first,
+                @"^([01]\d|2[0-3]):([0-5]\d):([0-5]\d):\d\d\d \[ *\d+\] \| INFO  \| Initializing crosire's ReShade version '[^']+' \((?:32|64)-bit\) loaded from '.+' into '(.+)' \(0x[0-9A-Fa-f]+\)");
+            if (!m.Success || !string.Equals(Path.GetFileName(m.Groups[4].Value), exe, StringComparison.OrdinalIgnoreCase) || writtenUtc < startedUtc.AddMinutes(-1)) return false;
+            TimeSpan at = new TimeSpan(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value));
+            double off = Math.Abs((at - startedUtc.ToLocalTime().TimeOfDay).TotalMinutes);
+            return Math.Min(off, 1440 - off) <= 3;
+        }
+
+        // The add-ons that somebody unticked in ReShade: "Name@file.addon64". Its own two have no file.
+        static HashSet<string> SwitchedOff(string ini)
+        {
+            HashSet<string> off = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (StreamReader r = Open(ini, 1024 * 1024))
+                {
+                    string line; bool addon = false;
+                    while (r != null && (line = r.ReadLine()) != null)
+                    {
+                        if (line.StartsWith("[", StringComparison.Ordinal)) addon = line.Trim().Equals("[ADDON]", StringComparison.OrdinalIgnoreCase);
+                        if (!addon || !line.StartsWith("DisabledAddons=", StringComparison.OrdinalIgnoreCase)) continue;
+                        // Two commas are one that belongs to a name
+                        foreach (string one in line.Substring(15).Replace(",,", "\n").Split(','))
+                        {
+                            int at = one.IndexOf('@');
+                            if (at >= 0) off.Add(one.Substring(at + 1).Replace('\n', ',').Trim());
+                        }
+                    }
+                }
+            }
+            catch { }
+            return off;
+        }
     }
 
     public static class SecNative
@@ -10440,7 +11893,7 @@ namespace ZeroHook
             return @"\\?\" + fullPath;
         }
 
-        static string GetFinalPathClean(SafeFileHandle handle)
+        internal static string GetFinalPathClean(SafeFileHandle handle)
         {
             return GetFinalPathClean(handle, new StringBuilder(1024));
         }
@@ -11869,6 +13322,1119 @@ namespace ZeroHook
     }
 }
 
+namespace ZeroHook
+{
+    using System.Collections;
+    using System.Diagnostics;
+    using System.ServiceProcess;
+    using System.Text.RegularExpressions;
+    using System.Threading;
+    using Microsoft.Win32;
+
+    // One entry of the PC's list of installed programs
+    public sealed class InstalledProgram
+    {
+        public string SubKeyName { get; set; }
+        public string DisplayName { get; set; }
+        public string DisplayVersion { get; set; }
+        public string Publisher { get; set; }
+        public string InstallLocation { get; set; }
+        public string DisplayIcon { get; set; }
+        public string UninstallString { get; set; }
+    }
+
+    public sealed class ServiceEntry
+    {
+        public string Name;
+        public string DisplayName;
+        public string Status;
+    }
+
+    // The folder of a launcher or an overlay tool that was found outside the default paths
+    public sealed class AppFolder
+    {
+        public string Group { get; set; }
+        public string Path { get; set; }
+        public string PathLower { get; set; }
+        public string Source { get; set; }
+    }
+
+    // What the search has to say in ZeroHook's log, in the order it happened: a line (Message), something that couldn't be read
+    // (Context, Target, Error), a drive that isn't there (Drive), or a list that wasn't handed in (Missing)
+    public sealed class SearchNote
+    {
+        public string Message;
+        public string Context;
+        public string Target;
+        public Exception Error;
+        public string Drive;
+        public string Missing;
+    }
+
+    // The search for overlay DLLs: which folders belong to launchers and overlay tools, and the walk through them. It only reads.
+    // ZeroHook.ps1 hands in the lists and the rules that it needs elsewhere too (New-OverlaySearch), keeps what was found, and
+    // looks itself at what is blocked. The first check of the start gets its answer from a thread of its own (Start).
+    public sealed class OverlaySearch
+    {
+        // --- Handed in ---
+        public Hashtable[] Sources;             // $AppFolderSources
+        public string[] BasePaths;              // the default folders
+        public string[] LayerKeys;              // where Vulkan layers are registered
+        public string UserRoot;                 // the registry of the account ZeroHook works for
+        public string[] Names;                  // the files to look for
+        public HashSet<string> SkipNames;       // names of folders that never hold a DLL
+        public string LeftOutPattern;           // folders the search never goes into, such as game libraries
+        public string[] MoreBroadFolders;       // another account's folders that are too broad to search
+        public Func<string, bool> AccountPath;  // set when the account can't be trusted with paths: whether one that its registry names may be used
+        public bool AsSystem;                   // programs of every session count, not only those of ZeroHook's own
+        public bool Debug;
+        public InstalledProgram[] Programs;     // read here when nobody hands them in
+
+        // --- Found ---
+        public AppFolder[] AppFolders;          // the longest path first, so that the most specific folder decides
+        public HashSet<string> LeftOutFolders;  // subfolders of these apps that are never searched
+        public string[] RtssFolders;
+        public string RtssSign;                 // changes with everything FindRenamedHooks goes by
+        public string[] HookCandidates;         // RTSS hooks under another name, before the rule for files ZeroHook may change
+        public string SteamRoot;
+        public HashSet<string> Shallow;         // folders of which only their own files are looked at
+        public string[] SearchPaths;
+        public readonly List<FileInfo> Files = new List<FileInfo>();
+        public readonly HashSet<string> Seen = Set();
+        public int Skipped;                     // folders that couldn't be read
+        public ServiceEntry[] Services;
+
+        const string RtssGroup = "RTSS / RIVATUNER";
+        static readonly string[] UninstallKeys = new string[]
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        };
+        readonly Dictionary<string, bool> drives = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        List<SearchNote> notes = new List<SearchNote>();
+        List<string> paths = new List<string>();
+        HashSet<string> pathsSeen = Set();
+        Regex leftOut;
+
+        static HashSet<string> Set() { return new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+        // As PowerShell's -match: the case doesn't matter, by the rules of the user's language
+        static Regex Rx(string pattern) { return new Regex(pattern, RegexOptions.IgnoreCase); }
+        // As PowerShell's -ieq
+        static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.InvariantCultureIgnoreCase); }
+        static bool Starts(string text, string with) { return text.StartsWith(with, StringComparison.OrdinalIgnoreCase); }
+        static bool Within(string path, string folder) { return Same(path, folder) || Starts(path, folder + "\\"); }
+
+        readonly HashSet<string> missing = Set();
+
+        // A list that wasn't handed in counts as an empty one. What only it names isn't found then, which looks as if there were nothing: the log says it
+        T[] Have<T>(T[] list, string name) where T : class
+        {
+            T[] all = list == null ? new T[0] : Array.FindAll(list, delegate(T x) { return x != null; });
+            if (all.Length == 0) Lacks(name);
+            return all;
+        }
+
+        void Lacks(string name) { if (missing.Add(name)) notes.Add(new SearchNote { Missing = name }); }
+        void Say(string text) { notes.Add(new SearchNote { Message = text }); }
+        void NotRead(string context, string target, Exception e) { notes.Add(new SearchNote { Context = context, Target = target, Error = e }); }
+
+        // What has to be said since the last call
+        public SearchNote[] TakeNotes()
+        {
+            SearchNote[] all = notes.ToArray();
+            notes.Clear();
+            return all;
+        }
+
+        // ---- Paths. The same rules as Normalize-StorePath, Test-IsReparsePoint and Test-PathHasReparsePoint, which the rest of
+        // ZeroHook.ps1 needs without this helper (a suite compares them).
+
+        // Cleans up a path from the registry or a list. "" for a share, for anything without a drive letter, and on a drive that isn't there
+        public string Clean(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            string p = path.Trim().Trim('"').Replace('/', '\\');
+            if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) p = p.Substring(4);
+            if (p.Length < 3 || !IsDriveLetter(p[0]) || p[1] != ':' || p[2] != '\\') return "";
+            StringBuilder b = new StringBuilder(p.Length);
+            foreach (char c in p) if (c != '\\' || b.Length == 0 || b[b.Length - 1] != '\\') b.Append(c);
+            while (b.Length > 3 && b[b.Length - 1] == '\\') b.Length--;
+            p = b.ToString();
+            return DriveThere(p) ? p : "";
+        }
+
+        static bool IsDriveLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+        bool DriveThere(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length < 2 || path[1] != ':' || !IsDriveLetter(path[0])) return true;
+            string letter = path.Substring(0, 1).ToUpperInvariant();
+            bool there;
+            if (drives.TryGetValue(letter, out there)) return there;
+            there = Directory.Exists(letter + @":\");
+            drives[letter] = there;
+            if (!there) notes.Add(new SearchNote { Drive = letter });
+            return there;
+        }
+
+        // Whether a folder is there. One that isn't is remembered (see Changed)
+        bool There(string folder)
+        {
+            if (Directory.Exists(folder)) return true;
+            absent.Add(folder);
+            return false;
+        }
+
+        static bool IsLink(string path)
+        {
+            try { return SecNative.IsUnsafeReparsePoint(path); } catch { return true; }
+        }
+
+        // Every folder on the way as it is written, so also a link that ".." leaves again
+        static bool HasLink(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                for (string at = path.TrimEnd('\\'); !string.IsNullOrEmpty(at) && at.Length > 3; at = Path.GetDirectoryName(at)) if (IsLink(at)) return true;
+                return false;
+            }
+            catch { return true; }
+        }
+
+        static readonly Regex InProfiles = Rx(@"^[A-Za-z]:\\Users\\");
+
+        bool IsLeftOut(string path)
+        {
+            if (leftOut == null)
+            {
+                if (string.IsNullOrEmpty(LeftOutPattern)) Lacks("ExcludedPathRegex");
+                leftOut = new Regex(LeftOutPattern ?? "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+            return leftOut.IsMatch(path);
+        }
+
+        static readonly Regex InstallerCache = Rx(@"\\(Package Cache|Installer|Temp)(\\|$)");
+
+        // False for folders that must never become a search root: drive roots, Windows, the top of Program Files, ProgramData or
+        // the user profile, installer caches, and game libraries
+        public bool IsUsable(string path)
+        {
+            string p = Clean(path);
+            if (p.Length <= 3 || !Path.IsPathRooted(p)) return false;
+            if (!There(p) || IsLink(p)) return false;
+            if (InProfiles.IsMatch(p) && HasLink(p)) return false;
+            // The rest by where it leads: "C:\Program Files\App\.." and "C:\PROGRA~1" are Program Files too
+            p = Path.GetFullPath(p).TrimEnd('\\');
+            if (p.Length <= 3 || (InProfiles.IsMatch(p) && HasLink(p))) return false;
+            if (IsLeftOut(p + "\\") || InstallerCache.IsMatch(p)) return false;
+            if (Directory.Exists(p + @"\steamapps") || File.Exists(p + @"\steamapps")) return false;
+            string windows = Clean(Environment.GetEnvironmentVariable("SystemRoot"));
+            if (windows.Length > 0 && Within(p, windows)) return false;
+            string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+            List<string> broad = new List<string>();
+            foreach (string name in new string[] { "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PUBLIC" }) broad.Add(Environment.GetEnvironmentVariable(name));
+            broad.Add(Environment.GetEnvironmentVariable("LOCALAPPDATA") + @"\Programs");
+            if (!string.IsNullOrEmpty(profile)) broad.Add(Path.GetDirectoryName(profile));
+            // Working for another account or from SYSTEM (see WHOSE ACCOUNT): its folders are as broad as the running account's
+            if (MoreBroadFolders != null) broad.AddRange(MoreBroadFolders);
+            foreach (string b in broad)
+            {
+                string n = Clean(b);
+                // The folder itself, or a folder above it, is too broad to search
+                if (n.Length > 0 && Within(n, p)) return false;
+            }
+            return true;
+        }
+
+        // ---- The registry ----
+
+        // A key by PowerShell's name for it (HKLM:\, HKCU:\ or HKU:\), for reading. null when it isn't there
+        static RegistryKey Open(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            if (Starts(path, @"HKLM:\")) return Registry.LocalMachine.OpenSubKey(path.Substring(6), false);
+            if (Starts(path, @"HKCU:\")) return Registry.CurrentUser.OpenSubKey(path.Substring(6), false);
+            if (Starts(path, @"HKU:\")) return Registry.Users.OpenSubKey(path.Substring(5), false);
+            return null;
+        }
+
+        // A value as text, as PowerShell's [string] makes it: the parts of a list with a space between them
+        static string Text(object value)
+        {
+            if (value == null) return "";
+            string s = value as string;
+            if (s != null) return s;
+            IEnumerable list = value as IEnumerable;
+            if (list == null) return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+            StringBuilder b = new StringBuilder();
+            foreach (object o in list) b.Append(b.Length > 0 ? " " : "").Append(Text(o));
+            return b.ToString();
+        }
+
+        // The first of these values that holds any text, "" when none does. "(default)" is the key's own value
+        static string FirstText(string path, params object[] names)
+        {
+            foreach (object name in names)
+            {
+                try
+                {
+                    using (RegistryKey k = Open(path))
+                    {
+                        if (k == null) return "";
+                        string n = (string)name;
+                        string text = Text(k.GetValue(n == "(default)" ? "" : n, null));
+                        if (!string.IsNullOrWhiteSpace(text)) return text;
+                    }
+                }
+                catch { }
+            }
+            return "";
+        }
+
+        // The programs of the PC's own list, in both of its places
+        public static InstalledProgram[] ListPrograms()
+        {
+            List<InstalledProgram> list = new List<InstalledProgram>();
+            foreach (string sub in UninstallKeys)
+            {
+                try
+                {
+                    using (RegistryKey root = Registry.LocalMachine.OpenSubKey(sub, false))
+                    {
+                        if (root == null) continue;
+                        foreach (string name in root.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using (RegistryKey k = root.OpenSubKey(name, false))
+                                {
+                                    if (k == null) continue;
+                                    list.Add(new InstalledProgram
+                                    {
+                                        SubKeyName = name,
+                                        DisplayName = Text(k.GetValue("DisplayName", "")),
+                                        DisplayVersion = Text(k.GetValue("DisplayVersion", "")),
+                                        Publisher = Text(k.GetValue("Publisher", "")),
+                                        InstallLocation = Text(k.GetValue("InstallLocation", "")),
+                                        DisplayIcon = Text(k.GetValue("DisplayIcon", "")),
+                                        UninstallString = Text(k.GetValue("UninstallString", ""))
+                                    });
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return list.ToArray();
+        }
+
+        // ---- App folders outside the default paths ----
+
+        static readonly Regex ExeAtStart = Rx(@"^([a-z]:\\.+?\.exe)");
+        static readonly Regex ExeAtEnd = Rx(@"\.exe$");
+        static readonly Regex JsonAtEnd = Rx(@"\.json$");
+
+        sealed class Place { public string Name; public string Folder; }
+
+        void AddInstallFolder(List<Place> found, Regex wanted, string name, string folder, string icon, string uninstall, bool fromAccount)
+        {
+            if (string.IsNullOrWhiteSpace(name) || !wanted.IsMatch(name)) return;
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                folder = null;
+                foreach (string v in new string[] { icon, uninstall })
+                {
+                    if (string.IsNullOrWhiteSpace(v)) continue;
+                    Match m = ExeAtStart.Match(v.Split(',')[0].Trim().Trim('"'));
+                    if (m.Success) { folder = Path.GetDirectoryName(m.Groups[1].Value); break; }
+                }
+            }
+            if (string.IsNullOrEmpty(folder)) return;
+            if (fromAccount)
+            {
+                if (AccountPath != null && !AccountPath(folder))
+                {
+                    Say("Left out an install folder the account's registry names: '" + name + "' -> " + folder);
+                    return;
+                }
+                if (HasLink(folder)) return;
+            }
+            found.Add(new Place { Name = name, Folder = folder });
+        }
+
+        // Install folders from uninstall entries (both registry views, machine and user) whose name matches one of the sources
+        List<Place> InstallFolders()
+        {
+            List<Place> found = new List<Place>();
+            StringBuilder any = new StringBuilder();
+            foreach (Hashtable s in Sources)
+            {
+                string u = (string)s["Uninstall"];
+                if (!string.IsNullOrEmpty(u)) any.Append(any.Length > 0 ? "|" : "").Append("(?:").Append(u).Append(')');
+            }
+            if (any.Length == 0) return found;
+            Regex wanted = new Regex(any.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (Programs == null) Programs = ListPrograms();
+            foreach (InstalledProgram p in Programs)
+            {
+                if (p == null) continue;
+                try { AddInstallFolder(found, wanted, p.DisplayName, p.InstallLocation, p.DisplayIcon, p.UninstallString, false); }
+                catch (Exception e) { NotRead("Read uninstall entry", p.SubKeyName, e); }
+            }
+            foreach (string sub in UninstallKeys)
+            {
+                string at = UserRoot + "\\" + sub;
+                try
+                {
+                    using (RegistryKey root = Open(at))
+                    {
+                        if (root == null) continue;
+                        foreach (string name in root.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using (RegistryKey k = root.OpenSubKey(name, false))
+                                {
+                                    if (k == null) continue;
+                                    AddInstallFolder(found, wanted, Text(k.GetValue("DisplayName", "")), Text(k.GetValue("InstallLocation", "")),
+                                        Text(k.GetValue("DisplayIcon", "")), Text(k.GetValue("UninstallString", "")), true);
+                                }
+                            }
+                            catch (Exception e) { NotRead("Read uninstall entry", at + "\\" + name, e); }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return found;
+        }
+
+        // The manifests of the registered Vulkan layers
+        List<string> LayerFiles()
+        {
+            List<string> files = new List<string>();
+            foreach (string key in Have(LayerKeys, "VulkanKeys"))
+            {
+                try
+                {
+                    using (RegistryKey k = Open(key))
+                    {
+                        if (k == null) continue;
+                        bool ofAccount = !Starts(key, @"HKLM:\");
+                        foreach (string name in k.GetValueNames())
+                        {
+                            if (!JsonAtEnd.IsMatch(name)) continue;
+                            if (ofAccount && ((AccountPath != null && !AccountPath(name)) || HasLink(name))) continue;
+                            files.Add(name);
+                        }
+                    }
+                }
+                catch (Exception e) { NotRead("Read Vulkan layers for app folders", key, e); }
+            }
+            return files;
+        }
+
+        // The running programs with one of these names, all from one look at the list of processes. The lowest process ID first
+        static Dictionary<string, List<Process>> Running(HashSet<string> names, List<Process> all)
+        {
+            Dictionary<string, List<Process>> byName = new Dictionary<string, List<Process>>(StringComparer.OrdinalIgnoreCase);
+            if (names.Count == 0) return byName;
+            all.AddRange(Process.GetProcesses());
+            all.Sort(delegate(Process a, Process b) { return a.Id.CompareTo(b.Id); });
+            foreach (Process p in all)
+            {
+                string name;
+                try { name = p.ProcessName; } catch { continue; }
+                if (!names.Contains(name)) continue;
+                List<Process> list;
+                if (!byName.TryGetValue(name, out list)) { list = new List<Process>(); byName[name] = list; }
+                list.Add(p);
+            }
+            return byName;
+        }
+
+        static int SessionOf(Process p) { try { return p.SessionId; } catch { return -1; } }
+        static string FileOf(Process p) { try { return p.MainModule.FileName; } catch { return ""; } }
+
+        // Fills AppFolders and LeftOutFolders
+        public void FindAppFolders()
+        {
+            Sources = Have(Sources, "AppFolderSources");
+            List<AppFolder> found = new List<AppFolder>();
+            HashSet<string> seen = Set();
+            LeftOutFolders = Set();
+            List<Place> installed = InstallFolders();
+            List<string> layers = LayerFiles();
+            HashSet<string> wanted = Set();
+            foreach (Hashtable s in Sources) if (s["Processes"] != null) foreach (object name in ((Hashtable)s["Processes"]).Keys) wanted.Add((string)name);
+            List<Process> all = new List<Process>();
+            try
+            {
+                Dictionary<string, List<Process>> running = Running(wanted, all);
+                int mySession;
+                using (Process me = Process.GetCurrentProcess()) mySession = SessionOf(me);
+                foreach (Hashtable s in Sources)
+                {
+                    List<Place> candidates = new List<Place>();
+                    if (!string.IsNullOrEmpty((string)s["Uninstall"]))
+                    {
+                        Regex rx = Rx((string)s["Uninstall"]);
+                        foreach (Place p in installed) if (rx.IsMatch(p.Name)) candidates.Add(new Place { Folder = p.Folder, Name = "uninstall entry '" + p.Name + "'" });
+                    }
+                    if (s["Processes"] != null) AddRunning(candidates, (Hashtable)s["Processes"], running, mySession);
+                    if (!string.IsNullOrEmpty((string)s["Layer"])) AddLayers(candidates, Rx((string)s["Layer"]), (string)s["LayerRootMarker"], layers);
+                    foreach (object o in Items(s["Registry"]))
+                    {
+                        Hashtable reg = (Hashtable)o;
+                        string key = (string)reg["Path"];
+                        string val = FirstText(key, Items(reg["Names"]));
+                        if (val.Length == 0) continue;
+                        try
+                        {
+                            val = val.Trim().Trim('"');
+                            // Some values hold the exe path rather than the folder
+                            if (ExeAtEnd.IsMatch(val)) val = Path.GetDirectoryName(val);
+                            candidates.Add(new Place { Folder = val, Name = "registry " + key });
+                        }
+                        catch (Exception e) { NotRead("Read an app's folder from the registry", key, e); }
+                    }
+                    foreach (Place c in candidates)
+                    {
+                        // Each entry is looked at on its own: one that can't be read is left out, and never stops the whole search
+                        try
+                        {
+                            string root = Clean(c.Folder);
+                            if (!IsUsable(root)) continue;
+                            List<string> folders = new List<string>();
+                            foreach (object sub in Items(s["SubFolders"])) if (There(root + "\\" + (string)sub)) folders.Add(root + "\\" + (string)sub);
+                            if (folders.Count == 0) folders.Add(root);
+                            foreach (string f in folders)
+                            {
+                                if (seen.Add(f)) found.Add(new AppFolder { Group = (string)s["Group"], Path = f, PathLower = f.ToLowerInvariant() + "\\", Source = c.Name });
+                                foreach (object ex in Items(s["ExcludeSubFolders"])) LeftOutFolders.Add(f + "\\" + (string)ex);
+                            }
+                        }
+                        catch (Exception e) { NotRead("Check an app's folder", c.Folder, e); }
+                    }
+                }
+            }
+            finally { foreach (Process p in all) p.Dispose(); }
+            // The default folders of apps with excluded subfolders get the same exclusions
+            foreach (Hashtable s in Sources)
+            {
+                foreach (object d in Items(s["DefaultFolders"]))
+                {
+                    string f = Clean((string)d);
+                    if (f.Length > 0) foreach (object ex in Items(s["ExcludeSubFolders"])) LeftOutFolders.Add(f + "\\" + (string)ex);
+                }
+            }
+            AppFolders = ByLength(found, true).ToArray();
+        }
+
+        // A table's list, or the one thing that stands there without a list around it
+        static object[] Items(object value)
+        {
+            if (value == null) return new object[0];
+            object[] list = value as object[];
+            return list ?? new object[] { value };
+        }
+
+        // Sorted by the length of the path; folders of the same length keep their order
+        static List<AppFolder> ByLength(IEnumerable<AppFolder> folders, bool longestFirst)
+        {
+            List<AppFolder> sorted = new List<AppFolder>();
+            foreach (AppFolder f in folders)
+            {
+                int at = sorted.Count;
+                while (at > 0 && (longestFirst ? sorted[at - 1].Path.Length < f.Path.Length : sorted[at - 1].Path.Length > f.Path.Length)) at--;
+                sorted.Insert(at, f);
+            }
+            return sorted;
+        }
+
+        // The number says how many folders to go up from the program's file
+        void AddRunning(List<Place> candidates, Hashtable names, Dictionary<string, List<Process>> running, int mySession)
+        {
+            foreach (DictionaryEntry e in names)
+            {
+                List<Process> list;
+                if (!running.TryGetValue((string)e.Key, out list)) continue;
+                foreach (Process p in list)
+                {
+                    if (!AsSystem && mySession >= 0)
+                    {
+                        int session = SessionOf(p);
+                        if (session >= 0 && session != mySession) continue;
+                    }
+                    string file = FileOf(p);
+                    if (string.IsNullOrEmpty(file) || file.StartsWith("\\\\", StringComparison.Ordinal) || HasLink(file)) continue;
+                    string dir = Path.GetDirectoryName(file);
+                    for (int i = 0; i < (int)e.Value && !string.IsNullOrEmpty(dir); i++) dir = Path.GetDirectoryName(dir);
+                    if (string.IsNullOrEmpty(dir)) continue;
+                    if (AccountPath != null && !AdminOwned(dir) && !AccountPath(dir)) continue;
+                    candidates.Add(new Place { Folder = dir, Name = "running process " + (string)e.Key });
+                }
+            }
+        }
+
+        // Whether only administrators can change a file or folder. A field, so that a suite can say it of folders of its own
+        static readonly Func<string, bool> OnlyAdmins = SecNative.TestPathAdminOwnedOnly;
+
+        static bool AdminOwned(string path)
+        {
+            try { return OnlyAdmins(path); } catch { return false; }
+        }
+
+        void AddLayers(List<Place> candidates, Regex wanted, string rootMarker, List<string> layers)
+        {
+            foreach (string file in layers)
+            {
+                if (!wanted.IsMatch(file)) continue;
+                try
+                {
+                    string dir = Path.GetDirectoryName(file);
+                    // A layer can stay registered on a drive that is gone: an unplugged disk, or another letter since Windows was
+                    // set up again
+                    if (string.IsNullOrEmpty(dir) || !DriveThere(dir)) continue;
+                    if (!string.IsNullOrEmpty(rootMarker))
+                    {
+                        string parent = Path.GetDirectoryName(dir);
+                        if (!string.IsNullOrEmpty(parent) && !File.Exists(Path.Combine(dir, rootMarker)))
+                        {
+                            if (File.Exists(Path.Combine(parent, rootMarker))) dir = parent; else absent.Add(Path.Combine(parent, rootMarker));
+                        }
+                    }
+                    candidates.Add(new Place { Folder = dir, Name = "Vulkan layer manifest" });
+                }
+                catch (Exception e) { NotRead("Read a Vulkan layer's folder", file, e); }
+            }
+        }
+
+        // ---- RivaTuner Statistics Server ----
+
+        // Fills RtssFolders (the default paths, then the ones among the app folders) and RtssSign
+        public void FindRtss(AppFolder[] appFolders)
+        {
+            List<string> all = new List<string>();
+            all.Add(Environment.GetEnvironmentVariable("ProgramFiles(x86)") + @"\RivaTuner Statistics Server");
+            all.Add(Environment.GetEnvironmentVariable("ProgramFiles") + @"\RivaTuner Statistics Server");
+            if (appFolders != null) foreach (AppFolder a in appFolders) if (a != null && Same(a.Group, RtssGroup)) all.Add(a.Path);
+            List<string> folders = new List<string>();
+            HashSet<string> seen = Set();
+            foreach (string p in all)
+            {
+                string f = Clean(p);
+                if (f.Length == 0 || !There(f) || !seen.Add(f)) continue;
+                folders.Add(f);
+            }
+            RtssFolders = folders.ToArray();
+            RtssSign = SignOf(RtssFolders);
+        }
+
+        // RTSS's configuration files lie in its folder and in these two below it
+        static string[] SettingFolders(string folder) { return new string[] { folder, folder + @"\Config", folder + @"\Profiles" }; }
+        static bool IsSetting(FileInfo f) { return Same(f.Extension, ".cfg") || Same(f.Name, "Global"); }
+
+        // The DLLs and the configuration files of these folders with their times and sizes, and whether only administrators can change a folder.
+        // No file is opened for it
+        static string SignOf(string[] folders)
+        {
+            StringBuilder sign = new StringBuilder();
+            foreach (string folder in folders)
+            {
+                sign.Append(sign.Length > 0 ? ";" : "").Append(folder.ToLowerInvariant()).Append(AdminOwned(folder) ? "|1" : "|0");
+                foreach (string dir in SettingFolders(folder))
+                {
+                    sign.Append('|');
+                    if (!Directory.Exists(dir) || IsLink(dir)) continue;
+                    foreach (FileInfo f in PlainFiles(dir, "*"))
+                    {
+                        if (IsSetting(f) || (dir == folder && DllAtEnd.IsMatch(f.Name))) sign.Append(f.Name).Append(':').Append(f.LastWriteTimeUtc.Ticks).Append(':').Append(f.Length).Append('/');
+                    }
+                }
+            }
+            return sign.ToString();
+        }
+
+        static readonly Regex SettingLine = Rx(@"^\s*[^;=\[]+=\s*(.+?)\s*$");
+        static readonly Regex DllAtEnd = Rx(@"\.dll$");
+
+        // The files of a folder that aren't hidden, in the order Windows lists them. A folder that can't be read has none
+        static List<FileInfo> PlainFiles(string folder, string pattern)
+        {
+            List<FileInfo> files = new List<FileInfo>();
+            try { foreach (FileInfo f in new DirectoryInfo(char.ToUpperInvariant(folder[0]) + folder.Substring(1)).EnumerateFiles(pattern)) if ((f.Attributes & FileAttributes.Hidden) == 0) files.Add(f); }
+            catch { }
+            return files;
+        }
+
+        // RTSS 7.3.7+ can load RTSSHooks64.dll under another name set in its configuration file. A renamed hook is a DLL in the RTSS
+        // folder that is named RTSSHooks*.dll, or is named in an RTSS configuration file and is a 64-bit DLL. The rule for files that
+        // ZeroHook may change (Test-DllPathSafeForAcl) is applied to them afterwards, in Get-RtssRenamedHookFiles.
+        public string[] FindRenamedHooks(string[] folders)
+        {
+            List<string> result = new List<string>();
+            HashSet<string> seen = Set();
+            HashSet<string> known = Set();
+            foreach (string n in Have(Names, "TargetDLLs")) known.Add(n);
+            if (folders != null)
+            {
+                foreach (string folder in folders)
+                {
+                    if (string.IsNullOrWhiteSpace(folder) || IsLink(folder)) continue;
+                    foreach (FileInfo f in PlainFiles(folder, "RTSSHooks*.dll"))
+                    {
+                        if (!known.Contains(f.Name) && !IsLink(f.FullName) && seen.Add(f.FullName)) result.Add(f.FullName);
+                    }
+                    // Only trust arbitrary DLL names parsed from RTSS .cfg files when the RTSS install folder itself is admin-owned
+                    // (e.g. Program Files (x86)\RivaTuner Statistics Server), preventing non-admin .cfg poisoning.
+                    if (!AdminOwned(folder)) continue;
+                    foreach (string dir in SettingFolders(folder))
+                    {
+                        if (!Directory.Exists(dir) || IsLink(dir)) continue;
+                        foreach (FileInfo cfg in PlainFiles(dir, "*"))
+                        {
+                            if (!IsSetting(cfg)) continue;
+                            try
+                            {
+                                if (cfg.Length >= 1048576 || (cfg.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                                foreach (string hook in HooksNamedIn(File.ReadAllLines(cfg.FullName), folder, known)) if (seen.Add(hook)) result.Add(hook);
+                            }
+                            catch (Exception e) { NotRead("Read RTSS configuration", cfg.FullName, e); }
+                        }
+                    }
+                }
+            }
+            return result.ToArray();
+        }
+
+        // The 64-bit DLLs of this folder that the lines of a configuration file name, except RTSS's own (known)
+        public static List<string> HooksNamedIn(string[] lines, string folder, HashSet<string> known)
+        {
+            List<string> result = new List<string>();
+            foreach (string line in lines)
+            {
+                Match m = SettingLine.Match(line);
+                if (!m.Success) continue;
+                foreach (string token in m.Groups[1].Value.Split(',', ';'))
+                {
+                    // GetFileName throws at characters that no path can have, and the lines after this one would be lost
+                    string named = token.Trim().Trim('"');
+                    if (!DllAtEnd.IsMatch(named) || named.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue;
+                    string leaf = Path.GetFileName(named);
+                    if (!DllAtEnd.IsMatch(leaf) || known.Contains(leaf)) continue;
+                    string candidate = folder + "\\" + leaf;
+                    // A blocked file cannot be read; keep it so it can still be listed and restored
+                    if (File.Exists(candidate) && IsX64Dll(candidate) != false) result.Add(candidate);
+                }
+            }
+            return result;
+        }
+
+        // True for a PE file built for x64. null when the file cannot be read (for example, already blocked)
+        static bool? IsX64Dll(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    BinaryReader r = new BinaryReader(fs);
+                    if (fs.Length < 0x40 || r.ReadUInt16() != 0x5A4D) return false;
+                    fs.Position = 0x3C;
+                    int pe = r.ReadInt32();
+                    if (pe <= 0 || (long)pe + 6 > fs.Length) return false;
+                    fs.Position = pe;
+                    return r.ReadUInt32() == 0x00004550 && r.ReadUInt16() == 0x8664;
+                }
+            }
+            catch { return null; }
+        }
+
+        // ---- The folders to search ----
+
+        void AddPath(string path)
+        {
+            string p = Clean(path);
+            if (p.Length > 0 && pathsSeen.Add(p)) paths.Add(p);
+        }
+
+        // The default folders, Steam's and GOG Galaxy's. FinishPaths adds the rest
+        public void BeginPaths()
+        {
+            paths = new List<string>();
+            pathsSeen = Set();
+            Shallow = Set();
+            SteamRoot = "";
+            foreach (string p in Have(BasePaths, "BaseSearchPaths")) AddPath(p);
+            // Custom Steam install root (overlay DLLs live in Steam's root and \bin, never in secondary game library drives).
+            // Walk looks at just those two places, also when Steam sits in a drive's root.
+            foreach (string key in new string[] { UserRoot + @"\Software\Valve\Steam", @"HKLM:\SOFTWARE\Valve\Steam", @"HKLM:\SOFTWARE\WOW6432Node\Valve\Steam" })
+            {
+                string root = Clean(FirstText(key, "SteamPath", "InstallPath"));
+                if (root.Length == 0 || !(File.Exists(root) || There(root))) continue;
+                if (!Starts(key, @"HKLM:\"))
+                {
+                    if (AccountPath != null && !AccountPath(root))
+                    {
+                        Say("Left out the Steam folder the account's registry names: " + root);
+                        continue;
+                    }
+                    if (HasLink(root)) continue;
+                }
+                SteamRoot = root;
+                AddPath(root);
+                break;
+            }
+            // GOG Galaxy installed in a custom folder. Its registry entry can name a folder that must not be walked with everything
+            // below it: a drive's root would mean the whole drive at every launch and scan, and every overlay-named DLL anywhere on
+            // it listed as GOG Galaxy's. Of such a folder only its own files are looked at.
+            foreach (string key in new string[] { @"HKLM:\SOFTWARE\WOW6432Node\GOG.com\GalaxyClient\paths", @"HKLM:\SOFTWARE\GOG.com\GalaxyClient\paths" })
+            {
+                string client = FirstText(key, "client");
+                if (client.Length == 0) continue;
+                string root = Clean(client);
+                if (root.Length > 0 && Directory.Exists(root) && !pathsSeen.Contains(root) && !IsUsable(root))
+                {
+                    Shallow.Add(root);
+                    Say("GOG Galaxy's folder is too broad to search with its subfolders, only its own files are looked at: " + root);
+                }
+                AddPath(client);
+            }
+        }
+
+        // Launchers and overlay tools installed in custom folders (RTSS included), and then SearchPaths
+        public void FinishPaths(string[] rtssFolders, AppFolder[] appFolders)
+        {
+            if (rtssFolders != null) foreach (string p in rtssFolders) AddPath(p);
+            if (appFolders != null && appFolders.Length > 0)
+            {
+                appFolders = Array.FindAll(appFolders, delegate(AppFolder x) { return x != null && !string.IsNullOrEmpty(x.Path); });
+                List<string> covers = new List<string>();
+                foreach (string p in paths)
+                {
+                    // A folder of which only its own files are looked at covers nothing below it, and of Steam's folder only \bin
+                    if (Shallow.Contains(p)) continue;
+                    if (IsSteam(p, SteamRoot)) covers.Add(p + @"\bin\");
+                    else if (Directory.Exists(p)) covers.Add(p + "\\");
+                }
+                foreach (AppFolder a in ByLength(appFolders, false))
+                {
+                    // Skip a folder that an existing search path already covers
+                    bool covered = false;
+                    foreach (string c in covers) if (Starts(a.Path, c)) { covered = true; break; }
+                    if (covered) continue;
+                    AddPath(a.Path);
+                    if (Directory.Exists(a.Path)) covers.Add(a.Path + "\\");
+                }
+            }
+            SearchPaths = paths.ToArray();
+        }
+
+        static bool IsSteam(string path, string steamRoot)
+        {
+            return path.EndsWith(@"\Steam", StringComparison.OrdinalIgnoreCase) || (!string.IsNullOrEmpty(steamRoot) && Same(path, steamRoot));
+        }
+
+        // ---- The walk ----
+
+        // The files with one of these names in a folder and below it. It never descends into excluded folders (game libraries hold
+        // hundreds of thousands of files) and never follows a junction or link: EA's "EA Desktop\EA Desktop" link points at the
+        // versioned folder, which would list (and block/restore) the same DLL twice. A file that is a link is left out too.
+        public List<FileInfo> Find(string root, HashSet<string> names, int maxDepth, HashSet<string> leftOutFolders)
+        {
+            List<FileInfo> found = new List<FileInfo>();
+            if (string.IsNullOrWhiteSpace(root) || root.StartsWith("\\\\", StringComparison.Ordinal)) return found;
+            if (IsLink(root) || (InProfiles.IsMatch(root) && HasLink(root))) return found;
+            Stack<KeyValuePair<DirectoryInfo, int>> open = new Stack<KeyValuePair<DirectoryInfo, int>>();
+            open.Push(new KeyValuePair<DirectoryInfo, int>(Begin(root), 0));
+            while (open.Count > 0)
+            {
+                KeyValuePair<DirectoryInfo, int> next = open.Pop();
+                DirectoryInfo dir = next.Key;
+                try
+                {
+                    bool below = next.Value < maxDepth;
+                    bool phoenix = Same(dir.Name, "phoenix");
+                    // One listing per folder gives its files and its subfolders
+                    foreach (FileSystemInfo entry in dir.EnumerateFileSystemInfos())
+                    {
+                        FileAttributes attr = entry.Attributes;
+                        if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+                        if ((attr & FileAttributes.Directory) != 0)
+                        {
+                            if (!below || (SkipNames != null && SkipNames.Contains(entry.Name)) || (phoenix && Same(entry.Name, "media"))) continue;
+                            if (leftOutFolders != null && leftOutFolders.Contains(entry.FullName)) continue;
+                            if (IsLeftOut(entry.FullName + "\\")) continue;
+                            walked.Add((DirectoryInfo)entry);
+                            open.Push(new KeyValuePair<DirectoryInfo, int>((DirectoryInfo)entry, next.Value + 1));
+                        }
+                        else if (names.Contains(entry.Name) && !IsLeftOut(entry.FullName)) found.Add((FileInfo)entry);
+                    }
+                    if (!below && Debug) Say("Depth limit (" + maxDepth + ") reached, not searching below: " + dir.FullName);
+                }
+                catch (Exception e)
+                {
+                    // Access denied or folder removed during the scan: skip it, but count it, because a skipped folder is a common
+                    // reason for "app folder exists but no DLL found"
+                    Skipped++;
+                    NotRead("Enumerate folder (skipped)", dir.FullName, e);
+                }
+            }
+            return found;
+        }
+
+        // A folder the walk begins with, with the time it has now
+        DirectoryInfo Begin(string folder)
+        {
+            DirectoryInfo d = new DirectoryInfo(folder);
+            d.Refresh();
+            begins.Add(d);
+            return d;
+        }
+
+        void Add(FileInfo f)
+        {
+            if ((f.Attributes & FileAttributes.ReparsePoint) == 0 && Seen.Add(f.FullName)) Files.Add(f);
+        }
+
+        // One file by its path, when it is there
+        public void AddFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            try { Add(new FileInfo(path)); } catch { }
+        }
+
+        static readonly Regex StoreApps = Rx(@"[\\/]WindowsApps([\\/]|$)");
+
+        // Fills Files from these folders, in their order
+        public void Walk(string[] searchPaths, string steamRoot, HashSet<string> shallow, HashSet<string> leftOutFolders)
+        {
+            HashSet<string> names = Set();
+            foreach (string n in Have(Names, "TargetDLLs")) names.Add(n);
+            string system = Clean(Environment.GetEnvironmentVariable("SystemRoot") + @"\System32");
+            string wow = Clean(Environment.GetEnvironmentVariable("SystemRoot") + @"\SysWOW64");
+            foreach (string path in Have(searchPaths, "SearchPaths"))
+            {
+                string p = Clean(path);
+                if (p.Length == 0 || StoreApps.IsMatch(p)) continue;
+                if (!There(p))
+                {
+                    if (Debug) Say("Search path not present: " + p);
+                    continue;
+                }
+                int before = Files.Count, skippedBefore = Skipped;
+                // System32 / SysWOW64 are never searched recursively: only check the known NVIDIA and AMD files
+                if (Same(p, system) || Same(p, wow))
+                {
+                    foreach (string known in new string[] { system + @"\nvspcap64.dll", system + @"\amddvr64.dll", wow + @"\nvspcap.dll" })
+                    {
+                        if (File.Exists(known)) AddFile(known); else absent.Add(known);
+                    }
+                }
+                else if (IsSteam(p, steamRoot))
+                {
+                    try { foreach (FileInfo f in Begin(p).EnumerateFiles()) if (names.Contains(f.Name)) Add(f); } catch { }
+                    if (Directory.Exists(p + @"\bin")) foreach (FileInfo f in Find(p + @"\bin", names, 16, leftOutFolders)) Add(f);
+                }
+                else
+                {
+                    // Too broad to walk (BeginPaths): only the files in the folder itself
+                    int depth = shallow != null && shallow.Contains(p) ? 0 : 16;
+                    foreach (FileInfo f in Find(p, names, depth, leftOutFolders)) Add(f);
+                }
+                if (Debug) Say("Searched " + p + " | NewDLLs=" + (Files.Count - before) + " | UnreadableFolders=" + (Skipped - skippedBefore));
+            }
+        }
+
+        static readonly Regex GraphicsDriver = Rx(@"^u\d+\.inf_amd64_");
+
+        void AddAmdHooks(DirectoryInfo dir)
+        {
+            foreach (FileInfo f in dir.EnumerateFiles("amdihk*.dll")) if (Same(f.Name, "amdihk64.dll") || Same(f.Name, "amdihk32.dll")) Add(f);
+        }
+
+        // AMD's overlay hook: the copies in System32 and SysWOW64, and the ones in the display driver's DriverStore folders
+        public void AddAmdOverlay()
+        {
+            string windows = Environment.GetEnvironmentVariable("SystemRoot");
+            AddFile(Clean(windows + @"\System32") + @"\amdihk64.dll");
+            AddFile(Clean(windows + @"\SysWOW64") + @"\amdihk32.dll");
+            string store = windows + @"\System32\DriverStore\FileRepository";
+            if (!Directory.Exists(store)) return;
+            try
+            {
+                foreach (DirectoryInfo driver in new DirectoryInfo(store).EnumerateDirectories("u*.inf_amd64_*"))
+                {
+                    if (!GraphicsDriver.IsMatch(driver.Name) || (driver.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    try
+                    {
+                        AddAmdHooks(driver);
+                        foreach (DirectoryInfo sub in driver.EnumerateDirectories())
+                        {
+                            if ((sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            try { AddAmdHooks(sub); } catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        // RTX Dynamic Vibrance plugins from the driver's NGX updates
+        public void AddVibrance()
+        {
+            string models = Environment.GetEnvironmentVariable("ProgramData") + @"\NVIDIA\NGX\models";
+            if (!Directory.Exists(models)) return;
+            try
+            {
+                foreach (DirectoryInfo plugin in new DirectoryInfo(models).EnumerateDirectories("sl_deepdvc_*"))
+                {
+                    if ((plugin.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    string versions = plugin.FullName + @"\versions";
+                    if (!Directory.Exists(versions)) continue;
+                    Queue<KeyValuePair<DirectoryInfo, int>> open = new Queue<KeyValuePair<DirectoryInfo, int>>();
+                    open.Enqueue(new KeyValuePair<DirectoryInfo, int>(new DirectoryInfo(versions), 0));
+                    while (open.Count > 0)
+                    {
+                        KeyValuePair<DirectoryInfo, int> next = open.Dequeue();
+                        if ((next.Key.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        try
+                        {
+                            foreach (FileInfo f in next.Key.EnumerateFiles("*.dll")) Add(f);
+                            if (next.Value >= 2) continue;
+                            foreach (DirectoryInfo sub in next.Key.EnumerateDirectories())
+                            {
+                                if ((sub.Attributes & FileAttributes.ReparsePoint) == 0) open.Enqueue(new KeyValuePair<DirectoryInfo, int>(sub, next.Value + 1));
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // ---- Services ----
+
+        // One question to Windows for all of them. How each one starts is only read for those that ZeroHook looks at
+        public static ServiceEntry[] ListServices()
+        {
+            ServiceController[] all = ServiceController.GetServices();
+            try
+            {
+                ServiceEntry[] list = new ServiceEntry[all.Length];
+                for (int i = 0; i < all.Length; i++) list[i] = new ServiceEntry { Name = all[i].ServiceName, DisplayName = all[i].DisplayName, Status = all[i].Status.ToString() };
+                return list;
+            }
+            finally { foreach (ServiceController s in all) s.Dispose(); }
+        }
+
+        // ---- On a thread of its own, for the first check of the start ----
+
+        readonly ManualResetEvent done = new ManualResetEvent(false);
+        DateTime begun;
+        long foldersAt, doneAt;
+        bool filesTaken;
+        readonly List<DirectoryInfo> begins = new List<DirectoryInfo>(), walked = new List<DirectoryInfo>();    // where the walk began, and the folders below
+        readonly HashSet<string> absent = Set();                                                                // folders and files it looked for in vain
+        public Exception Failed;
+
+        public void Start()
+        {
+            System.Globalization.CultureInfo culture = Thread.CurrentThread.CurrentCulture;
+            begun = DateTime.UtcNow;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    Thread.CurrentThread.CurrentCulture = culture;
+                    BeginPaths();
+                    FindAppFolders();
+                    foldersAt = Stopwatch.GetTimestamp();
+                    FindRtss(AppFolders);
+                    HookCandidates = FindRenamedHooks(RtssFolders);
+                    FinishPaths(RtssFolders, AppFolders);
+                    Walk(SearchPaths, SteamRoot, Shallow, LeftOutFolders);
+                    Services = ListServices();
+                }
+                catch (Exception e)
+                {
+                    // The check does it all again and says there what it has to say: from here only that this went wrong
+                    Failed = e;
+                    notes.Clear();
+                    NotRead("Search for overlay files on a thread of its own", "", e);
+                }
+                doneAt = Stopwatch.GetTimestamp();
+                done.Set();
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        public bool Wait(int milliseconds) { return done.WaitOne(milliseconds); }
+
+        static double Since(long at) { return (Stopwatch.GetTimestamp() - at) / (double)Stopwatch.Frequency; }
+        // Seconds since that thread was done, and since it had the installed programs and the app folders
+        public double Age { get { return Since(doneAt); } }
+        public double FoldersAge { get { return Since(foldersAt); } }
+
+        // Whether the files of that thread can be used: once, only while they are young, and only when nothing has changed around them.
+        // Otherwise its services aren't used either
+        public bool TakeFiles(double seconds)
+        {
+            bool good = !filesTaken && SearchPaths != null && Failed == null && Age < seconds;
+            filesTaken = true;
+            try { good = good && !Changed(); } catch { good = false; }
+            if (!good) Services = null;
+            return good;
+        }
+
+        // Whether a folder is gone, or has another time than at the walk, and one since then. Asked once: from then on it holds the new time.
+        // (Of a folder that is gone it still holds the old one)
+        static bool Moved(DirectoryInfo d, DateTime since)
+        {
+            DateTime then = d.LastWriteTimeUtc;
+            d.Refresh();
+            return !d.Exists || (d.LastWriteTimeUtc != then && d.LastWriteTimeUtc >= since);
+        }
+
+        // Here a folder's own time tells that something came or went in it. FAT and exFAT, as on sticks and cards, keep it to two seconds at best,
+        // and a server goes by its own clock
+        static readonly string[] Telling = new string[] { "NTFS", "ReFS" };
+
+        static bool Tells(string drive)
+        {
+            DriveInfo d = new DriveInfo(drive);
+            return d.DriveType != DriveType.Network && Array.IndexOf(Telling, d.DriveFormat) >= 0;
+        }
+
+        // Some launchers update themselves right when Windows starts: the old version goes, and the new one comes a moment later. So: a file that is
+        // gone, any folder of the walk in which something came or went, anything it looked for in vain that is there now, or RTSS's settings
+        bool Changed()
+        {
+            foreach (FileInfo f in Files) if (!File.Exists(f.FullName)) return true;
+            // An update can also swap a whole folder for one that was made before. That changes the time of the folder above it, but nobody looks
+            // above those where the walk began: for them any other time counts
+            HashSet<string> asked = Set();
+            foreach (DirectoryInfo d in begins) if ((asked.Add(d.Root.FullName) && !Tells(d.Root.FullName)) || Moved(d, DateTime.MinValue)) return true;
+            foreach (DirectoryInfo d in walked) if (Moved(d, begun)) return true;
+            foreach (string path in absent) if (Directory.Exists(path) || File.Exists(path)) return true;
+            return SignOf(RtssFolders) != RtssSign;
+        }
+
+        // The same for its services. null: read them again
+        public ServiceEntry[] TakeServices(double seconds)
+        {
+            ServiceEntry[] list = Age < seconds ? Services : null;
+            Services = null;
+            return list;
+        }
+    }
+}
+
 // --- 8. PowerPlanNative (Windows power plans and power mode through powrprof.dll) ---
 namespace ZeroHook
 {
@@ -12227,6 +14793,8 @@ namespace ZeroHook
         public double Hours;     // switched on
         public double Written;   // bytes in its life
         public double Read;
+        public double MediaErrors;   // how often it couldn't read data back
+        public double HotMinutes;    // of its life, above the temperature that its maker calls too hot
     }
 
     // Which programs write to the drives, from the counters Windows keeps for every process. They count what reached a
@@ -12412,6 +14980,8 @@ namespace ZeroHook
                 dataLen > (uint)(got - 8) || dataOff > (uint)(got - 8) - dataLen ||
                 dataLen > (uint)(b.Length - 8) || dataOff > (uint)(b.Length - 8) - dataLen) return null;
             int At = 8 + (int)dataOff;
+            // Nothing but ones: the drive, or what stands between it and Windows, didn't fill the page in
+            if (BitConverter.ToUInt64(b, At + 128) == ulong.MaxValue || BitConverter.ToUInt64(b, At + 48) == ulong.MaxValue) return null;
             ushort rawK = BitConverter.ToUInt16(b, At + 1);
             var log = new DriveLog
             {
@@ -12419,10 +14989,15 @@ namespace ZeroHook
                 Spare = b[At + 3],
                 Warning = b[At],
                 Used = b[At + 5],
+                MediaErrors = BitConverter.ToUInt64(b, At + 160),
+                HotMinutes = (double)BitConverter.ToUInt32(b, At + 192) + BitConverter.ToUInt32(b, At + 196),
                 Read = BitConverter.ToUInt64(b, At + 32) * 512000.0,
                 Written = BitConverter.ToUInt64(b, At + 48) * 512000.0,
                 Hours = BitConverter.ToUInt64(b, At + 128)
             };
+            // Every bit set, or hot for longer than it was ever on: a drive that doesn't fill these in
+            if (log.MediaErrors >= ulong.MaxValue) log.MediaErrors = 0;
+            if (log.HotMinutes > (log.Hours + 1) * 60) log.HotMinutes = 0;
             bool hasCriticalWarning = (log.Warning & 0xC0) == 0 && (log.Warning & 0x0D) != 0;
             return log.Hours > 0 || log.Written > 0 || hasCriticalWarning ? log : null;
         }
